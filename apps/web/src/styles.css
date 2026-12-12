@@ -624,9 +624,17 @@ button.tl-chip.current, button.tl-chip.current:hover:not(:disabled) { background
 /* 社会趋势是单行输入，与其它字段一样限宽，不在整卡里拉成长带 */
 .trend-field input { max-width: 760px; }
 
-/* 设置：左侧列表即页签，点哪个分区只显示哪个分区 */
-.settings-layout { display: grid; grid-template-columns: 148px minmax(0, 1fr); align-items: start; gap: 26px; }
-.settings-nav { position: sticky; top: 20px; display: grid; gap: 2px; }
+/* 设置：整块一张卡片，左侧页签栏内嵌其中（与内容面板共享边框，天然对齐） */
+.settings-layout {
+  display: grid; grid-template-columns: 184px minmax(0, 1fr); align-items: stretch;
+  border: 1px solid var(--border); border-radius: var(--radius-lg);
+  background: var(--card); box-shadow: var(--shadow-sm); overflow: hidden;
+}
+.settings-nav {
+  display: grid; gap: 2px; align-content: start;
+  padding: var(--space-4) var(--space-3);
+  background: var(--card-soft); border-right: 1px solid var(--border);
+}
 .settings-nav button {
   display: flex; align-items: center; gap: var(--space-2); width: 100%;
   padding: 9px 12px; border: 0; border-radius: var(--radius-sm);
@@ -635,8 +643,13 @@ button.tl-chip.current, button.tl-chip.current:hover:not(:disabled) { background
 }
 .settings-nav button .icon { width: 15px; height: 15px; }
 .settings-nav button:hover { background: var(--primary-weak); color: var(--primary); }
-.settings-nav button.active, .settings-nav button.active:hover { background: var(--primary-weak); color: var(--primary); font-weight: 600; }
-.settings-section { scroll-margin-top: 20px; }
+.settings-nav button.active, .settings-nav button.active:hover {
+  background: var(--card); color: var(--primary); font-weight: 600;
+  box-shadow: inset 3px 0 0 var(--primary);
+}
+.settings-pane { padding: var(--space-5) var(--space-6); min-width: 0; }
+.settings-section > * + * { margin-top: var(--space-3); }
+.settings-section > .sub-heading + * { margin-top: 6px; }
 
 /* 登录 */
 .auth-wrap { width: min(100% - 32px, 410px); margin: 10vh auto; }
@@ -839,11 +852,12 @@ button.kb-note-open:hover:not(:disabled) { background: var(--card-soft); }
   .sidebar-account { flex-direction: row; align-items: center; justify-content: space-between; margin-top: 12px; padding-top: 12px; }
   .main { padding: 20px 16px 44px; }
   .kanban { grid-template-columns: 1fr; }
-  .settings-layout { grid-template-columns: minmax(0, 1fr); gap: var(--space-3); }
-  /* 手机上页签变成横向滑动的胶囊列表 */
-  .settings-nav { position: static; display: flex; gap: 6px; overflow-x: auto; padding-bottom: 4px; }
-  .settings-nav button { flex: 0 0 auto; padding: 7px 12px; border: 1px solid var(--border); border-radius: var(--radius-full); background: var(--card); }
-  .settings-nav button.active { background: var(--primary); color: #fff; }
+  .settings-layout { grid-template-columns: minmax(0, 1fr); }
+  /* 手机上页签变成卡片顶部的横向胶囊列表 */
+  .settings-nav { display: flex; gap: 6px; overflow-x: auto; padding: 10px 12px; border-right: 0; border-bottom: 1px solid var(--border); }
+  .settings-nav button { flex: 0 0 auto; width: auto; padding: 7px 12px; border: 1px solid var(--border); border-radius: var(--radius-full); background: var(--card); }
+  .settings-nav button.active, .settings-nav button.active:hover { background: var(--primary); color: #fff; box-shadow: none; }
+  .settings-pane { padding: var(--space-4); }
   .kb-workspace { grid-template-columns: minmax(0, 1fr); gap: 10px; }
   .kb-collections-toggle { display: inline-flex; }
   .kb-collections { position: static; display: none; max-height: 54dvh; }

@@ -15,7 +15,7 @@ const THINKING_CN = { default: '默认', off: '关闭', low: '低', medium: '中
 
 function Section({ id, title, desc, children }) {
   return (
-    <section className="card settings-section" id={id} aria-labelledby={`${id}-title`}>
+    <section className="settings-section" id={id} aria-labelledby={`${id}-title`}>
       <div className="section-heading"><h2 id={`${id}-title`}>{title}</h2></div>
       {desc && <p className="muted">{desc}</p>}
       {children}
@@ -278,8 +278,8 @@ export default function Settings() {
           ))}
         </nav>
 
-        <div className="stack">
-          {tab === 'growth' && <GrowthSettings key={growthRevision} />}
+        <div className="settings-pane">
+          {tab === 'growth' && <GrowthSettings key={growthRevision} bare />}
 
           {tab === 'security' && <Section id="security" title="PIN 与私密数据加密">
             <p className="muted">

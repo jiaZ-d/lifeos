@@ -111,7 +111,7 @@ export function GrowthPicker({ growth, onboarding = false, onSaved, onDismiss })
   )
 }
 
-export function GrowthSettings() {
+export function GrowthSettings({ bare = false }) {
   const [growth, setGrowth] = useState(null)
   const [rewards, setRewards] = useState(null)
   const [achievements, setAchievements] = useState(null)
@@ -185,7 +185,7 @@ export function GrowthSettings() {
   }
 
   return (
-    <section className="card settings-section" id="growth" aria-labelledby="growth-settings-title">
+    <section className={`settings-section ${bare ? '' : 'card'}`} id="growth" aria-labelledby="growth-settings-title">
       <div className="section-heading"><h2 id="growth-settings-title">成长等级</h2></div>
       <p className="muted">更换称号模板会保留成长值。财富和职场称号仅用于展示进度。</p>
       {growth && <p className="muted">完成一条待办获得 {growth.points_per_action} 点，每天最多 {growth.daily_cap} 点；连续完成还能累积连续天数。</p>}
