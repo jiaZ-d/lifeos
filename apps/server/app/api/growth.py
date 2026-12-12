@@ -5,6 +5,7 @@ from typing import Literal
 
 from fastapi import APIRouter, Depends, HTTPException, status
 from pydantic import BaseModel, Field, field_validator
+from typing import Literal
 from sqlalchemy import func, select
 from sqlalchemy.dialects.sqlite import insert
 from sqlalchemy.ext.asyncio import AsyncSession
@@ -12,8 +13,8 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from ..auth import get_current_user
 from ..db import get_db
 from ..models import (
-    Action, ActionStatus, Entry, GrowthPreference, KnowledgeNote, Projection,
-    Reward, RewardRedemption, User,
+    Action, ActionStatus, CustomAchievement, Entry, GrowthPreference, KnowledgeNote,
+    Projection, Reward, RewardRedemption, User,
 )
 
 router = APIRouter(prefix="/api/growth", tags=["growth"])
@@ -206,13 +207,55 @@ async def redeem_reward(reward_id: int, user: User = Depends(get_current_user), 
 
 @router.get("/achievements")
 async def achievements(user: User = Depends(get_current_user), db: AsyncSession = Depends(get_db)):
+    values = await _achievement_metrics(user, db)
+    defs = [
+        ("坚持", "streak_3", "三日连成", "连续 3 天完成待办", 3, "streak"),
+        ("坚持", "streak_7", "七日之约", "连续 7 天完成待办", 7, "streak"),
+        ("坚持", "streak_30", "月月不息", "连续 30 天完成待办", 30, "streak"),
+        ("行动", "actions_10", "小试身手", "累计完成 10 条待办", 10, "actions_done"),
+        ("行动", "actions_50", "渐入佳境", "累计完成 50 条待办", 50, "actions_done"),
+        ("行动", "actions_100", "百炼成钢", "累计完成 100 条待办", 100, "actions_done"),
+        ("行动", "actions_500", "千锤百炼", "累计完成 500 条待办", 500, "actions_done"),
+        ("记录", "entries_30", "笔耕不辍", "累计写下 30 条记录", 30, "entries"),
+        ("洞察", "notes_10", "聚沙成塔", "知识库积累 10 篇笔记", 10, "notes"),
+        ("洞察", "projection_1", "初见未来", "完成第一次未来推演", 1, "projection"),
+    ]
+    badges = [
+        {
+            "key": key, "group": group, "title": title, "desc": desc,
+            "achieved": values[metric] >= target, "value": values[metric], "target": target,
+        }
+        for group, key, title, desc, target, metric in defs
+    ]
+    # 自定义成就：用户自选指标与目标值，与内置徽章同格渲染，可删除
+    customs = (await db.execute(
+        select(CustomAchievement).where(CustomAchievement.user_id == user.id).order_by(CustomAchievement.id)
+    )).scalars().all()
+    for item in customs:
+        badges.append({
+            "key": f"custom-{item.id}", "group": "自定义", "title": item.title,
+            "desc": f"{METRIC_LABELS.get(item.metric, item.metric)} ≥ {item.target}",
+            "achieved": values.get(item.metric, 0) >= item.target,
+            "value": values.get(item.metric, 0), "target": item.target, "custom": True,
+        })
+    return badges
+
+
+METRIC_LABELS = {
+    "actions_done": "累计完成待办",
+    "entries": "累计记录",
+    "notes": "知识库笔记",
+    "streak": "最长连续天数",
+}
+
+
+async def _achievement_metrics(user: User, db: AsyncSession) -> dict:
     days = (await db.execute(
         select(Action.growth_earned_on, func.count()).where(
             Action.user_id == user.id, Action.status == ActionStatus.done, Action.growth_earned_on.is_not(None)
         ).group_by(Action.growth_earned_on)
     )).all()
-    points_by_day = {day: count for day, count in days}
-    max_streak = _max_streak(points_by_day)
+    max_streak = _max_streak({day: count for day, count in days})
     done_count = await db.scalar(
         select(func.count()).select_from(Action).where(Action.user_id == user.id, Action.status == ActionStatus.done)
     )
@@ -221,25 +264,44 @@ async def achievements(user: User = Depends(get_current_user), db: AsyncSession 
     projection_count = await db.scalar(
         select(func.count()).select_from(Projection).where(Projection.user_id == user.id)
     )
-    defs = [
-        ("坚持", "streak_3", "三日连成", "连续 3 天完成待办", 3, max_streak),
-        ("坚持", "streak_7", "七日之约", "连续 7 天完成待办", 7, max_streak),
-        ("坚持", "streak_30", "月月不息", "连续 30 天完成待办", 30, max_streak),
-        ("行动", "actions_10", "小试身手", "累计完成 10 条待办", 10, done_count),
-        ("行动", "actions_50", "渐入佳境", "累计完成 50 条待办", 50, done_count),
-        ("行动", "actions_100", "百炼成钢", "累计完成 100 条待办", 100, done_count),
-        ("行动", "actions_500", "千锤百炼", "累计完成 500 条待办", 500, done_count),
-        ("记录", "entries_30", "笔耕不辍", "累计写下 30 条记录", 30, entries_count),
-        ("洞察", "notes_10", "聚沙成塔", "知识库积累 10 篇笔记", 10, notes_count),
-        ("洞察", "projection_1", "初见未来", "完成第一次未来推演", 1, projection_count),
-    ]
-    return [
-        {
-            "key": key, "group": group, "title": title, "desc": desc,
-            "achieved": value >= target, "value": value, "target": target,
-        }
-        for group, key, title, desc, target, value in defs
-    ]
+    return {
+        "actions_done": done_count, "entries": entries_count,
+        "notes": notes_count, "streak": max_streak, "projection": projection_count,
+    }
+
+
+class AchievementIn(BaseModel):
+    title: str = Field(min_length=1, max_length=64)
+    metric: Literal["actions_done", "entries", "notes", "streak"]
+    target: int = Field(ge=1, le=1_000_000)
+
+
+@router.post("/achievements")
+async def create_achievement(
+    body: AchievementIn, user: User = Depends(get_current_user), db: AsyncSession = Depends(get_db)
+):
+    item = CustomAchievement(
+        user_id=user.id, title=body.title.strip(), metric=body.metric, target=body.target,
+    )
+    db.add(item)
+    await db.commit()
+    await db.refresh(item)
+    return {"id": item.id, "title": item.title, "metric": item.metric, "target": item.target}
+
+
+@router.delete("/achievements/{achievement_id}")
+async def delete_achievement(
+    achievement_id: int, user: User = Depends(get_current_user), db: AsyncSession = Depends(get_db)
+):
+    item = (await db.execute(
+        select(CustomAchievement).where(
+            CustomAchievement.id == achievement_id, CustomAchievement.user_id == user.id)
+    )).scalar_one_or_none()
+    if item is None:
+        raise HTTPException(status.HTTP_404_NOT_FOUND, "找不到该自定义成就")
+    await db.delete(item)
+    await db.commit()
+    return {"ok": True}
 
 
 def _max_streak(points_by_day: dict[date, int]) -> int:

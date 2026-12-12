@@ -8,6 +8,7 @@ import { Markdown } from '../components/Markdown.jsx'
 import { Stat } from '../components/Stat.jsx'
 import { GrowthPicker } from '../components/GrowthPicker.jsx'
 import { Callout, EmptyState, Loading, Notice } from '../components/Feedback.jsx'
+import { Check } from '../components/Field.jsx'
 import { MINUTES_OPTIONS, formatDateCN, localDate, summaryBody } from '../lib/format.js'
 import { parseQuickInput, RECURRENCE_CN } from '../lib/parse.js'
 
@@ -23,7 +24,8 @@ export default function Today() {
   const [loadError, setLoadError] = useState('')
   const [autoPlan, setAutoPlan] = useState(null) // { ids, degraded }
   const [onboardingOpen, setOnboardingOpen] = useState(true)
-  const [confirm, setConfirm] = useState(null) // { kind: 'delete' | 'giveup', item }
+  const [confirm, setConfirm] = useState(null) // { kind: 'delete' | 'giveup' | 'batch-debt', item? }
+  const [selectedDebts, setSelectedDebts] = useState([])
   const [notificationsEnabled, setNotificationsEnabled] = useState(
     () => 'Notification' in window && Notification.permission === 'granted',
   )
@@ -266,10 +268,26 @@ export default function Today() {
               : <p className="muted">每日 21:30 根据当天活动在本地生成。</p>}
           </section>
           {debts.length > 0 && <section className="card">
-            <div className="section-heading"><h2>待处理欠账</h2></div>
+            <div className="section-heading">
+              <h2>待处理欠账</h2>
+              <div className="row">
+                <Check label="全选" checked={selectedDebts.length === debts.length && debts.length > 0}
+                  onChange={(e) => setSelectedDebts(e.target.checked ? debts.map((d) => d.id) : [])} />
+                <button type="button" className="text-button destructive" disabled={!selectedDebts.length || busy}
+                  onClick={() => setConfirm({ kind: 'batch-debt' })}>
+                  删除所选{selectedDebts.length ? `（${selectedDebts.length}）` : ''}
+                </button>
+              </div>
+            </div>
             {debts.map((debt) => <div className="debt-item" key={debt.id}>
-              <strong>{debt.title}</strong>
-              <span className="muted">已顺延 {debt.postpone_count} 次</span>
+              <div className="row">
+                <input type="checkbox" aria-label={`选择欠账：${debt.title}`}
+                  checked={selectedDebts.includes(debt.id)}
+                  onChange={(e) => setSelectedDebts((ids) => e.target.checked
+                    ? [...ids, debt.id] : ids.filter((id) => id !== debt.id))} />
+                <strong>{debt.title}</strong>
+                <span className="muted">已顺延 {debt.postpone_count} 次</span>
+              </div>
               <div className="row">
                 <button type="button" className="text-button" disabled={busy}
                   onClick={() => run(() => api.post(`/api/actions/${debt.id}/debt/do`))}>今天做</button>
@@ -281,14 +299,29 @@ export default function Today() {
         </div>
       </div>
 
-      <ConfirmModal open={Boolean(confirm)} title={giveup ? '放弃这条欠账？' : '删除这条待办？'}
-        body={confirm?.item.title} confirm={giveup ? '放弃' : '删除'} danger busy={busy}
+      <ConfirmModal open={Boolean(confirm)} title={
+        confirm?.kind === 'batch-debt' ? '删除所选欠账？'
+          : giveup ? '放弃这条欠账？' : '删除这条待办？'
+      }
+        body={confirm?.kind === 'batch-debt'
+          ? `将彻底删除 ${selectedDebts.length} 条欠账（不计入已放弃统计），不可恢复。`
+          : confirm?.item.title}
+        confirm={confirm?.kind === 'batch-debt' ? '删除' : giveup ? '放弃' : '删除'} danger busy={busy}
         onConfirm={() => {
-          const target = confirm
+          const current = confirm
           setConfirm(null)
+          if (current.kind === 'batch-debt') {
+            const ids = [...selectedDebts]
+            setSelectedDebts([])
+            run(async () => {
+              const r = await api.post('/api/actions/batch-delete', { ids })
+              return `已删除 ${r.deleted} 条欠账。`
+            })
+            return
+          }
           run(() => giveup
-            ? api.post(`/api/actions/${target.item.id}/debt/giveup`)
-            : api.del(`/api/actions/${target.item.id}`))
+            ? api.post(`/api/actions/${current.item.id}/debt/giveup`)
+            : api.del(`/api/actions/${current.item.id}`))
         }}
         onCancel={() => setConfirm(null)} />
       </Page>

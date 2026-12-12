@@ -550,6 +550,28 @@ async def delete_action(
     return {"ok": True}
 
 
+class BatchDeleteIn(BaseModel):
+    ids: list[int] = Field(min_length=1, max_length=50)
+
+
+@router.post("/actions/batch-delete")
+async def batch_delete_actions(
+    body: BatchDeleteIn, user: User = Depends(get_current_user), db: AsyncSession = Depends(get_db)
+):
+    """批量删除待办/欠账：先校验全部归属（任一不存在则整批拒绝），再统一删除。"""
+    actions = (await db.execute(
+        select(Action).where(Action.user_id == user.id, Action.id.in_(body.ids))
+    )).scalars().all()
+    found_ids = {a.id for a in actions}
+    missing = [action_id for action_id in body.ids if action_id not in found_ids]
+    if missing:
+        raise HTTPException(status.HTTP_404_NOT_FOUND, f"待办不存在：{missing[:5]}")
+    for a in actions:
+        await db.delete(a)
+    await db.commit()
+    return {"deleted": len(actions)}
+
+
 @router.post("/actions/{action_id}/complete", response_model=ActionOut)
 async def complete_action(
     action_id: int, user: User = Depends(get_current_user), db: AsyncSession = Depends(get_db)

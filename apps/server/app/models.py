@@ -235,6 +235,20 @@ class RewardRedemption(Base):
     created_at: Mapped[dt.datetime] = mapped_column(DateTime(timezone=True), default=utcnow)
 
 
+class CustomAchievement(Base):
+    """用户自定义成就：选一个指标并设目标值，达到即点亮。"""
+
+    __tablename__ = "custom_achievements"
+    __table_args__ = (Index("ix_custom_ach_user", "user_id"),)
+
+    id: Mapped[int] = mapped_column(primary_key=True)
+    user_id: Mapped[int] = mapped_column(ForeignKey("users.id"), index=True)
+    title: Mapped[str] = mapped_column(String(64))
+    metric: Mapped[str] = mapped_column(String(32))  # actions_done/entries/notes/streak
+    target: Mapped[int] = mapped_column(Integer)
+    created_at: Mapped[dt.datetime] = mapped_column(DateTime(timezone=True), default=utcnow)
+
+
 class Projection(Base):
     __tablename__ = "projections"
 

@@ -119,6 +119,9 @@ export function GrowthSettings() {
   const [rewardOpen, setRewardOpen] = useState(false)
   const [rewardForm, setRewardForm] = useState({ title: '', cost: 100 })
   const [confirm, setConfirm] = useState(null) // { kind: 'redeem' | 'delete', reward }
+  const [achOpen, setAchOpen] = useState(false)
+  const [achForm, setAchForm] = useState({ title: '', metric: 'actions_done', target: 10 })
+  const [confirmAch, setConfirmAch] = useState(null) // 待删除的自定义成就徽章
 
   const load = () => api.get('/api/growth').then(setGrowth).catch((failure) => setError({ text: failure.message, error: true }))
   const loadRewards = () => api.get('/api/growth/rewards').then(setRewards).catch((failure) => setError({ text: failure.message, error: true }))
@@ -150,8 +153,32 @@ export function GrowthSettings() {
     const reward = confirm.reward
     setConfirm(null)
     try {
-      await api.delete(`/api/growth/rewards/${reward.id}`)
+      await api.del(`/api/growth/rewards/${reward.id}`)
       await loadRewards()
+    } catch (failure) {
+      setError({ text: failure.message, error: true })
+    }
+  }
+
+  const submitAchievement = async () => {
+    await api.post('/api/growth/achievements', {
+      title: achForm.title.trim(), metric: achForm.metric,
+      target: Math.max(1, Math.round(+achForm.target || 1)),
+    })
+    setAchOpen(false)
+    await loadAchievements()
+    return '已添加自定义成就。'
+  }
+
+  const deleteAchievement = async () => {
+    // confirmAch 直接存的就是徽章对象（见 setConfirmAch(badge)）
+    const badge = confirmAch
+    if (!badge) return
+    setConfirmAch(null)
+    try {
+      await api.del(`/api/growth/achievements/${badge.key.replace('custom-', '')}`)
+      await loadAchievements()
+      setError({ text: `已删除「${badge.title}」。` })
     } catch (failure) {
       setError({ text: failure.message, error: true })
     }
@@ -169,13 +196,47 @@ export function GrowthSettings() {
       <div className="achievement-grid">
         {(achievements ?? []).map((badge) => (
           <div key={badge.key} className={`achievement ${badge.achieved ? 'on' : ''}`}>
-            <div className="achievement-title">{badge.title}</div>
+            <div className="achievement-title">
+              <span>{badge.title}</span>
+              {badge.custom && <MoreMenu label={`删除成就「${badge.title}」`}>
+                <MenuItem danger onClick={() => setConfirmAch(badge)}>删除</MenuItem>
+              </MoreMenu>}
+            </div>
             <div className="muted">{badge.desc}</div>
             <div className="muted">{badge.achieved ? '已达成' : `${badge.value} / ${badge.target}`}</div>
           </div>
         ))}
         {!achievements && <p className="muted">正在加载成就…</p>}
       </div>
+      <div className="row">
+        <button type="button" className="ghost" onClick={() => { setAchForm({ title: '', metric: 'actions_done', target: 10 }); setAchOpen(true) }}>
+          <Icon name="plus" />自定义成就
+        </button>
+      </div>
+
+      <PromptModal open={achOpen} title="自定义成就" confirm="添加"
+        onSubmit={submitAchievement} onClose={() => setAchOpen(false)}>
+        <Field label="名称"><input autoFocus required maxLength={64} value={achForm.title}
+          onChange={(event) => setAchForm({ ...achForm, title: event.target.value })} /></Field>
+        <Field label="指标">
+          <select value={achForm.metric}
+            onChange={(event) => setAchForm({ ...achForm, metric: event.target.value })}>
+            <option value="actions_done">累计完成待办</option>
+            <option value="entries">累计记录</option>
+            <option value="notes">知识库笔记</option>
+            <option value="streak">最长连续天数</option>
+          </select>
+        </Field>
+        <Field label="目标值" hint="当前值达到目标即点亮">
+          <input type="number" min="1" max="999999" value={achForm.target}
+            onChange={(event) => setAchForm({ ...achForm, target: event.target.value })} />
+        </Field>
+      </PromptModal>
+
+      <ConfirmModal open={confirmAch !== null}
+        title={confirmAch ? `删除成就「${confirmAch.title}」？` : ''}
+        body="只删除这个自定义成就，不影响任何数据。" confirm="删除" danger
+        onConfirm={deleteAchievement} onCancel={() => setConfirmAch(null)} />
 
       <h3 className="sub-heading">愿望清单</h3>
       {rewards && <p className="muted">

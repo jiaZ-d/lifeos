@@ -808,7 +808,11 @@ button.kb-note-open:hover:not(:disabled) { background: var(--card-soft); }
   background: var(--card-soft); font-size: var(--text-sm);
 }
 .achievement.on { border-color: var(--primary-border); background: var(--primary-weak); }
-.achievement-title { font-weight: 700; }
+.achievement-title { display: flex; align-items: center; gap: 6px; font-weight: 700; }
+.achievement-title > span:first-child { overflow: hidden; white-space: nowrap; text-overflow: ellipsis; }
+.achievement-title .more-menu { margin-left: auto; flex-shrink: 0; }
+.achievement-title .more-menu > button { width: 22px; height: 22px; padding: 0; }
+.achievement-title .more-menu .icon { width: 14px; height: 14px; }
 .settings-section > .sub-heading:not(:first-child) { margin-top: var(--space-4); }
 
 /* ---------- 6. 响应式 ---------- */

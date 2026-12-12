@@ -260,8 +260,7 @@ async def test_mcp_protocol_and_tools(client):
     assert any(item["id"] == data["id"] for item in results)
 
 
-async def test_mcp_requires_token(client):
-    # tools/list 是公开的元数据；工具调用必须携带有效令牌
+async def test_mcp_requires_token(client):    # tools/list 是公开的元数据；工具调用必须携带有效令牌
     account = await _register(client)
     headers = _auth(account["token"])
 
@@ -281,3 +280,75 @@ async def test_mcp_requires_token(client):
     body = r.json()
     assert body["result"]["isError"] is False
     assert "todos" in json.loads(body["result"]["content"][0]["text"])
+
+
+# ---------- 欠账批量删除 ----------
+
+
+async def test_batch_delete_debts(client):
+    account = await _register(client)
+    headers = _auth(account["token"])
+    ids = []
+    for i in range(3):
+        r = await client.post("/api/actions", json={"title": f"欠账 {i}"}, headers=headers)
+        ids.append(r.json()["id"])
+    # 把前两条标记为欠账（模拟顺延 3 次的结果）
+    import app.db as appdb
+    from sqlalchemy import update as sa_update
+
+    from app.models import Action, ActionStatus
+
+    async with appdb.SessionLocal() as db:
+        await db.execute(sa_update(Action).where(Action.id.in_(ids[:2])).values(
+            status=ActionStatus.debt, postpone_count=3))
+        await db.commit()
+
+    r = await client.post("/api/actions/batch-delete", json={"ids": ids[:2]}, headers=headers)
+    assert r.status_code == 200 and r.json()["deleted"] == 2
+    remaining = (await client.get("/api/actions", headers=headers)).json()
+    assert len(remaining) == 1 and remaining[0]["id"] == ids[2]
+
+    # 含不存在 id 的整批拒绝，且不产生部分删除
+    r = await client.post("/api/actions/batch-delete", json={"ids": [ids[2], 99999]}, headers=headers)
+    assert r.status_code == 404
+    remaining = (await client.get("/api/actions", headers=headers)).json()
+    assert len(remaining) == 1
+
+    # 批量删除只影响自己的数据：其他账户的同 id 请求
+    other = await _register(client, "bob")
+    r = await client.post("/api/actions/batch-delete", json={"ids": [ids[2]]}, headers=_auth(other["token"]))
+    assert r.status_code == 404
+    remaining = (await client.get("/api/actions", headers=headers)).json()
+    assert len(remaining) == 1
+
+
+# ---------- 自定义成就 ----------
+
+
+async def test_custom_achievements_crud(client):
+    account = await _register(client)
+    headers = _auth(account["token"])
+
+    r = await client.post("/api/growth/achievements",
+                          json={"title": "记录达人", "metric": "entries", "target": 2}, headers=headers)
+    assert r.status_code == 200, r.text
+    custom_id = r.json()["id"]
+
+    # 指标不合法 → 422
+    r = await client.post("/api/growth/achievements",
+                          json={"title": "x", "metric": "bogus", "target": 1}, headers=headers)
+    assert r.status_code == 422
+
+    # 写 2 条记录 → 自定义成就达成（值 2/2），与内置徽章同列表返回
+    for i in range(2):
+        r = await client.post("/api/entries", json={"categories": ["work"], "content": f"c{i}"}, headers=headers)
+        assert r.status_code == 200
+    badges = {b["key"]: b for b in (await client.get("/api/growth/achievements", headers=headers)).json()}
+    custom = badges[f"custom-{custom_id}"]
+    assert custom["achieved"] is True and custom["value"] == 2 and custom["group"] == "自定义"
+
+    # 删除后不再返回
+    r = await client.delete(f"/api/growth/achievements/{custom_id}", headers=headers)
+    assert r.status_code == 200
+    badges = (await client.get("/api/growth/achievements", headers=headers)).json()
+    assert all(b["key"] != f"custom-{custom_id}" for b in badges)
