@@ -52,6 +52,7 @@ export function GrowthPicker({ growth, onboarding = false, onSaved, onDismiss })
     const preset = presets.find((item) => item.id === copyFrom)
     if (preset) {
       setTitles([...preset.titles])
+      setLabel(preset.points_label || '')
       if (!name.trim() || name === '我的模板') setName(`我的${preset.name}模板`)
     }
   }
@@ -63,7 +64,7 @@ export function GrowthPicker({ growth, onboarding = false, onSaved, onDismiss })
           <button key={preset.id} type="button" className="growth-card" aria-pressed={template === preset.id}
             disabled={busy} onClick={() => setTemplate(preset.id)}>
             <span className="name"><Icon name="flag" />{preset.name}</span>
-            <span className="sample">{preset.titles[0]} → {preset.titles[preset.titles.length - 1]}</span>
+            <span className="sample">{preset.titles[0]} → {preset.titles[preset.titles.length - 1]} · {preset.points_label}</span>
           </button>
         ))}
         <button type="button" className="growth-card" aria-pressed={template === 'custom'}
@@ -236,6 +237,7 @@ export function GrowthSettings({ bare = false }) {
           <select value={achForm.metric}
             onChange={(event) => setAchForm({ ...achForm, metric: event.target.value })}>
             <option value="actions_done">累计完成待办</option>
+            <option value="points">累计{pointsLabel}</option>
             <option value="entries">累计记录</option>
             <option value="notes">知识库笔记</option>
             <option value="streak">最长连续天数</option>

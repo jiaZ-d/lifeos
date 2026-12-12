@@ -52,6 +52,13 @@ class GrowthSelection(BaseModel):
         return cleaned
 
 
+def _points_label(preference) -> str:
+    """「成长值」的叫法：自定义模板用自定名（空回落默认），预设固定。"""
+    if preference is not None and preference.template == "custom":
+        return preference.custom_points_label or DEFAULT_POINTS_LABEL
+    return PRESETS.get(preference.template if preference else "default", PRESETS["default"])[2]
+
+
 @router.get("")
 async def get_growth(user: User = Depends(get_current_user), db: AsyncSession = Depends(get_db)):
     preference = await db.get(GrowthPreference, user.id)
@@ -61,10 +68,10 @@ async def get_growth(user: User = Depends(get_current_user), db: AsyncSession = 
     if template == "custom":
         padded = custom_titles + [""] * (len(DEFAULT_TITLES) - len(custom_titles))
         titles = [title or fallback for title, fallback in zip(padded, DEFAULT_TITLES)]
-        points_label = (preference.custom_points_label if preference else None) or DEFAULT_POINTS_LABEL
+        points_label = _points_label(preference)
     else:
         titles = PRESETS.get(template, PRESETS["default"])[1]
-        points_label = PRESETS.get(template, PRESETS["default"])[2]
+        points_label = _points_label(preference)
 
     days = (await db.execute(
         select(Action.growth_earned_on, func.count()).where(
@@ -222,6 +229,7 @@ async def redeem_reward(reward_id: int, user: User = Depends(get_current_user), 
 @router.get("/achievements")
 async def achievements(user: User = Depends(get_current_user), db: AsyncSession = Depends(get_db)):
     values = await _achievement_metrics(user, db)
+    points_label = _points_label(await db.get(GrowthPreference, user.id))
     defs = [
         ("坚持", "streak_3", "三日连成", "连续 3 天完成待办", 3, "streak"),
         ("坚持", "streak_7", "七日之约", "连续 7 天完成待办", 7, "streak"),
@@ -246,9 +254,10 @@ async def achievements(user: User = Depends(get_current_user), db: AsyncSession 
         select(CustomAchievement).where(CustomAchievement.user_id == user.id).order_by(CustomAchievement.id)
     )).scalars().all()
     for item in customs:
+        metric_name = f"累计{points_label}" if item.metric == "points" else METRIC_LABELS.get(item.metric, item.metric)
         badges.append({
             "key": f"custom-{item.id}", "group": "自定义", "title": item.title,
-            "desc": f"{METRIC_LABELS.get(item.metric, item.metric)} ≥ {item.target}",
+            "desc": f"{metric_name} ≥ {item.target}",
             "achieved": values.get(item.metric, 0) >= item.target,
             "value": values.get(item.metric, 0), "target": item.target, "custom": True,
         })
@@ -278,15 +287,18 @@ async def _achievement_metrics(user: User, db: AsyncSession) -> dict:
     projection_count = await db.scalar(
         select(func.count()).select_from(Projection).where(Projection.user_id == user.id)
     )
+    # 累计成长值：与 get_growth 同一口径（每天完成数 ×单条点数，受每日上限约束）
+    points = sum(min(count * POINTS_PER_ACTION, DAILY_CAP) for _, count in days)
     return {
         "actions_done": done_count, "entries": entries_count,
         "notes": notes_count, "streak": max_streak, "projection": projection_count,
+        "points": points,
     }
 
 
 class AchievementIn(BaseModel):
     title: str = Field(min_length=1, max_length=64)
-    metric: Literal["actions_done", "entries", "notes", "streak"]
+    metric: Literal["actions_done", "entries", "notes", "streak", "points"]
     target: int = Field(ge=1, le=1_000_000)
 
 

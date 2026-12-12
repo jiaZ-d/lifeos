@@ -385,3 +385,26 @@ async def test_points_label_follows_template(client):
     assert r.json()["points_label"] == "成长值"
     r = await client.put("/api/growth", json={"template": "career"}, headers=headers)
     assert r.json()["points_label"] == "绩效"
+
+
+async def test_custom_achievement_points_metric(client):
+    account = await _register(client)
+    headers = _auth(account["token"])
+
+    # 切仙侠后，points 指标的徽章描述跟随叫法（累计法力）
+    r = await client.put("/api/growth", json={"template": "xianxia"}, headers=headers)
+    assert r.status_code == 200, r.text
+    r = await client.post("/api/growth/achievements",
+                          json={"title": "法力大师", "metric": "points", "target": 30}, headers=headers)
+    assert r.status_code == 200, r.text
+
+    # 同一天完成 10 条 = 30 点（受每日上限约束）→ 达成
+    for i in range(10):
+        r = await client.post("/api/actions", json={"title": f"待办 {i}", "minutes": 0}, headers=headers)
+        assert r.status_code == 200
+        done = await client.post(f"/api/actions/{r.json()['id']}/complete", headers=headers)
+        assert done.status_code == 200
+    badges = {b["title"]: b for b in (await client.get("/api/growth/achievements", headers=headers)).json()}
+    badge = badges["法力大师"]
+    assert badge["value"] == 30 and badge["achieved"] is True
+    assert badge["desc"].startswith("累计法力")
