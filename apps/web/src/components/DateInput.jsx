@@ -4,7 +4,7 @@ import React from 'react'
  * Date input that opens the calendar picker when clicking anywhere on it
  * (browser default: only the trailing calendar icon opens it).
  */
-export default function DateInput({ value, onChange, placeholder, style }) {
+export default function DateInput({ value, onChange, placeholder, ...rest }) {
   const open = (e) => {
     const el = e.currentTarget
     try {
@@ -19,10 +19,10 @@ export default function DateInput({ value, onChange, placeholder, style }) {
       type="date"
       value={value}
       placeholder={placeholder}
-      style={style}
       onChange={onChange}
       onClick={open}
       onMouseDown={(e) => e.currentTarget.focus()}
+      {...rest}
     />
   )
 }

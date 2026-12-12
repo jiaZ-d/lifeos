@@ -1,12 +1,34 @@
-import React, { useEffect, useState } from 'react'
+import React, { useEffect, useRef, useState } from 'react'
 import { api } from '../api.js'
-import { CATEGORIES } from './Records.jsx'
+import { Page } from '../components/Page.jsx'
+import { ConfirmModal } from '../components/Modal.jsx'
+import { Icon } from '../components/Icon.jsx'
+import { Check, Field } from '../components/Field.jsx'
+import { Notice } from '../components/Feedback.jsx'
+import { GrowthSettings } from '../components/GrowthPicker.jsx'
+import { CATEGORIES } from '../lib/format.js'
+
+const SECTIONS = [['growth', '成长等级'], ['security', 'PIN 与加密'], ['privacy', '分类隐私'], ['ai', 'AI 配置'], ['backup', '数据备份']]
+const SECTION_ICONS = { growth: 'flag', security: 'lock', privacy: 'eye', ai: 'sparkle', backup: 'download' }
+const THINKING_CN = { default: '默认', off: '关闭', low: '低', medium: '中', high: '高' }
+
+function Section({ id, title, desc, children }) {
+  return (
+    <section className="card settings-section" id={id} aria-labelledby={`${id}-title`}>
+      <div className="section-heading"><h2 id={`${id}-title`}>{title}</h2></div>
+      {desc && <p className="muted">{desc}</p>}
+      {children}
+    </section>
+  )
+}
 
 export default function Settings() {
   const [privacy, setPrivacy] = useState([])
   const [pin, setPin] = useState({ old: '', new1: '', new2: '' })
   const [recovery, setRecovery] = useState('')
   const [pinStatus, setPinStatus] = useState({ exists: false, recovery_enabled: false, is_admin: false })
+  const [pinMsg, setPinMsg] = useState(null) // { text, error? }
+  const [privacyMsg, setPrivacyMsg] = useState(null)
   const [apiKey, setApiKey] = useState('')
   const [keyMasked, setKeyMasked] = useState('')
   const [hasApiKey, setHasApiKey] = useState(false)
@@ -15,32 +37,29 @@ export default function Settings() {
   const [models, setModels] = useState([])
   const [modelSource, setModelSource] = useState('preset')
   const [customModel, setCustomModel] = useState(false)
-  const [msg, setMsg] = useState('')
-  const [toast, setToast] = useState(null)   // 页内弹窗提示: {ok:bool, text:string}
-
-  // 成功提示自动关闭;失败保留等用户手动关闭
-  useEffect(() => {
-    if (toast?.ok) {
-      const t = setTimeout(() => setToast(null), 2500)
-      return () => clearTimeout(t)
-    }
-  }, [toast])
+  const [llmMsg, setLlmMsg] = useState(null) // { text, error? }
   const [isAdmin, setIsAdmin] = useState(false)
-  const [currentUserId, setCurrentUserId] = useState(null)
-  const [users, setUsers] = useState(null)
+  const backupInput = useRef(null)
+  const [backupBusy, setBackupBusy] = useState(false)
+  const [backupNotice, setBackupNotice] = useState(null) // { text, error?, download? }
+  const [restore, setRestore] = useState(null)
+  const [backupCfg, setBackupCfg] = useState(null) // 部署级自动备份/WebDAV 设置（管理员）
+  const [webdavPassword, setWebdavPassword] = useState('')
+  const [growthRevision, setGrowthRevision] = useState(0)
+  const [confirm, setConfirm] = useState(null)
 
   const load = async () => {
     setPrivacy(await api.get('/api/entries/privacy'))
     setPinStatus(await api.get('/api/auth/pin/status'))
     const me = await api.get('/api/auth/me')
     setIsAdmin(me.is_admin)
-    setCurrentUserId(me.user_id)
-    if (me.is_admin) setUsers(await api.get('/api/auth/users'))
+    if (me.is_admin) {
+      api.get('/api/stats/backup-settings').then(setBackupCfg).catch(() => {})
+    }
     const cfg = await api.get('/api/llm/config')
     setLlmCfg({ base_url: cfg.base_url, model: cfg.model, thinking: cfg.thinking || 'default' })
     setKeyMasked(cfg.api_key_masked || '')
     setHasApiKey(!!cfg.has_api_key)
-    // model list: provider listing if available, else presets
     try {
       const m = await api.get('/api/llm/models')
       setModels(m.models || [])
@@ -50,36 +69,40 @@ export default function Settings() {
       setModels(['glm-5.3-flash'])
     }
   }
-  useEffect(() => { load().catch(console.error) }, [])
+  useEffect(() => { load().catch((error) => setLlmMsg({ text: `设置加载失败：${error.message}`, error: true })) }, [])
 
   const setupPin = async () => {
-    if (pin.new1 !== pin.new2) return setMsg('两次新 PIN 不一致')
-    if (pin.new1.length < 6) return setMsg('PIN 至少 6 位')
+    if (pin.new1 !== pin.new2) return setPinMsg({ text: '两次新 PIN 不一致', error: true })
+    if (pin.new1.length < 6) return setPinMsg({ text: 'PIN 至少 6 位', error: true })
     try {
       if (pinStatus.exists) {
-        if (!pin.old) return setMsg('请输入当前 PIN')
+        if (!pin.old) return setPinMsg({ text: '请输入当前 PIN', error: true })
         await api.put('/api/auth/pin', { old_pin: pin.old, new_pin: pin.new1 })
       } else {
         await api.post('/api/auth/pin/setup', { pin: pin.new1 })
       }
-      const usedRecovery = !!recovery
-      if (usedRecovery) {
+      if (recovery) {
         await api.post('/api/auth/pin/recovery-wrap', { pin: pin.new1, recovery_passphrase: recovery })
-        setMsg('✅ PIN 已保存,且已启用管理员恢复(请记好恢复口令)')
+        setPinMsg({ text: 'PIN 已保存，且已启用管理员恢复（请记好恢复口令）' })
       } else {
-        setMsg('✅ PIN 已保存')
+        setPinMsg({ text: 'PIN 已保存' })
       }
       setPin({ old: '', new1: '', new2: '' })
       setRecovery('')
       await load()
     } catch (ex) {
-      setMsg(ex.message)
+      setPinMsg({ text: ex.message, error: true })
     }
   }
 
   const setPrivacyOpt = async (category, field, value) => {
-    await api.put('/api/entries/privacy', { category, [field]: value })
-    await load()
+    try {
+      await api.put('/api/entries/privacy', { category, [field]: value })
+      await load()
+      setPrivacyMsg({ text: '隐私设置已保存。' })
+    } catch (ex) {
+      setPrivacyMsg({ text: ex.message, error: true })
+    }
   }
 
   const revealKey = async () => {
@@ -89,235 +112,362 @@ export default function Settings() {
       setApiKey(r.api_key)
       setKeyRevealed(true)
     } catch (ex) {
-      setMsg(ex.message)
+      setLlmMsg({ text: ex.message, error: true })
     }
   }
 
   const saveKey = async () => {
-    await api.put('/api/llm/config', {
-      api_key: apiKey || null,
-      base_url: llmCfg.base_url || null,
-      model: llmCfg.model || null,
-      thinking: llmCfg.thinking || 'default',
-    })
-    setMsg('✅ LLM 配置已保存(持久化到本机 config/llm_config.json)')
-    await load()
-  }
-
-  const testLlm = async () => {
-    setMsg('连通性测试中…')
-    const r = await api.post('/api/llm/test')
-    if (r.ok) {
-      setMsg('')
-      setToast({ ok: true, text: '连接成功,AI 服务可用' })
-    } else {
-      setMsg('')
-      setToast({ ok: false, text: `连接失败:${r.error}` })
+    try {
+      await api.put('/api/llm/config', {
+        api_key: apiKey || null,
+        base_url: llmCfg.base_url || null,
+        model: llmCfg.model || null,
+        thinking: llmCfg.thinking || 'default',
+      })
+      setLlmMsg({ text: 'LLM 配置已保存（持久化到本机 config/llm_config.json）' })
+      setApiKey('')
+      setKeyRevealed(false)
+      await load()
+    } catch (ex) {
+      setLlmMsg({ text: ex.message, error: true })
     }
   }
 
+  const testLlm = async () => {
+    setLlmMsg({ text: '连通性测试中…' })
+    const r = await api.post('/api/llm/test')
+    setLlmMsg(r.ok ? { text: '连接成功，AI 服务可用' } : { text: `连接失败：${r.error}`, error: true })
+  }
+
   const reloadModels = async () => {
-    setMsg('获取模型列表中…')
+    setLlmMsg({ text: '获取模型列表中…' })
     try {
       const m = await api.get('/api/llm/models')
       setModels(m.models || [])
       setModelSource(m.source || 'preset')
       setCustomModel(false)
-      setMsg(m.source === 'provider' ? `✅ 已从服务商获取 ${m.models.length} 个模型` : '使用预设模型列表(未配置 Key 或服务商不支持列表接口)')
+      setLlmMsg({ text: m.source === 'provider' ? `已从服务商获取 ${m.models.length} 个模型` : '使用预设模型列表（未配置 Key 或服务商不支持列表接口）' })
     } catch (ex) {
-      setMsg(ex.message)
+      setLlmMsg({ text: ex.message, error: true })
     }
   }
 
   const exportData = async () => {
-    const r = await api.post('/api/stats/export')
-    setMsg(`✅ 备份已生成:${r.file}`)
+    setBackupBusy(true)
+    setBackupNotice(null)
+    try {
+      const result = await api.post('/api/stats/export')
+      const url = `/api/stats/backups/${encodeURIComponent(result.file)}`
+      const download = document.createElement('a')
+      download.href = url
+      download.download = result.file
+      download.click()
+      setBackupNotice({ text: `已生成备份 ${result.file}`, download: url })
+    } catch (error) {
+      setBackupNotice({ text: error.message, error: true })
+    } finally {
+      setBackupBusy(false)
+    }
   }
 
-  const importData = async (e) => {
-    const file = e.target.files[0]
+  const saveBackupCfg = async (overrides = {}) => {
+    setBackupBusy(true)
+    try {
+      const saved = await api.put('/api/stats/backup-settings', {
+        auto_enabled: backupCfg.auto_enabled,
+        webdav_enabled: backupCfg.webdav_enabled,
+        webdav_url: backupCfg.webdav_url,
+        webdav_username: backupCfg.webdav_username,
+        ...(webdavPassword && { webdav_password: webdavPassword }),
+        ...overrides,
+      })
+      setBackupCfg(saved)
+      setWebdavPassword('')
+      setBackupNotice({ text: '备份设置已保存。' })
+    } catch (error) {
+      setBackupNotice({ text: error.message, error: true })
+    } finally {
+      setBackupBusy(false)
+    }
+  }
+
+  const syncNow = async () => {
+    setBackupBusy(true)
+    setBackupNotice(null)
+    try {
+      const result = await api.post('/api/stats/backup-sync')
+      const uploaded = result.uploaded
+        ? `，已上传 ${result.uploaded} 份到 WebDAV`
+        : (result.error ? `；WebDAV 同步失败：${result.error}` : '')
+      setBackupNotice({ text: `已备份 ${result.files.length} 个账户${uploaded}。`, error: Boolean(result.error) })
+      setBackupCfg(await api.get('/api/stats/backup-settings'))
+    } catch (error) {
+      setBackupNotice({ text: error.message, error: true })
+    } finally {
+      setBackupBusy(false)
+    }
+  }
+
+  const selectBackup = async (event) => {
+    const file = event.target.files[0]
+    event.target.value = ''
     if (!file) return
-    const conflict = prompt('冲突策略:skip / overwrite / duplicate', 'skip')
-    const fd = new FormData()
-    fd.append('file', file)
-    const r = await api.postForm(`/api/stats/import?conflict=${conflict}`, fd)
-    setMsg(`✅ 导入 ${r.imported} 条,跳过 ${r.skipped} 条`)
+    setBackupBusy(true)
+    setBackupNotice(null)
+    setRestore(null)
+    try {
+      const form = new FormData()
+      form.append('file', file)
+      const preview = await api.postForm('/api/stats/import/preview', form)
+      setRestore({ file, preview })
+    } catch (error) {
+      setBackupNotice({ text: error.message, error: true })
+    } finally {
+      setBackupBusy(false)
+    }
+  }
+
+  const importData = async () => {
+    setBackupBusy(true)
+    setBackupNotice(null)
+    try {
+      const form = new FormData()
+      form.append('file', restore.file)
+      const mode = restore.preview.version ? 'restore' : 'skip'
+      const result = await api.postForm(`/api/stats/import?conflict=${mode}`, form)
+      setBackupNotice({ text: mode === 'restore'
+        ? `恢复完成。已恢复 ${result.counts.entries || 0} 条记录、${result.counts.knowledge_notes || 0} 篇笔记、${result.files} 个文件。`
+        : `已导入 ${result.imported} 条公开记录，跳过 ${result.skipped} 条。` })
+      setRestore(null)
+      if (mode === 'restore') setGrowthRevision((version) => version + 1)
+      await load()
+    } catch (error) {
+      setBackupNotice({ text: error.message, error: true })
+    } finally {
+      setBackupBusy(false)
+    }
   }
 
   return (
-    <div>
-      <h2 className="page-title">⚙️ 设置</h2>
+    <Page title="设置" desc="成长称号、隐私与加密、AI 配置和数据备份都在这里。">
+      <div className="settings-layout">
+        <nav className="settings-nav" aria-label="设置分区">
+          {SECTIONS.map(([id, name]) => (
+            <a key={id} href={`#${id}`}><Icon name={SECTION_ICONS[id]} />{name}</a>
+          ))}
+        </nav>
 
-      <div className="card">
-        <b>🔒 PIN 与私密数据加密</b>
-        <p className="muted">
-          {pinStatus.exists
-            ? 'PIN 已设置。修改需输入当前 PIN;私密数据在改 PIN 后依然可解密。'
-            : 'PIN 用于加密私密记录。'}
-          {pinStatus.recovery_enabled
-            ? ' 管理员恢复已启用:忘记 PIN 可联系管理员找回。'
-            : ' 请牢记 PIN:未启用管理员恢复时,忘记将无法解密私密记录。'}
-        </p>
-        <div className="row" style={{ marginTop: 8 }}>
-          {pinStatus.exists && (
-            <input type="password" placeholder="当前 PIN" value={pin.old} style={{ width: 150 }}
-              onChange={(e) => setPin({ ...pin, old: e.target.value })} />
-          )}
-          <input type="password" placeholder={pinStatus.exists ? '新 PIN(≥6位)' : '设置 PIN(≥6位)'} value={pin.new1} style={{ width: 150 }}
-            onChange={(e) => setPin({ ...pin, new1: e.target.value })} />
-          <input type="password" placeholder="确认新 PIN" value={pin.new2} style={{ width: 150 }}
-            onChange={(e) => setPin({ ...pin, new2: e.target.value })} />
-          <button onClick={setupPin}>保存</button>
-          {pinStatus.recovery_enabled && <span className="badge green">管理员恢复已启用</span>}
-        </div>
-        {isAdmin && (
-          <div className="row" style={{ marginTop: 8 }}>
-            <span className="muted">👑 管理员恢复(仅管理员可见):</span>
-            <input type="password"
-              placeholder={pinStatus.recovery_enabled ? '新的恢复口令(重新设置)' : '恢复口令(可选,≥8位)'}
-              value={recovery} style={{ width: 220 }}
-              onChange={(e) => setRecovery(e.target.value)} />
-            {pinStatus.recovery_enabled ? (
-              <button className="danger" onClick={async () => {
-                if (!confirm('确认退出管理员恢复?退出后忘记 PIN 将无法找回私密数据!')) return
-                await api.del('/api/auth/pin/recovery-wrap')
-                setMsg('已退出管理员恢复(恢复包装已删除)')
-                await load()
-              }}>关闭管理员恢复</button>
-            ) : (
-              <span className="muted">填写恢复口令并保存即启用;启用后可帮助任何用户找回忘记的 PIN</span>
-            )}
-          </div>
-        )}
-      </div>
+        <div className="stack">
+          <GrowthSettings key={growthRevision} />
 
-      <div className="card">
-        <b>🙈 分类隐私与 AI 参与范围</b>
-        <p className="muted">未勾选"AI 可用"的分类不会进入任何 LLM 推演/总结(两级授权取交集)。</p>
-        {CATEGORIES.map(([k, label]) => {
-          const p = privacy.find((x) => x.category === k) || {}
-          return (
-            <div className="list-item" key={k}>
-              <span>{label}</span>
-              <div className="row">
-                <label className="row" style={{ gap: 4 }}>
-                  <input type="checkbox" checked={p.ai_allowed ?? (k !== 'social')}
-                    onChange={(e) => setPrivacyOpt(k, 'ai_allowed', e.target.checked)} /> AI 可用
-                </label>
-                <label className="row" style={{ gap: 4 }}>
-                  <input type="checkbox" checked={p.visible ?? true}
-                    onChange={(e) => setPrivacyOpt(k, 'visible', e.target.checked)} /> 可见
-                </label>
-                <label className="row" style={{ gap: 4 }}>
-                  <input type="checkbox" checked={p.pin_required ?? false}
-                    onChange={(e) => setPrivacyOpt(k, 'pin_required', e.target.checked)} /> 需 PIN
-                </label>
-              </div>
+          <Section id="security" title="PIN 与私密数据加密">
+            <p className="muted">
+              {pinStatus.exists
+                ? 'PIN 已设置。修改需输入当前 PIN；私密数据在改 PIN 后依然可解密。'
+                : 'PIN 用于加密私密记录。'}
+              {pinStatus.recovery_enabled
+                ? ' 管理员恢复已启用：忘记 PIN 可联系管理员找回。'
+                : ' 请牢记 PIN：未启用管理员恢复时，忘记将无法解密私密记录。'}
+            </p>
+            <div className="field-grid">
+              {pinStatus.exists && (
+                <Field label="当前 PIN"><input type="password" autoComplete="current-password" value={pin.old}
+                  onChange={(e) => setPin({ ...pin, old: e.target.value })} /></Field>
+              )}
+              <Field label={pinStatus.exists ? '新 PIN' : '设置 PIN'} hint="至少 6 位">
+                <input type="password" autoComplete="new-password" value={pin.new1}
+                  onChange={(e) => setPin({ ...pin, new1: e.target.value })} /></Field>
+              <Field label="确认新 PIN"><input type="password" autoComplete="new-password" value={pin.new2}
+                onChange={(e) => setPin({ ...pin, new2: e.target.value })} /></Field>
             </div>
-          )
-        })}
+            <div className="row">
+              <button type="button" onClick={setupPin}>保存 PIN</button>
+              {pinStatus.recovery_enabled && <span className="badge green">管理员恢复已启用</span>}
+            </div>
+            {isAdmin && <div className="panel-soft">
+              <b>管理员恢复</b>
+              {pinStatus.recovery_enabled ? <>
+                <p className="muted">已启用：忘记 PIN 时，可凭恢复口令为任何账户设置新 PIN。</p>
+                <div className="row">
+                  <button type="button" className="text-button destructive" onClick={() => setConfirm({
+                    title: '确认退出管理员恢复？',
+                    body: '退出后忘记 PIN 将无法找回私密数据。',
+                    confirm: '退出恢复', danger: true,
+                    action: async () => {
+                      await api.del('/api/auth/pin/recovery-wrap')
+                      setPinMsg({ text: '已退出管理员恢复（恢复包装已删除）' })
+                      await load()
+                    },
+                  })}>关闭管理员恢复</button>
+                </div>
+              </> : <>
+                <p className="muted">填写恢复口令并保存 PIN 即启用。启用后可帮助任何账户找回忘记的 PIN。</p>
+                <Field label="恢复口令" hint="至少 8 位，仅管理员可见">
+                  <input type="password" autoComplete="new-password" className="recovery-input"
+                    value={recovery} onChange={(e) => setRecovery(e.target.value)} /></Field>
+              </>}
+            </div>}
+            <Notice notice={pinMsg} />
+          </Section>
+
+          <Section id="privacy" title="分类隐私与 AI 参与范围"
+            desc="未勾选「AI 可用」的分类不会进入任何 LLM 推演或总结（与单条记录的授权取交集）。">
+            {CATEGORIES.map(([k, label]) => {
+              const p = privacy.find((x) => x.category === k) || {}
+              return (
+                <div className="list-item" key={k}>
+                  <span>{label}</span>
+                  <div className="row">
+                    <Check label="AI 可用" checked={p.ai_allowed ?? (k !== 'social')}
+                      onChange={(e) => setPrivacyOpt(k, 'ai_allowed', e.target.checked)} />
+                    <Check label="可见" checked={p.visible ?? true}
+                      onChange={(e) => setPrivacyOpt(k, 'visible', e.target.checked)} />
+                    <Check label="需 PIN" checked={p.pin_required ?? false}
+                      onChange={(e) => setPrivacyOpt(k, 'pin_required', e.target.checked)} />
+                  </div>
+                </div>
+              )
+            })}
+            <Notice notice={privacyMsg} />
+          </Section>
+
+          <Section id="ai" title="AI 配置（默认智谱 GLM）">
+            {isAdmin ? (
+              <>
+                <p className="muted">端点为 OpenAI 兼容协议，可切换 DeepSeek 等其他服务；配置保存在本机 <code>config/llm_config.json</code>。建议先填 API Key，再点「刷新模型」获取该账号可用的模型。</p>
+                <div className="field-grid">
+                  <Field label="API Key" className="wide">
+                    <div className="field-controls">
+                      {keyMasked && !apiKey ? <>
+                        <input value={keyMasked} readOnly type="password" className="readonly" aria-label="API Key（已隐藏）" />
+                        <button type="button" className="ghost" onClick={revealKey}>查看</button>
+                      </> : <>
+                        <input placeholder={keyMasked ? '输入新 API Key，留空保持不变' : '粘贴 API Key'} value={apiKey}
+                          type={keyRevealed ? 'text' : 'password'} autoComplete="off" aria-label="API Key"
+                          onChange={(e) => setApiKey(e.target.value)} />
+                        {apiKey && <button type="button" className="ghost" onClick={() => { setApiKey(''); setKeyRevealed(false) }}>清空</button>}
+                      </>}
+                    </div>
+                  </Field>
+                  <Field label="端点 URL" className="wide">
+                    <div className="field-controls">
+                      <input placeholder="https://open.bigmodel.cn/api/paas/v4" value={llmCfg.base_url}
+                        onChange={(e) => setLlmCfg({ ...llmCfg, base_url: e.target.value })} />
+                      <button type="button" className="ghost" onClick={reloadModels} title="从服务商刷新可选模型列表">刷新模型</button>
+                    </div>
+                  </Field>
+                  {!customModel ? (
+                    <Field label="模型" hint={modelSource === 'provider' ? '来自服务商实时列表' : '预设列表'} className="wide">
+                      <div className="field-controls">
+                        <select value={llmCfg.model}
+                          onChange={(e) => {
+                            if (e.target.value === '__custom__') { setCustomModel(true); return }
+                            setLlmCfg({ ...llmCfg, model: e.target.value })
+                          }}>
+                          {models.map((m) => <option key={m} value={m}>{m}</option>)}
+                          <option value="__custom__">自定义模型…</option>
+                        </select>
+                      </div>
+                    </Field>
+                  ) : (
+                    <Field label="模型代码" className="wide">
+                      <div className="field-controls">
+                        <input placeholder="如 glm-5.3-flash" value={llmCfg.model}
+                          onChange={(e) => setLlmCfg({ ...llmCfg, model: e.target.value })} />
+                        <button type="button" className="ghost" onClick={() => setCustomModel(false)}>改用列表选择</button>
+                      </div>
+                    </Field>
+                  )}
+                  <Field label="思考强度">
+                    <select value={llmCfg.thinking || 'default'}
+                      onChange={(e) => setLlmCfg({ ...llmCfg, thinking: e.target.value })}>
+                      <option value="default">默认（跟随服务商）</option>
+                      <option value="off">关闭（响应最快）</option>
+                      <option value="low">低</option>
+                      <option value="medium">中</option>
+                      <option value="high">高（更强推理）</option>
+                    </select>
+                  </Field>
+                </div>
+                <div className="row">
+                  <button type="button" onClick={saveKey}>保存配置</button>
+                  <button type="button" className="ghost" onClick={testLlm}>测试连接</button>
+                </div>
+                <p className="muted toolbar-hint">
+                  {hasApiKey ? <>已配置 API Key · 模型：{llmCfg.model}</> : <>未配置 API Key · AI 功能将使用内置模板</>}
+                </p>
+              </>
+            ) : (
+              <>
+                <p className="muted">
+                  当前端点：{llmCfg.base_url} · 模型：{llmCfg.model}
+                  {keyMasked ? ` · API Key：${keyMasked}` : ' · 未配置 API Key'}
+                  · 思考强度：{THINKING_CN[llmCfg.thinking || 'default']}
+                </p>
+                <p className="muted">修改 LLM 配置请联系管理员。</p>
+              </>
+            )}
+            <Notice notice={llmMsg} />
+          </Section>
+
+          <Section id="backup" title="数据备份"
+            desc="备份包含当前账户的记录、目标、待办、知识库、附件和设置。请妥善保存文件。">
+            <div className="row">
+              <button type="button" onClick={exportData} disabled={backupBusy}><Icon name="download" />下载备份</button>
+              <button type="button" className="ghost" onClick={() => backupInput.current.click()} disabled={backupBusy}>选择备份文件</button>
+              <input ref={backupInput} type="file" aria-label="备份文件" accept=".db" hidden onChange={selectBackup} />
+            </div>
+            {restore && <div className="panel-soft">
+              <b>{restore.file.name}</b>
+              <p className="muted">{restore.preview.version
+                ? `${restore.preview.counts.entries || 0} 条记录 · ${restore.preview.counts.goals || 0} 个目标 · ${restore.preview.counts.knowledge_notes || 0} 篇笔记。请在新账户完整恢复，原 PIN 仍可解锁私密记录。`
+                : '这是旧版备份。可导入公开记录，已有记录会跳过。'}</p>
+              <div className="row">
+                <button type="button" onClick={importData} disabled={backupBusy}>{restore.preview.version ? '确认恢复' : '导入公开记录'}</button>
+                <button type="button" className="text-button" onClick={() => setRestore(null)} disabled={backupBusy}>取消</button>
+              </div>
+            </div>}
+            <Notice notice={backupNotice}>
+              {backupNotice?.download && <> <a href={backupNotice.download} download className="inline-link">重新下载</a></>}
+            </Notice>
+            {isAdmin && backupCfg && <>
+              <h3 className="sub-heading">自动备份</h3>
+              <Check label="每天 02:30 自动备份全部账户（保留最近 14 份）"
+                checked={backupCfg.auto_enabled}
+                onChange={(e) => saveBackupCfg({ auto_enabled: e.target.checked })} />
+              {backupCfg.recent.length > 0 && <p className="muted">
+                最近一次：{backupCfg.recent[0].file}（{backupCfg.recent[0].at.replace('T', ' ')}）
+              </p>}
+              <h3 className="sub-heading">WebDAV 同步</h3>
+              <Check label="自动备份后同步到 WebDAV" checked={backupCfg.webdav_enabled}
+                onChange={(e) => saveBackupCfg({ webdav_enabled: e.target.checked })} />
+              <div className="field-grid">
+                <Field label="WebDAV 地址" hint="如 https://dav.example.com/lifeos/" className="wide">
+                  <input value={backupCfg.webdav_url} autoComplete="off"
+                    onChange={(e) => setBackupCfg({ ...backupCfg, webdav_url: e.target.value })} />
+                </Field>
+                <Field label="用户名">
+                  <input value={backupCfg.webdav_username} autoComplete="off"
+                    onChange={(e) => setBackupCfg({ ...backupCfg, webdav_username: e.target.value })} />
+                </Field>
+                <Field label="密码" hint={backupCfg.has_webdav_password ? '已保存，留空保持不变' : 'WebDAV 账户密码'}>
+                  <input type="password" autoComplete="new-password" value={webdavPassword}
+                    onChange={(e) => setWebdavPassword(e.target.value)} />
+                </Field>
+              </div>
+              <div className="row">
+                <button type="button" onClick={() => saveBackupCfg()} disabled={backupBusy}>保存设置</button>
+                <button type="button" className="ghost" onClick={syncNow} disabled={backupBusy}>立即备份并同步</button>
+              </div>
+            </>}
+          </Section>
+        </div>
       </div>
 
-      <div className="card">
-        <b>🤖 LLM 配置(默认智谱 GLM){!isAdmin && <span className="badge gray" style={{ marginLeft: 8 }}>仅管理员可修改</span>}</b>
-        {isAdmin ? (
-        <>
-        <p className="muted">端点为 OpenAI 兼容协议,可切换 DeepSeek 等其他服务;配置持久化在本机 data/llm_config.json。建议先填 API Key 后点"↻ 刷新模型"获取该账号可用的模型列表。</p>
-        <div className="row" style={{ marginTop: 8 }}>
-          {keyMasked && !apiKey ? (
-            <>
-              <input value={keyMasked} readOnly type="password" style={{ flex: 1, minWidth: 200, color: 'var(--muted)' }} />
-              <button className="ghost" onClick={revealKey}>👁 查看</button>
-            </>
-          ) : (
-            <input
-              placeholder={keyMasked ? '输入新 API Key(留空保持不变)' : '粘贴 API Key'}
-              value={apiKey} style={{ flex: 1, minWidth: 200 }}
-              type={keyRevealed ? 'text' : 'password'}
-              onChange={(e) => setApiKey(e.target.value)} />
-          )}
-          {apiKey && <button className="ghost" onClick={() => { setApiKey(''); setKeyRevealed(false) }}>清空</button>}
-        </div>
-        <div className="row" style={{ marginTop: 8 }}>
-          <input placeholder="端点 URL" value={llmCfg.base_url} style={{ flex: 1, minWidth: 260 }}
-            onChange={(e) => setLlmCfg({ ...llmCfg, base_url: e.target.value })} />
-          <button className="ghost" onClick={reloadModels} title="从服务商刷新可选模型列表">↻ 刷新模型</button>
-        </div>
-        <div className="row" style={{ marginTop: 8 }}>
-          {!customModel ? (
-            <>
-              <select value={llmCfg.model} style={{ width: 220 }}
-                onChange={(e) => {
-                  if (e.target.value === '__custom__') { setCustomModel(true); return }
-                  setLlmCfg({ ...llmCfg, model: e.target.value })
-                }}>
-                {models.map((m) => <option key={m} value={m}>{m}</option>)}
-                <option value="__custom__">自定义模型…</option>
-              </select>
-              <span className="muted">模型来源:{modelSource === 'provider' ? '服务商实时列表' : '预设列表'}</span>
-            </>
-          ) : (
-            <>
-              <input placeholder="输入模型代码,如 glm-5.3-flash" value={llmCfg.model} style={{ width: 220 }}
-                onChange={(e) => setLlmCfg({ ...llmCfg, model: e.target.value })} />
-              <button className="ghost" onClick={() => setCustomModel(false)}>改用列表选择</button>
-            </>
-          )}
-        </div>
-        <div className="row" style={{ marginTop: 8 }}>
-          <span className="muted" style={{ width: 86 }}>🧠 思考强度</span>
-          <select value={llmCfg.thinking || 'default'} style={{ width: 220 }}
-            onChange={(e) => setLlmCfg({ ...llmCfg, thinking: e.target.value })}>
-            <option value="default">默认(跟随服务商)</option>
-            <option value="off">关闭(响应最快)</option>
-            <option value="low">低</option>
-            <option value="medium">中</option>
-            <option value="high">高(更强推理)</option>
-          </select>
-        </div>
-        <div className="row" style={{ marginTop: 8 }}>
-          <button onClick={saveKey}>保存配置</button>
-          <button className="ghost" onClick={testLlm}>测试连接</button>
-        </div>
-        </>
-        ) : (
-          <>
-          <p className="muted">当前端点:{llmCfg.base_url} · 模型:{llmCfg.model}{keyMasked ? ` · API Key:${keyMasked}` : ' · 未配置 API Key'} · 思考强度:{({ default: '默认', off: '关闭', low: '低', medium: '中', high: '高' })[llmCfg.thinking || 'default']}</p>
-          <p className="muted">修改 LLM 配置请联系管理员。</p>
-          </>
-        )}
-      </div>
-
-      <p className="muted" style={{ margin: '2px 0 8px' }}>
-        {hasApiKey
-          ? <>✅ 已配置 API Key · 模型:{llmCfg.model}</>
-          : <>⚠️ 未配置 API Key · AI 功能将使用内置模板</>}
-      </p>
-
-      <div className="card">
-        <b>💾 数据备份</b>
-        <div className="row" style={{ marginTop: 8 }}>
-          <button className="ghost" onClick={exportData}>导出备份(VACUUM INTO 一致性快照)</button>
-          <label className="btn ghost" style={{ cursor: 'pointer' }}>
-            导入备份
-            <input type="file" accept=".db" style={{ display: 'none' }} onChange={importData} />
-          </label>
-        </div>
-      </div>
-
-      {msg && <div className="card">{msg}</div>}
-
-      {toast && (
-        <div className="kb-modal-mask" onClick={() => setToast(null)}>
-          <div className="card kb-modal" onClick={(e) => e.stopPropagation()} style={{ width: 300, alignItems: 'center', gap: 10 }}>
-            <div style={{ fontSize: 34, lineHeight: 1 }}>{toast.ok ? '✅' : '❌'}</div>
-            <p style={{ margin: 0, fontWeight: 600, textAlign: 'center' }}>{toast.text}</p>
-            <button className={toast.ok ? '' : 'danger'} onClick={() => setToast(null)}>
-              {toast.ok ? '好的' : '知道了'}
-            </button>
-          </div>
-        </div>
-      )}
-    </div>
+      <ConfirmModal open={Boolean(confirm)} title={confirm?.title} body={confirm?.body}
+        confirm={confirm?.confirm} danger={confirm?.danger}
+        onConfirm={async () => { const action = confirm.action; setConfirm(null); await action() }}
+        onCancel={() => setConfirm(null)} />
+    </Page>
   )
 }

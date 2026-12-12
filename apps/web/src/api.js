@@ -39,7 +39,9 @@ async function request(method, url, body, isForm = false) {
     let msg = `${res.status}`
     try {
       const data = await res.json()
-      msg = data.detail || msg
+      msg = Array.isArray(data.detail)
+        ? data.detail.map((item) => item.msg).join('；')
+        : data.detail || msg
     } catch {}
     throw new Error(msg)
   }

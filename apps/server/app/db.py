@@ -47,3 +47,10 @@ async def init_db() -> None:
         cols = res.fetchall()
         if cols and not _has_column(cols, "suggestions_json"):
             await conn.execute(text("ALTER TABLE projections ADD COLUMN suggestions_json JSON"))
+        action_cols = (await conn.execute(text("PRAGMA table_info(actions)"))).fetchall()
+        if not _has_column(action_cols, "goal_id"):
+            await conn.execute(text("ALTER TABLE actions ADD COLUMN goal_id INTEGER REFERENCES goals(id)"))
+        if not _has_column(action_cols, "growth_earned_on"):
+            await conn.execute(text("ALTER TABLE actions ADD COLUMN growth_earned_on DATE"))
+        if not _has_column(action_cols, "recurrence"):
+            await conn.execute(text("ALTER TABLE actions ADD COLUMN recurrence VARCHAR(16)"))

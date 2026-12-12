@@ -66,10 +66,10 @@ async def test_health_baseline_rules(client):
         await client_.post(
             "/api/entries",
             json={"categories": ["exercise"], "content": "跑步",
-                  "extra_json": {"minutes": 40, "intensity": "high"}, "ai_allowed": False},
+                  "extra_json": {"minutes": 40, "intensity": "high"}, "ai_allowed": True},
             headers=h,
         )
-    r = await client_.post("/api/projections", json={}, headers=h)
+    r = await client_.post("/api/projections", json={"use_personal_data": True}, headers=h)
     hb = r.json()["health_baseline"]
     assert hb["sample_size"] == 4
     assert 1.0 <= hb["score"] <= 10.0

@@ -1,334 +1,693 @@
 import React, { useEffect, useRef, useState } from 'react'
-import { marked } from 'marked'
-import Vditor from 'vditor'
-import 'vditor/dist/index.css'
+import { useBlocker } from 'react-router-dom'
+import KnowledgeEditor, { KnowledgeArticle } from '../components/KnowledgeEditor.jsx'
+import { Page } from '../components/Page.jsx'
+import { Icon } from '../components/Icon.jsx'
+import { Segmented } from '../components/Segmented.jsx'
+import { Disclosure } from '../components/Disclosure.jsx'
+import { ConfirmModal, MenuItem, MoreMenu, PromptModal } from '../components/Modal.jsx'
+import { EmptyState, Notice } from '../components/Feedback.jsx'
 import { api } from '../api.js'
 
-const Chevron = ({ open }) => (
-  <span style={{ display: 'inline-block', width: 12, color: 'var(--muted)' }}>{open ? '▾' : '▸'}</span>
-)
+const ROOT = '/api/knowledge'
+const MODES = [['edit', '编辑'], ['split', '分屏'], ['preview', '预览']]
+const UPDATED = new Intl.DateTimeFormat('zh-CN', { month: 'numeric', day: 'numeric' })
+const byRecent = (a, b) => b.updated_at.localeCompare(a.updated_at) || b.id - a.id
+const tabTitle = (tab) => tab.draft?.title.trim() || tab.note?.title || tab.title || '新笔记'
 
-const ModeSwitch = ({ mode, setMode }) => (
-  <div className="kb-mode-switch" role="group" aria-label="编辑模式">
-    <button type="button" className={mode === 'edit' ? 'on' : ''} title="编辑(即时渲染,图片就地显示)" onClick={() => setMode('edit')}>
-      <svg viewBox="0 0 24 24" width="14" height="14" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round"><path d="M12 20h9"/><path d="M16.5 3.5a2.1 2.1 0 0 1 3 3L7 19l-4 1 1-4Z"/></svg>编辑
-    </button>
-    <button type="button" className={mode === 'split' ? 'on' : ''} title="分屏(边编辑边预览)" onClick={() => setMode('split')}>
-      <svg viewBox="0 0 24 24" width="14" height="14" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round"><rect x="3" y="4" width="18" height="16" rx="1"/><path d="M12 4v16"/></svg>分屏
-    </button>
-    <button type="button" className={mode === 'preview' ? 'on' : ''} title="预览" onClick={() => setMode('preview')}>
-      <svg viewBox="0 0 24 24" width="14" height="14" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round"><path d="M1 12s4-7 11-7 11 7 11 7-4 7-11 7-11-7-11-7Z"/><circle cx="12" cy="12" r="3"/></svg>预览
-    </button>
+function hasChanges(tab, content = tab?.draft?.content_md ?? '') {
+  if (!tab?.draft) return false
+  // baseline：编辑器初始化时对「已保存内容」做 Markdown 规范化后的回读值。
+  // 直接拿存储原文比较会把规范化差异误判成修改（打开编辑就弹「放弃修改？」）。
+  const titleChanged = tab.draft.title !== (tab.note?.title || '')
+  const folderChanged = Boolean(tab.note && tab.draft.folder_id !== tab.note.folder_id)
+  if (tab.baseline != null) return titleChanged || folderChanged || content !== tab.baseline
+  return titleChanged || folderChanged || content.trimEnd() !== (tab.note?.content_md ?? '').trimEnd()
+}
+
+function NoteList({ notes, canMove, onOpen, onMove, onDelete }) {
+  return (
+    <ul className="kb-note-list">
+      {notes.map((note) => (
+        <li key={note.id} className="kb-note-row">
+          <button type="button" className="kb-note-open" onClick={() => onOpen(note)}>
+            <span className="kb-note-copy">
+              <strong>{note.title}</strong>
+              {note.snippet && <span className="kb-snippet">{note.snippet}</span>}
+              <span className="muted">{note.domain} / {note.folder}</span>
+            </span>
+          </button>
+          <div className="kb-note-tools">
+            <time dateTime={note.updated_at}>{UPDATED.format(new Date(note.updated_at))}</time>
+            <MoreMenu label={`「${note.title}」的更多操作`}>
+              <MenuItem disabled={!canMove} aria-describedby={canMove ? undefined : 'kb-move-unavailable'}
+                onClick={() => onMove(note)}>移动笔记</MenuItem>
+              <MenuItem danger onClick={() => onDelete(note)}>删除笔记</MenuItem>
+            </MoreMenu>
+          </div>
+        </li>
+      ))}
+    </ul>
+  )
+}
+
+function NoteTabs({ tabs, activeKey, disabled, isDirty, onSelect, onClose }) {
+  const elements = useRef({})
+  const keys = ['list', ...tabs.map((tab) => tab.key)]
+  const selected = activeKey ?? 'list'
+
+  useEffect(() => {
+    const element = elements.current[selected]
+    element?.scrollIntoView({ block: 'nearest', inline: 'nearest' })
+    if (document.activeElement === document.body) element?.focus({ preventScroll: true })
+  }, [selected])
+
+  const selectByKey = (event, key) => {
+    const index = keys.indexOf(key)
+    const next = { Home: 0, End: keys.length - 1,
+      ArrowLeft: (index - 1 + keys.length) % keys.length, ArrowRight: (index + 1) % keys.length }[event.key]
+    if (next === undefined || disabled) return
+    event.preventDefault()
+    onSelect(keys[next] === 'list' ? null : keys[next])
+    elements.current[keys[next]]?.focus()
+  }
+
+  return <div className="kb-tabs" role="tablist" aria-label="已打开的笔记">
+    {keys.map((key, index) => {
+      const tab = tabs[index - 1]
+      const title = tab ? tabTitle(tab) : '笔记列表'
+      return <div key={key} role="presentation" className="kb-tab-item" data-selected={selected === key}>
+        <button type="button" role="tab" id={`kb-tab-${key}`} ref={(element) => { elements.current[key] = element }}
+          className="kb-tab" title={title} aria-selected={selected === key} aria-controls="kb-tab-content"
+          disabled={disabled} tabIndex={selected === key ? 0 : -1}
+          onClick={() => onSelect(tab?.key ?? null)} onKeyDown={(event) => selectByKey(event, key)}>
+          <span>{title}</span>
+          {tab && isDirty?.(tab) && <span className="kb-tab-dirty" aria-label="有未保存的修改" title="有未保存的修改" />}
+        </button>
+        {tab && <button type="button" className="kb-tab-close" aria-label={`关闭页签「${title}」`}
+          title="关闭页签" disabled={disabled} onClick={() => onClose(key)}><Icon name="close" size={14} /></button>}
+      </div>
+    })}
   </div>
-)
+}
 
-const fmtTime = (iso) => {
-  const d = new Date(iso)
-  const now = new Date()
-  const pad = (n) => String(n).padStart(2, '0')
-  if (d.toDateString() === now.toDateString()) return `${pad(d.getHours())}:${pad(d.getMinutes())}`
-  if (d.getFullYear() === now.getFullYear()) return `${d.getMonth() + 1}-${pad(d.getDate())}`
-  return `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())}`
+// 领域/笔记本行的「···」。菜单排在行下方（不悬停浮层），避免被可滚动的目录面板裁掉。
+function CollectionActions({ id, name, open, disabled, onToggle, onClose, children }) {
+  const trigger = useRef(null)
+  return (
+    <div className="kb-domain-menu-anchor"
+      onBlur={(event) => {
+        if (open && !event.currentTarget.contains(event.relatedTarget)) onClose()
+      }}
+      onKeyDown={(event) => {
+        if (event.key === 'Escape' && open) {
+          event.stopPropagation()
+          onClose()
+          trigger.current?.focus()
+        }
+      }}>
+      <button ref={trigger} type="button" className="kb-domain-icon" disabled={disabled}
+        aria-label={`「${name}」的更多操作`} title="更多操作"
+        aria-expanded={open} aria-controls={open ? id : undefined} onClick={onToggle}>
+        <Icon name="dots" size={16} />
+      </button>
+      {open && <div className="menu kb-domain-menu" id={id}
+        role="group" aria-label={`「${name}」的管理操作`} onClick={onClose}>{children}</div>}
+    </div>
+  )
 }
 
 export default function Knowledge() {
-  const [tree, setTree] = useState([])
-  const [recent, setRecent] = useState([])    // 最近更新的笔记
-  const [openD, setOpenD] = useState({})      // domain expansion
-  const [openF, setOpenF] = useState({})      // folder expansion
-  const [note, setNote] = useState(null)      // currently open note {id,folder_id,title,content_md}
-  const [editing, setEditing] = useState(false)
-  const [newFolderId, setNewFolderId] = useState(null) // 新建模式:目标笔记本 id(null=非新建)
-  const [draft, setDraft] = useState({ title: '', content_md: '' })
-  const [msg, setMsg] = useState('')
-  const [mode, setMode] = useState('edit')    // edit | split | preview
-  const [modal, setModal] = useState(null)    // 页内弹窗: {kind:'input'|'confirm', ...}
-  const [modalValue, setModalValue] = useState('')
-  const editorRef = useRef(null)              // vditor 容器
-  const vdInst = useRef(null)                 // vditor 实例
-  const draftRef = useRef(draft)
-  draftRef.current = draft
+  const [tree, setTree] = useState(null)
+  const [scope, setScope] = useState('recent')
+  const [query, setQuery] = useState('')
+  const [search, setSearch] = useState(null)
+  const [workspace, setWorkspace] = useState({ tabs: [], activeKey: null })
+  const { tabs, activeKey } = workspace
+  const activeTab = tabs.find((tab) => tab.key === activeKey)
+  const { note = null, draft = null, mode = 'edit' } = activeTab || {}
+  // dialog：{ kind: 'confirm' | 'prompt', … }，统一走全站的弹窗组件
+  const [dialog, setDialog] = useState(null)
+  const [message, setMessage] = useState(null) // { text, error? }
+  const [saving, setSaving] = useState(false)
+  const [uploading, setUploading] = useState(false)
+  const [collectionsOpen, setCollectionsOpen] = useState(false)
+  const [collapsedDomains, setCollapsedDomains] = useState({})
+  const [collectionActions, setCollectionActions] = useState(null)
+  const tabSequence = useRef(0)
+  const editorValue = useRef(null)
 
-  const askInput = (title, onOk, placeholder = '') => {
-    setModalValue('')
-    setModal({ kind: 'input', title, okText: '确定', onOk, placeholder })
-  }
-  const askConfirm = (message, onOk) => {
-    setModal({ kind: 'confirm', title: '确认删除', message, okText: '删除', onOk })
-  }
-  const submitModal = async () => {
-    const m = modal
-    if (!m) return
-    if (m.kind === 'input' && !modalValue.trim()) { setMsg('名称不能为空'); return }
-    setModal(null)
-    try { await m.onOk(modalValue.trim()) } catch (ex) { setMsg(ex.message) }
+  const folders = (tree || []).flatMap((domain) =>
+    domain.folders.map((folder) => ({ ...folder, domain: domain.name })))
+  const notes = folders.flatMap((folder) => folder.notes.map((item) =>
+    ({ ...item, folder: folder.name, domain: folder.domain, folder_id: folder.id }))).sort(byRecent)
+  const selectedFolder = folders.find((folder) => folder.id === scope)
+  const location = folders.find((folder) => folder.id === (draft?.folder_id ?? note?.folder_id))
+  const term = query.trim()
+  const searching = Boolean(term)
+  const results = searching
+    ? search?.term === term ? search.notes : []
+    : scope === 'recent' ? notes.slice(0, 5)
+      : selectedFolder ? notes.filter((item) => item.folder_id === scope) : notes
+
+  const busy = saving || uploading
+  const liveContent = () => editorValue.current?.() ?? draft?.content_md ?? ''
+  // 活动页签的脏检查统一走编辑器实时回读值（与基线比较），圆点/状态文字/离开拦截共用
+  const dirty = activeTab?.key === activeKey && activeTab?.draft
+    ? hasChanges(activeTab, liveContent())
+    : hasChanges(activeTab)
+  const tabIsDirty = (tab) => tab?.key === activeKey ? hasChanges(tab, liveContent()) : hasChanges(tab)
+  const blocker = useBlocker(({ nextLocation }) =>
+    (busy || tabs.some(tabIsDirty)) && nextLocation.pathname !== '/login')
+
+  const updateTab = (key, update) => setWorkspace((current) => ({
+    ...current, tabs: current.tabs.map((tab) => tab.key === key ? update(tab) : tab),
+  }))
+  const setDraft = (value) => updateTab(activeKey, (tab) => ({
+    ...tab, draft: typeof value === 'function' ? value(tab.draft) : value,
+  }))
+  const setMode = (value) => updateTab(activeKey, (tab) => ({ ...tab, mode: value }))
+
+  const fail = (error) => setMessage({ text: error.message || String(error), error: true })
+  const load = async () => setTree(await api.get(`${ROOT}/tree`))
+  useEffect(() => { load().catch(fail) }, [])
+
+  useEffect(() => {
+    if (!term) return undefined
+    let active = true
+    const timer = setTimeout(async () => {
+      try {
+        const found = await api.get(`${ROOT}/search?q=${encodeURIComponent(term)}`)
+        if (active) setSearch({ term, notes: found })
+      } catch (error) {
+        if (active) setSearch({ term, notes: [], error: error.message })
+      }
+    }, 180)
+    return () => {
+      active = false
+      clearTimeout(timer)
+    }
+  }, [term, tree])
+
+  useEffect(() => {
+    if (!tabs.some((tab) => tab.draft)) return undefined
+    const beforeUnload = (event) => {
+      if (!busy && !tabs.some(tabIsDirty)) return
+      event.preventDefault()
+      event.returnValue = ''
+    }
+    window.addEventListener('beforeunload', beforeUnload)
+    return () => window.removeEventListener('beforeunload', beforeUnload)
+  }, [tabs, activeKey, busy])
+
+  useEffect(() => {
+    if (blocker.state !== 'blocked') return
+    if (busy) {
+      blocker.reset()
+      return
+    }
+    setDialog({
+      kind: 'confirm',
+      title: '放弃未保存的修改？',
+      description: '离开知识库会丢弃所有页签中未保存的修改。',
+      confirm: '放弃并离开', danger: true,
+      action: blocker.proceed,
+      cancel: blocker.reset,
+    })
+  }, [blocker, busy])
+
+  const captureActive = (items, content) => items.map((tab) => tab.key === activeKey && tab.draft
+    ? { ...tab, draft: { ...tab.draft, content_md: content } }
+    : tab)
+
+  const activateTab = (key, addedTab) => {
+    if (busy || key === activeKey) return
+    const content = liveContent()
+    setWorkspace((current) => {
+      const captured = captureActive(current.tabs, content)
+      return { activeKey: key, tabs: addedTab ? [...captured, addedTab] : captured }
+    })
+    setMessage(null)
   }
 
-  const load = async () => {
-    setTree(await api.get('/api/knowledge/tree'))
-    api.get('/api/knowledge/recent').then(setRecent).catch(() => {})
+  const removeTabs = (keys) => {
+    const content = liveContent()
+    setWorkspace((current) => {
+      const remaining = captureActive(current.tabs, content).filter((tab) => !keys.includes(tab.key))
+      if (!keys.includes(current.activeKey)) return { ...current, tabs: remaining }
+      const index = current.tabs.findIndex((tab) => tab.key === current.activeKey)
+      return { tabs: remaining, activeKey: remaining[Math.min(index, remaining.length - 1)]?.key ?? null }
+    })
   }
-  useEffect(() => { load().catch((e) => setMsg(e.message)) }, [])
 
-  const openNote = async (id) => {
-    const n = await api.get(`/api/knowledge/notes/${id}`)
-    setNewFolderId(null)
-    setNote(n)
-    setDraft({ title: n.title, content_md: n.content_md })
-    setEditing(false)
+  const closeTab = (key) => {
+    if (busy) return
+    const tab = tabs.find((item) => item.key === key)
+    if (tabIsDirty(tab)) {
+      setDialog({
+        kind: 'confirm',
+        title: '关闭未保存的笔记？', description: `「${tabTitle(tab)}」的未保存修改将被丢弃。`,
+        confirm: '放弃并关闭', danger: true, action: () => removeTabs([key]),
+      })
+    } else removeTabs([key])
+  }
+
+  const resetScope = (value) => {
+    activateTab(null)
+    setQuery('')
+    setScope(value)
+    setCollectionsOpen(false)
+    setCollectionActions(null)
+  }
+  const chooseScope = (value) => { if (!busy) resetScope(value) }
+
+  const fetchNote = async (key, id) => {
+    updateTab(key, (tab) => ({ ...tab, loading: true, error: null }))
+    try {
+      const loaded = await api.get(`${ROOT}/notes/${id}`)
+      updateTab(key, (tab) => ({ ...tab, note: loaded, loading: false }))
+    } catch (error) {
+      updateTab(key, (tab) => ({ ...tab, loading: false, error: error.message }))
+    }
+  }
+
+  // 编辑器就绪：只在第一次进入编辑时记录规范化基线；切页签/模式不重置，
+  // 否则带着未保存修改回来会被误判成「没有修改」。
+  const handleEditorReady = (value) => updateTab(activeKey, (tab) => (
+    tab.baseline == null ? { ...tab, baseline: value } : tab
+  ))
+
+  const openNote = (item) => {
+    if (busy) return
+    const existing = tabs.find((tab) => tab.note?.id === item.id || tab.noteId === item.id)
+    if (existing) { activateTab(existing.key); return }
+    const key = `note-${++tabSequence.current}`
+    activateTab(key, { key, noteId: item.id, title: item.title, loading: true })
+    fetchNote(key, item.id)
+  }
+
+  const startEdit = () => {
     setMode('edit')
+    updateTab(activeKey, (tab) => ({
+      ...tab, baseline: null,
+      draft: { title: note.title, content_md: note.content_md, folder_id: note.folder_id },
+    }))
+    setMessage(null)
   }
+
+  const createDomain = () => setDialog({
+    kind: 'prompt', title: '新建领域', input: '领域名称',
+    action: async (name) => {
+      await api.post(`${ROOT}/domains`, { name })
+      await load()
+      setCollectionsOpen(true)
+    },
+  })
+
+  const renameDomain = (domain) => setDialog({
+    kind: 'prompt', title: '重命名领域', input: '领域名称', initialValue: domain.name, confirm: '保存名称',
+    action: async (name) => {
+      await api.put(`${ROOT}/domains/${domain.id}`, { name })
+      await load()
+      setMessage({ text: `领域已重命名为「${name}」。` })
+    },
+  })
+
+  const moveFolder = (folder, sourceDomainId) => setDialog({
+    kind: 'prompt',
+    title: '移动笔记本',
+    description: `「${folder.name}」中的笔记会一起移动。`,
+    selectLabel: '目标领域',
+    options: tree.filter((domain) => domain.id !== sourceDomainId)
+      .map((domain) => ({ id: domain.id, label: domain.name })),
+    confirm: '移动',
+    action: async (target) => {
+      await api.put(`${ROOT}/folders/${folder.id}`, { domain_id: Number(target) })
+      await load()
+      setMessage({ text: '笔记本及其中的笔记已移动。' })
+    },
+  })
+
+  const moveNote = (item) => {
+    const sourceId = item.folder_id ?? notes.find((entry) => entry.id === item.id)?.folder_id
+    const targets = folders.filter((folder) => folder.id !== sourceId)
+    if (!targets.length) return
+    setDialog({
+      kind: 'prompt',
+      title: '移动笔记',
+      description: `为「${item.title}」选择目标。可以选择其他领域下的笔记本。`,
+      selectLabel: '目标笔记本',
+      options: targets.map((folder) => ({ id: folder.id, label: `${folder.domain} / ${folder.name}` })),
+      confirm: '移动',
+      action: async (target) => {
+        const folderId = Number(target)
+        await api.put(`${ROOT}/notes/${item.id}`, { folder_id: folderId })
+        setWorkspace((current) => ({
+          ...current,
+          tabs: current.tabs.map((tab) => tab.note?.id === item.id ? {
+            ...tab, note: { ...tab.note, folder_id: folderId, updated_at: new Date().toISOString() },
+            draft: tab.draft?.folder_id === sourceId ? { ...tab.draft, folder_id: folderId } : tab.draft,
+          } : tab),
+        }))
+        await load()
+        setMessage({ text: '笔记已移动。' })
+      },
+    })
+  }
+
+  const createFolder = (domain) => setDialog({
+    kind: 'prompt', title: '新建笔记本', input: '笔记本名称', description: `保存在「${domain.name}」。`,
+    action: async (name) => {
+      const created = await api.post(`${ROOT}/domains/${domain.id}/folders`, { name })
+      await load()
+      resetScope(created.id)
+    },
+  })
+
+  const createNote = () => {
+    if (busy) return
+    const destination = selectedFolder?.id ?? location?.id ?? notes[0]?.folder_id ?? folders[0]?.id
+    if (!destination) {
+      if (!tree?.length) createDomain()
+      else if (tree.length === 1) createFolder(tree[0])
+      else {
+        setCollectionsOpen(true)
+        setMessage({ text: '请点击目录中对应领域旁的「+」，新建笔记本。' })
+      }
+      return
+    }
+    const key = `draft-${++tabSequence.current}`
+    activateTab(key, { key, mode: 'edit', draft: { title: '', content_md: '', folder_id: destination } })
+  }
+
+  const confirmDelete = (resource, id, name, description, affected, afterDelete) => {
+    if (busy) return
+    setDialog({
+      kind: 'confirm',
+      title: `删除「${name}」？`,
+      description: affected.some(tabIsDirty) ? description + ' 相关页签中的未保存修改也会丢弃。' : description,
+      confirm: '删除', danger: true,
+      action: async () => {
+        await api.del(`${ROOT}/${resource}/${id}`)
+        removeTabs(affected.map((tab) => tab.key))
+        afterDelete?.()
+        await load()
+      },
+    })
+  }
+
+  const tabsInFolders = (ids) => tabs.filter((tab) => ids.includes(tab.note?.folder_id) || ids.includes(tab.draft?.folder_id)
+    || ids.includes(notes.find((entry) => entry.id === tab.noteId)?.folder_id))
+
+  const deleteFolder = (folder) => {
+    confirmDelete('folders', folder.id, folder.name, '笔记本及其中的笔记也会被删除。',
+      tabsInFolders([folder.id]), () => { if (scope === folder.id) setScope('all') })
+  }
+
+  const deleteDomain = (domain) => {
+    const ids = domain.folders.map((folder) => folder.id)
+    confirmDelete('domains', domain.id, domain.name, '其中的笔记本和笔记也会被删除。',
+      tabsInFolders(ids), () => { if (ids.includes(scope)) setScope('all') })
+  }
+
+  const deleteNote = (item) => confirmDelete('notes', item.id, item.title, '这篇笔记将被永久删除。',
+    tabs.filter((tab) => tab.note?.id === item.id || tab.noteId === item.id),
+    () => setMessage({ text: '笔记已删除。' }))
+
+  const actionsFor = (id, name) => ({
+    id: `kb-actions-${id}`,
+    name,
+    disabled: busy,
+    open: collectionActions === id,
+    onToggle: () => setCollectionActions((current) => current === id ? null : id),
+    onClose: () => setCollectionActions((current) => current === id ? null : current),
+  })
 
   const saveNote = async () => {
-    if (!draft.title.trim()) return setMsg('标题不能为空')
-    // 编辑态优先取 vditor 实例当前值;初始化窗口期 getValue 可能抛错,回落到 input 回调同步的 draft
-    let contentMd = draft.content_md
+    if (busy || !draft?.title.trim()) return
+    setSaving(true)
+    setMessage(null)
+    const data = { ...draft, title: draft.title.trim(), content_md: liveContent() }
     try {
-      if (vdInst.current && typeof vdInst.current.getValue === 'function') {
-        contentMd = vdInst.current.getValue() || contentMd
-      }
-    } catch { /* vditor 未就绪,用 draft */ }
-    try {
-      if (newFolderId != null) {
-        // 新建:直接在右侧编辑后保存创建
-        const r = await api.post('/api/knowledge/notes', {
-          folder_id: newFolderId, title: draft.title, content_md: contentMd,
-        })
-        setNewFolderId(null)
-        await load()
-        await openNote(r.id)
-        setMsg('✅ 已创建')
-      } else {
-        await api.put(`/api/knowledge/notes/${note.id}`, {
-          title: draft.title, content_md: contentMd,
-        })
-        setEditing(false)
-        setNote({ ...note, title: draft.title, content_md: contentMd })
-        await load()
-        setMsg('✅ 已保存')
-      }
-    } catch (ex) { setMsg(ex.message) }
-  }
-
-  const addDomain = () =>
-    askInput('新建领域', async (name) => {
-      await api.post('/api/knowledge/domains', { name }); await load()
-    }, '如:前端开发 / 健康 / 读书笔记')
-
-  const addFolder = (domainId) =>
-    askInput('新建笔记本', async (name) => {
-      await api.post(`/api/knowledge/domains/${domainId}/folders`, { name }); await load()
-    }, '笔记本名称')
-
-  const addNote = (folderId) => {
-    // 不弹窗:右侧直接进入新建编辑态
-    setNewFolderId(folderId)
-    setNote(null)
-    setDraft({ title: '', content_md: '' })
-    setEditing(true)
-    setMode('edit')
-    setMsg('')
-  }
-
-  const del = (kind, id, label) =>
-    askConfirm(`确认删除${label}?(级联删除其下所有内容,不可恢复)`, async () => {
-      await api.del(`/api/knowledge/${kind}/${id}`)
-      if (note && kind === 'notes' && note.id === id) setNote(null)
+      const result = note
+        ? await api.put(`${ROOT}/notes/${note.id}`, data)
+        : await api.post(`${ROOT}/notes`, data)
+      updateTab(activeKey, (tab) => ({
+        ...tab, draft: null, baseline: null,
+        note: { ...note, ...data, id: note?.id ?? result.id, updated_at: new Date().toISOString() },
+      }))
+      setMessage({ text: '笔记已保存。' })
       await load()
-    })
-
-  // 图片上传:vditor 工具栏 / 粘贴 / 拖拽统一入口,上传后返回 Markdown 文本
-  const uploadImagesToMarkdown = async (files) => {
-    const imgs = (files || []).filter((f) => f.type.startsWith('image/'))
-    if (!imgs.length) return null
-    setMsg('图片上传中…')
-    const parts = []
-    for (const f of imgs) {
-      const ext = (f.type.split('/')[1] || 'png').replace('jpeg', 'jpg')
-      const name = /\.(png|jpe?g|gif|webp|svg|bmp)$/i.test(f.name || '') ? f.name : `pasted.${ext}`
-      const fd = new FormData()
-      fd.append('file', f, name)
-      try {
-        const r = await api.postForm('/api/knowledge/upload-image', fd)
-        parts.push(`![${r.url.split('/').pop()}](${r.url})`)
-      } catch (ex) { setMsg(ex.message); return null }
+    } catch (error) {
+      fail(error)
+    } finally {
+      setSaving(false)
     }
-    setMsg(`✅ 已插入 ${parts.length} 张图片`)
-    return parts.join('\n')
   }
 
-  // 编辑态挂载 vditor:IR 即时渲染,编辑时图片/格式就地显示;切换模式重建
-  useEffect(() => {
-    const host = editorRef.current
-    if (!editing || mode === 'preview' || !host) return
-    const vd = new Vditor(host, {
-      cdn: 'vditor',
-      lang: 'zh_CN',
-      mode: mode === 'split' ? 'sv' : 'ir',
-      height: '100%',
-      value: draftRef.current.content_md || '',
-      cache: { enable: false },
-      // sv(分屏)模式必须显式开启 both,否则只有编辑区没有实时预览
-      preview: { mode: 'both', delay: 300 },
-      upload: {
-        handler: async (files) => {
-          const md = await uploadImagesToMarkdown(files)
-          if (md) vdInst.current?.insertValue(md + '\n')
-          return null
-        },
-      },
-      input: (v) => setDraft((d) => ({ ...d, content_md: v })),
-    })
-    vdInst.current = vd
-    return () => {
-      // vditor 4.x 无 destroy():清空挂载容器并复位样式(容器随 key 重建)
-      vdInst.current = null
-      host.innerHTML = ''
-      host.className = 'kb-vditor'
+  // 放弃编辑：有未保存修改时先确认；新笔记直接关页签，已有笔记回到阅读视图。
+  const discardDraft = () => {
+    const go = () => {
+      if (note) {
+        setMode('edit')
+        updateTab(activeKey, (tab) => ({ ...tab, draft: null, baseline: null }))
+        setMessage(null)
+      } else removeTabs([activeKey])
     }
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [editing, mode])
+    if (dirty) {
+      setDialog({
+        kind: 'confirm',
+        title: '放弃未保存的修改？',
+        description: `「${tabTitle(activeTab)}」的未保存修改将被丢弃。`,
+        confirm: '放弃修改', danger: true, action: go,
+      })
+    } else go()
+  }
 
-  const preview = (md) => {
-    return { __html: marked.parse(md || '', { breaks: true }) }
+  useEffect(() => {
+    if (!draft) return undefined
+    const shortcut = (event) => {
+      if ((event.ctrlKey || event.metaKey) && event.key.toLowerCase() === 's') {
+        event.preventDefault()
+        saveNote()
+      }
+    }
+    window.addEventListener('keydown', shortcut)
+    return () => window.removeEventListener('keydown', shortcut)
+  }, [draft, note, activeKey, busy])
+
+  const showingNote = Boolean(activeTab)
+  const scopeTitle = selectedFolder?.name || (scope === 'recent' ? '最近更新' : '全部笔记')
+  const searchPending = searching && search?.term !== term
+  const noteReady = showingNote && !searching && !activeTab?.loading && !activeTab?.error
+
+  // 目录加载失败时只留提示条，不再在下面显示「还没有笔记」的空状态。
+  const listBranch = tree || !message?.error ? (
+    <>
+      <div className="kb-list-heading">
+        {selectedFolder && !searching && <p className="muted">{selectedFolder.domain}</p>}
+        <h2>{searching ? '搜索结果' : scopeTitle}</h2>
+      </div>
+      {!tree && <div className="empty-state muted" role="status">正在加载知识库…</div>}
+      {searchPending && <div className="empty-state muted" role="status">正在搜索…</div>}
+      {searching && search?.term === term && search.error &&
+        <div className="empty-state muted" role="alert">{search.error}</div>}
+      {results.length > 0 && <>
+        {folders.length < 2 && <p className="muted kb-move-hint" id="kb-move-unavailable">
+          需要另一个已有的笔记本才能移动笔记。
+        </p>}
+        <NoteList notes={results} canMove={folders.length > 1}
+          onOpen={openNote} onMove={moveNote} onDelete={deleteNote} />
+      </>}
+      {searching && results.length === 40 && <p className="muted kb-footnote">显示前 40 条结果，缩小关键词范围可继续查找。</p>}
+      {tree && !searchPending && !(searching && search?.error) && results.length === 0 && (
+        <EmptyState
+          title={searching ? '没有匹配的笔记' : '这里还没有笔记'}
+          action={!searching && <button type="button" className="ghost" onClick={createNote}>
+            {!tree.length ? '新建领域' : folders.length ? '写笔记'
+              : tree.length === 1 ? '新建笔记本' : '选择领域'}
+          </button>}>
+          {searching ? '试试缩短关键词。' : !tree.length
+            ? '先创建领域和笔记本，再写第一篇。' : folders.length ? '新建一篇笔记，记录值得留存的内容。'
+              : '先在目录里的领域下新建一个笔记本。'}
+        </EmptyState>
+      )}
+      {!searching && scope === 'recent' && notes.length > 5 && (
+        <div className="kb-recent-more">
+          <button type="button" className="text-button" onClick={() => chooseScope('all')}>
+            查看全部 {notes.length} 篇笔记 →
+          </button>
+        </div>
+      )}
+    </>
+  ) : null
+
+  // 确认类弹窗关闭后再执行动作；失败原因显示在页头下方的提示条里。
+  const runDialogAction = async (current) => {
+    try {
+      await current.action?.()
+    } catch (error) {
+      fail(error)
+    }
   }
 
   return (
-    <div>
-      <h2 className="page-title">📚 个人知识库</h2>
-      {msg && <p className="muted">{msg}</p>}
+    <div className="kb-page">
+      <Page title="知识库" desc="按领域和笔记本整理 Markdown 笔记，支持全文搜索。" actions={<>
+        <button type="button" className="ghost kb-collections-toggle" aria-expanded={collectionsOpen}
+          aria-controls="kb-collections" onClick={() => setCollectionsOpen(!collectionsOpen)}>
+          <Icon name={collectionsOpen ? 'close' : 'records'} />{collectionsOpen ? '收起目录' : '目录'}
+        </button>
+        <button type="button" onClick={createNote} disabled={!tree || busy}>
+          <Icon name="plus" />新建笔记
+        </button>
+      </>}>
 
-      <div className="kb-layout">
-        {/* left: tree */}
-        <div className="card kb-tree">
-          <div className="spread" style={{ marginBottom: 6 }}>
-            <b>领域 / 笔记本 / 笔记</b>
-            <button className="ghost" onClick={addDomain}>＋ 领域</button>
+      <Notice notice={message}>
+        {!tree && message?.error && <button type="button" className="ghost retry-button"
+          onClick={() => { setMessage(null); load().catch(fail) }}>重试</button>}
+      </Notice>
+
+      <div className="kb-workspace">
+        <aside className={`kb-collections ${collectionsOpen ? 'is-open' : ''}`} id="kb-collections" aria-label="笔记目录">
+          <div className="kb-quick-links">
+            <button type="button" aria-current={scope === 'recent' && !searching ? 'page' : undefined}
+              onClick={() => chooseScope('recent')}>最近更新</button>
+            <button type="button" aria-current={scope === 'all' && !searching ? 'page' : undefined}
+              onClick={() => chooseScope('all')}>全部笔记 <span>{notes.length}</span></button>
           </div>
-          {recent.length > 0 && (
-            <div className="kb-recent">
-              <div className="muted" style={{ fontSize: 12, marginBottom: 2 }}>🕘 最近笔记</div>
-              {recent.slice(0, 5).map((n) => (
-                <div key={n.id} className="kb-recent-item" title={`${n.domain} / ${n.folder}`}
-                  style={{ color: note?.id === n.id ? 'var(--primary)' : 'inherit' }}
-                  onClick={() => openNote(n.id)}>
-                  <span className="kb-recent-title">📄 {n.title}</span>
-                  <span className="muted" style={{ fontSize: 11, flexShrink: 0 }}>{fmtTime(n.updated_at)}</span>
+          <div className="kb-collections-head">
+            <h2>领域与笔记本</h2>
+            <button type="button" className="text-button" disabled={busy} onClick={createDomain}>新建领域</button>
+          </div>
+          {tree?.map((domain) => {
+            const foldersOpen = !collapsedDomains[domain.id]
+            const foldersId = `kb-folders-${domain.id}`
+            return (
+              <div key={domain.id} className="kb-domain">
+                <div className="kb-domain-header">
+                  <Disclosure className="kb-domain-toggle" open={foldersOpen} aria-controls={foldersId}
+                    title={domain.name}
+                    onToggle={() => setCollapsedDomains((current) => ({ ...current, [domain.id]: foldersOpen }))}>
+                    <strong>{domain.name}</strong>
+                  </Disclosure>
+                  <button type="button" className="kb-domain-icon" disabled={busy}
+                    aria-label={`在「${domain.name}」下新建笔记本`} title="新建笔记本"
+                    onClick={() => createFolder(domain)}><Icon name="plus" size={16} /></button>
+                  <CollectionActions {...actionsFor(`domain-${domain.id}`, domain.name)}>
+                    <MenuItem onClick={() => renameDomain(domain)}>重命名</MenuItem>
+                    <MenuItem danger onClick={() => deleteDomain(domain)}>删除领域</MenuItem>
+                  </CollectionActions>
                 </div>
-              ))}
-            </div>
-          )}
-          {tree.length === 0 && <p className="muted">还没有领域,点"＋ 领域"创建</p>}
-          {tree.map((d) => (
-            <div key={d.id} style={{ marginBottom: 4 }}>
-              <div className="spread" style={{ cursor: 'pointer', padding: '2px 0' }}
-                onClick={() => setOpenD((o) => ({ ...o, [d.id]: !o[d.id] }))}>
-                <span><Chevron open={!!openD[d.id]} /><b>🗂 {d.name}</b>{' '}
-                  <span className="muted">({d.folders.length})</span></span>
-                <span className="row">
-                  <button className="ghost" style={{ padding: '2px 8px', fontSize: 12 }}
-                        onClick={(e) => { e.stopPropagation(); addFolder(d.id) }}>＋笔记本</button>
-                  <button className="danger" style={{ padding: '2px 8px', fontSize: 12 }}
-                    onClick={(e) => { e.stopPropagation(); del('domains', d.id, `领域「${d.name}」`) }}>删</button>
-                </span>
-              </div>
-              {openD[d.id] && d.folders.map((f) => (
-                <div key={f.id} style={{ marginLeft: 16 }}>
-                  <div className="spread" style={{ cursor: 'pointer', padding: '2px 0' }}
-                    onClick={() => setOpenF((o) => ({ ...o, [f.id]: !o[f.id] }))}>
-                    <span><Chevron open={!!openF[f.id]} />📁 {f.name}{' '}
-                      <span className="muted">({f.notes.length})</span></span>
-                    <span className="row">
-                      <button className="ghost" style={{ padding: '2px 8px', fontSize: 12 }}
-                        onClick={(e) => { e.stopPropagation(); addNote(f.id) }}>＋笔记</button>
-                      <button className="danger" style={{ padding: '2px 8px', fontSize: 12 }}
-                        onClick={(e) => { e.stopPropagation(); del('folders', f.id, `笔记本「${f.name}」`) }}>删</button>
-                    </span>
-                  </div>
-                  {openF[f.id] && f.notes.map((n) => (
-                    <div className="list-item" key={n.id} style={{ marginLeft: 16, padding: '3px 0' }}>
-                      <span style={{ cursor: 'pointer', color: note?.id === n.id ? 'var(--primary)' : 'inherit', fontWeight: note?.id === n.id ? 600 : 400 }}
-                        onClick={() => openNote(n.id)}>📄 {n.title}</span>
-                      <button className="tl-del" onClick={() => del('notes', n.id, `笔记「${n.title}」`)}>×</button>
-                    </div>
+                <ul id={foldersId} hidden={!foldersOpen}>
+                  {domain.folders.map((folder) => (
+                    <li key={folder.id} className="kb-folder-row">
+                      <button type="button" className="kb-folder-link" aria-current={scope === folder.id && !searching ? 'page' : undefined}
+                        title={folder.name} onClick={() => chooseScope(folder.id)}>
+                        <span>{folder.name}</span><span className="kb-folder-count">{folder.notes.length}</span>
+                      </button>
+                      <CollectionActions {...actionsFor(`folder-${folder.id}`, folder.name)}>
+                        <MenuItem disabled={tree.length < 2}
+                          title={tree.length < 2 ? '请先创建另一个领域' : undefined}
+                          onClick={() => moveFolder(folder, domain.id)}>移动笔记本</MenuItem>
+                        <MenuItem danger onClick={() => deleteFolder(folder)}>删除笔记本</MenuItem>
+                      </CollectionActions>
+                    </li>
                   ))}
-                  {openF[f.id] && f.notes.length === 0 && (
-                    <p className="muted" style={{ marginLeft: 28, fontSize: 12 }}>(空,点"＋笔记"创建)</p>
-                  )}
-                </div>
-              ))}
-            </div>
-          ))}
-        </div>
-
-        {/* right: note editor / preview */}
-        <div className="kb-main">
-          {!note && newFolderId == null && (
-            <div className="card"><p className="muted">← 在左侧选择或创建一篇笔记</p></div>
-          )}
-          {(note || newFolderId != null) && (
-            <div className="card" style={{ height: '100%', display: 'flex', flexDirection: 'column' }}>
-              <div className="spread" style={{ marginBottom: 8 }}>
-                {editing ? (
-                  <input value={draft.title} placeholder="笔记标题" style={{ flex: 1, fontWeight: 600 }}
-                    onChange={(e) => setDraft({ ...draft, title: e.target.value })} />
-                ) : (
-                  <b style={{ fontSize: 16 }}>{note.title}</b>
-                )}
-                <div className="row">
-                  {editing ? (
-                    <>
-                      <ModeSwitch mode={mode} setMode={setMode} />
-                      <button onClick={saveNote}>保存</button>
-                      <button className="ghost" onClick={() => {
-                        if (newFolderId != null) {
-                          setNewFolderId(null); setEditing(false); setDraft({ title: '', content_md: '' })
-                        } else {
-                          setEditing(false); setDraft({ title: note.title, content_md: note.content_md })
-                        }
-                      }}>取消</button>
-                    </>
-                  ) : (
-                    <>
-                      <span className="muted">更新于 {new Date(note.updated_at).toLocaleString('zh-CN')}</span>
-                      <button onClick={() => setEditing(true)}>✏️ 编辑</button>
-                    </>
-                  )}
-                </div>
+                </ul>
               </div>
-              {editing ? (
-                mode === 'preview' ? (
-                  <div className="md" style={{ flex: 1, overflow: 'auto' }} dangerouslySetInnerHTML={preview(draft.content_md)} />
-                ) : (
-                  <div key={mode} ref={editorRef} className="kb-vditor" style={{ flex: 1, minHeight: 420 }} />
-                )
-              ) : (
-                <div className="md" style={{ overflow: 'auto' }} dangerouslySetInnerHTML={preview(note.content_md)} />
-              )}
+            )
+          })}
+        </aside>
+
+        <section className="kb-surface" aria-label={searching ? '搜索结果' : showingNote ? '笔记' : '笔记列表'}
+          aria-busy={showingNote && !searching ? activeTab?.loading : undefined}>
+          {tabs.length > 0 && <NoteTabs tabs={tabs} activeKey={activeKey} isDirty={tabIsDirty}
+            disabled={busy} onSelect={activateTab} onClose={closeTab} />}
+          <div id="kb-tab-content" role={tabs.length ? 'tabpanel' : undefined}
+            aria-labelledby={tabs.length ? `kb-tab-${activeKey ?? 'list'}` : undefined}>
+            <div className="kb-toolbar">
+              <input type="search" aria-label="搜索笔记" maxLength={120} value={query}
+                placeholder="搜索笔记标题或正文" onChange={(event) => setQuery(event.target.value)} />
+              {searching && <button type="button" className="text-button" onClick={() => setQuery('')}>清空</button>}
+              {noteReady && !draft && <button type="button" className="ghost" onClick={startEdit}>
+                <Icon name="edit" />编辑笔记
+              </button>}
             </div>
-          )}
-        </div>
+            {noteReady ? (
+              draft ? (
+                <div className="kb-compose">
+                  <div className="kb-compose-fields">
+                    <input aria-label="笔记标题" placeholder="笔记标题" autoFocus value={draft.title} maxLength={256}
+                      onChange={(event) => setDraft({ ...draft, title: event.target.value })} disabled={saving} />
+                    <label>笔记本
+                      <select value={draft.folder_id} disabled={busy}
+                        onChange={(event) => setDraft({ ...draft, folder_id: Number(event.target.value) })}>
+                        {folders.map((folder) => <option key={folder.id} value={folder.id}>{folder.domain} / {folder.name}</option>)}
+                      </select>
+                    </label>
+                  </div>
+                  <div className="kb-compose-toolbar">
+                    <Segmented label="编辑模式" options={MODES} value={mode} disabled={busy}
+                      onChange={(value) => {
+                        setDraft((current) => ({ ...current, content_md: liveContent() }))
+                        setMode(value)
+                      }} />
+                    <div className="row">
+                      <span className="muted" role="status">{uploading ? '正在上传图片…'
+                        : saving ? '正在保存…' : dirty ? '有未保存的修改' : ''}</span>
+                      <button type="button" className="text-button" disabled={busy} onClick={discardDraft}>放弃修改</button>
+                      <button type="button" disabled={busy || !draft.title.trim()} onClick={saveNote}>保存笔记</button>
+                    </div>
+                  </div>
+                  <div inert={saving ? '' : undefined}>
+                    {mode === 'preview' ? <KnowledgeArticle content={draft.content_md} /> : (
+                      <KnowledgeEditor key={activeKey + mode} content={draft.content_md} mode={mode} readValue={editorValue}
+                        onReady={handleEditorReady}
+                        onUpload={setUploading} onError={fail}
+                        onChange={(content) => setDraft((current) => current && ({ ...current, content_md: content }))} />
+                    )}
+                  </div>
+                </div>
+              ) : (
+                <>
+                  <header className="kb-document-heading">
+                    <p className="muted">{location ? `${location.domain} / ${location.name}` : ''}</p>
+                    <h2>{note.title}</h2>
+                    <p className="muted">更新于 <time dateTime={note.updated_at}>{UPDATED.format(new Date(note.updated_at))}</time></p>
+                  </header>
+                  <KnowledgeArticle content={note.content_md} />
+                </>
+              )
+            ) : showingNote && !searching ? (
+              activeTab?.loading ? <div className="empty-state muted" role="status">正在打开笔记…</div>
+                : activeTab?.error ? <div className="empty-state" role="alert">
+                  {activeTab.error}
+                  <div className="row">
+                    <button type="button" className="ghost" onClick={() => fetchNote(activeKey, activeTab.noteId)}>重试</button>
+                  </div>
+                </div> : null
+            ) : listBranch}
+          </div>
+        </section>
       </div>
 
-      {modal && (
-        <div className="kb-modal-mask" onClick={() => setModal(null)}>
-          <div className="card kb-modal" onClick={(e) => e.stopPropagation()}>
-            <b>{modal.title}</b>
-            {modal.kind === 'input' ? (
-              <input autoFocus value={modalValue} placeholder={modal.placeholder}
-                onChange={(e) => setModalValue(e.target.value)}
-                onKeyDown={(e) => e.key === 'Enter' && submitModal()} />
-            ) : (
-              <p className="muted" style={{ margin: 0 }}>{modal.message}</p>
-            )}
-            <div className="row" style={{ justifyContent: 'flex-end' }}>
-              <button className="ghost" onClick={() => setModal(null)}>取消</button>
-              <button className={modal.kind === 'confirm' ? 'danger' : ''}
-                onClick={submitModal}>{modal.okText}</button>
-            </div>
-          </div>
-        </div>
+      {dialog?.kind === 'confirm' && (
+        <ConfirmModal open title={dialog.title} body={dialog.description} confirm={dialog.confirm} danger={dialog.danger}
+          onConfirm={() => { const current = dialog; setDialog(null); runDialogAction(current) }}
+          onCancel={() => { dialog.cancel?.(); setDialog(null) }} />
       )}
+      {dialog?.kind === 'prompt' && (
+        <PromptModal open title={dialog.title} description={dialog.description} label={dialog.input}
+          selectLabel={dialog.selectLabel} options={dialog.options} initial={dialog.initialValue ?? ''}
+          confirm={dialog.confirm} danger={dialog.danger}
+          onSubmit={async (value) => {
+            await dialog.action(value)
+            setDialog((current) => current === dialog ? null : current)
+          }}
+          onClose={() => { dialog.cancel?.(); setDialog(null) }} />
+      )}
+      </Page>
     </div>
   )
 }

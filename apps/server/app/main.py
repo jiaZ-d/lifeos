@@ -1,5 +1,6 @@
 """LifeOS FastAPI entry point."""
 import asyncio
+import contextlib
 import datetime as dt
 import logging
 from contextlib import asynccontextmanager
@@ -7,15 +8,17 @@ from pathlib import Path
 
 from fastapi import FastAPI
 from fastapi.middleware.cors import CORSMiddleware
+from fastapi.responses import JSONResponse
 from fastapi.staticfiles import StaticFiles
 from fastapi.responses import FileResponse
 from sqlalchemy import delete as sa_delete
 from sqlalchemy import select
 
 from .config import settings
-from .db import init_db, SessionLocal
+from .db import init_db
 from .api import auth as auth_router
 from .api import entries as entries_router
+from .api import growth as growth_router
 from .api import knowledge as knowledge_router
 from .api import llm as llm_router
 from .api import projections as projections_router
@@ -23,6 +26,7 @@ from .api import stats as stats_router
 from .api import tasks as tasks_router
 from .api import timeline as timeline_router
 from .models import User
+from .services import mcp_server
 
 log = logging.getLogger("lifeos.scheduler")
 
@@ -36,66 +40,85 @@ def due_jobs(now: dt.datetime) -> list[str]:
         jobs.append("prev_summary")
     if now.hour == 2 and now.minute == 0:
         jobs.append("auto_plan")
+    if now.hour == 2 and now.minute == 30:
+        jobs.append("auto_backup")
     if now.hour == settings.daily_summary_hour and now.minute == settings.daily_summary_minute:
         jobs.append("today_summary")
     return jobs
 
 
-async def run_daily_jobs(now: dt.datetime) -> dict:
-    """Execute the jobs that are due at `now`, once per job per day (P1-6).
-    Uses the current appdb.SessionLocal binding (test-friendly)."""
+async def run_daily_jobs(now: dt.datetime, *, catch_up: bool = False) -> dict:
     from . import db as appdb
+    from .api.llm import ensure_daily_summary
+    from .models import LLMCache
+
+    jobs = due_jobs(now)
+    if catch_up:
+        jobs = []
+        if now.time() >= dt.time(1):
+            jobs.append("prev_summary")
+        if now.time() >= dt.time(2):
+            jobs.append("auto_plan")
+        if now.time() >= dt.time(2, 30):
+            jobs.append("auto_backup")
+        if now.time() >= dt.time(settings.daily_summary_hour, settings.daily_summary_minute):
+            jobs.append("today_summary")
+    if not jobs:
+        return {}
 
     ran = {}
+    if "auto_backup" in jobs:
+        # 部署级任务：一次跑完所有账户并轮转；run_nightly 内部有当日防重
+        try:
+            from .api.knowledge import KNOWLEDGE_DIR
+            from .services import backup_auto
+
+            result = await backup_auto.run_nightly(KNOWLEDGE_DIR)
+            if result and not result.get("skipped"):
+                ran["auto_backup"] = result
+        except Exception:
+            log.exception("auto backup failed")
+        jobs = [job for job in jobs if job != "auto_backup"]
+        if not jobs:
+            return ran
+
     async with appdb.SessionLocal() as db:
-        if "prev_summary" in due_jobs(now):
-            from .api.llm import ensure_daily_summary
-
-            users = (await db.execute(select(User))).scalars().all()
-            yesterday = now.date() - dt.timedelta(days=1)
-            for u in users:
+        user_ids = (await db.scalars(select(User.id))).all()
+    for user_id in user_ids:
+        for job in jobs:
+            async with appdb.SessionLocal() as db:
                 try:
-                    await ensure_daily_summary(db, u, yesterday)
-                    ran.setdefault("prev_summary", []).append(u.id)
-                except Exception as exc:
-                    log.warning("prev-day summary failed for user %s: %s", u.id, exc)
-        if "auto_plan" in due_jobs(now):
-            users = (await db.execute(select(User))).scalars().all()
-            for u in users:
-                try:
-                    res = await tasks_router.run_auto_plan(db, u, manual=False)
-                    if res.get("created"):
-                        ran.setdefault("auto_plan", []).append(u.id)
-                except Exception as exc:
-                    log.warning("auto-plan failed for user %s: %s", u.id, exc)
-        if "today_summary" in due_jobs(now):
-            ran["today_summary"] = []  # lazy catch-up path handles per-user
-        # P2-2: purge expired llm_cache rows once a day
-        from .models import LLMCache
-
-        await db.execute(
-            sa_delete(LLMCache).where(
-                LLMCache.created_at < dt.datetime.now().astimezone() - dt.timedelta(hours=settings.llm_cache_hours)
-            )
-        )
-        await db.commit()
+                    user = await db.get(User, user_id)
+                    if user is None:
+                        continue
+                    if job == "auto_plan":
+                        result = await tasks_router.run_auto_plan(db, user, day=now.date())
+                        changed = result["created"]
+                    else:
+                        day = now.date() - dt.timedelta(days=job == "prev_summary")
+                        result = await ensure_daily_summary(db, user, day, automatic=True, require_activity=catch_up)
+                        changed = result["regenerated"]
+                    if changed:
+                        ran.setdefault(job, []).append(user_id)
+                except Exception:
+                    log.exception("daily job %s failed for user %s", job, user_id)
+    if not catch_up or now.minute == 0:
+        async with appdb.SessionLocal() as db:
+            await db.execute(sa_delete(LLMCache).where(
+                LLMCache.created_at < now.astimezone(dt.timezone.utc) - dt.timedelta(hours=settings.llm_cache_hours)
+            ))
+            await db.commit()
     return ran
 
 
 async def daily_scheduler():
-    """Local-time daily jobs (loop checks every 60s). Logic lives in
-    run_daily_jobs/due_jobs so it stays unit-testable (P1-6)."""
-    jobs_done: dict[str, dt.date] = {}
     while True:
         try:
-            now = dt.datetime.now()
-            for job in due_jobs(now):
-                if jobs_done.get(job) != now.date():
-                    jobs_done[job] = now.date()
-                    ran = await run_daily_jobs(now)
-                    log.info("daily job %s ran: %s", job, ran)
-        except Exception as exc:
-            log.warning("scheduler tick failed: %s", exc)
+            ran = await run_daily_jobs(dt.datetime.now(), catch_up=True)
+            if ran:
+                log.info("daily jobs: %s", ran)
+        except Exception:
+            log.exception("scheduler tick failed")
         await asyncio.sleep(60)
 
 
@@ -103,8 +126,15 @@ async def daily_scheduler():
 async def lifespan(app: FastAPI):
     await init_db()
     scheduler = asyncio.create_task(daily_scheduler())
-    yield
-    scheduler.cancel()
+    try:
+        yield
+    finally:
+        # Wait for the scheduler to drop its session before the caller tears the
+        # engine down: a cancelled-but-still-running task races the pool shutdown
+        # and can leave a connection close that never completes.
+        scheduler.cancel()
+        with contextlib.suppress(asyncio.CancelledError):
+            await scheduler
 
 
 app = FastAPI(title="LifeOS", version="1.0.0", lifespan=lifespan)
@@ -119,12 +149,14 @@ app.add_middleware(
 
 app.include_router(auth_router.router)
 app.include_router(entries_router.router)
+app.include_router(growth_router.router)
 app.include_router(tasks_router.router)
 app.include_router(llm_router.router)
 app.include_router(projections_router.router)
 app.include_router(stats_router.router)
 app.include_router(timeline_router.router)
 app.include_router(knowledge_router.router)
+app.include_router(mcp_server.router)
 
 
 @app.get("/api/health")
@@ -138,6 +170,9 @@ if DIST_DIR.exists():
 
     @app.get("/{full_path:path}")
     async def spa(full_path: str):
+        # 未知的 /api/* 路径返回 404 JSON，而不是把 SPA 壳喂给 API 调用方
+        if full_path == "api" or full_path.startswith("api/"):
+            return JSONResponse({"detail": "Not Found"}, status_code=404)
         target = DIST_DIR / full_path
         if full_path and target.is_file():
             return FileResponse(target)

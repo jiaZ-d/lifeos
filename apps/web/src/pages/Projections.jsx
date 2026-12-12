@@ -1,33 +1,33 @@
 import React, { useEffect, useRef, useState } from 'react'
 import { api } from '../api.js'
+import { Page } from '../components/Page.jsx'
+import { Icon } from '../components/Icon.jsx'
+import { Check, Field } from '../components/Field.jsx'
+import { Segmented } from '../components/Segmented.jsx'
+import { Callout, Notice } from '../components/Feedback.jsx'
+import { chartColors, useChart } from '../lib/chart.js'
+import { DIMENSION_CN, CONFIDENCE_CN, formatDateTime } from '../lib/format.js'
 
 const HORIZONS = [1, 3, 5, 10, 20]
 
-const DIMENSION_CN = { growth: '成长', career: '职业', health: '健康', finance: '财务', relationship: '关系' }
-
 function Radar({ report }) {
   const ref = useRef(null)
-  useEffect(() => {
-    if (!ref.current || !report?.radar || Object.keys(report.radar).length === 0) return
-    let chart
-    import('echarts').then((echarts) => {
-      chart = echarts.init(ref.current)
-      const dims = Object.keys(report.radar)
-      chart.setOption({
-        radar: { indicator: dims.map((d) => ({ name: DIMENSION_CN[d] || d, max: 10 })) },
-        series: [{
-          type: 'radar',
-          data: [
-            { name: '现状', value: dims.map((d) => report.radar[d]?.[0] ?? 0), areaStyle: { opacity: 0.2 } },
-            { name: `推演后`, value: dims.map((d) => report.radar[d]?.[1] ?? 0), areaStyle: { opacity: 0.2 } },
-          ],
-        }],
-        legend: {},
-      })
-    })
-    return () => chart?.dispose()
+  useChart(ref, () => {
+    const colors = chartColors()
+    const dims = Object.keys(report.radar)
+    return {
+      radar: { indicator: dims.map((d) => ({ name: DIMENSION_CN[d] || d, max: 10 })), axisName: { color: colors.text, fontSize: 12 } },
+      series: [{
+        type: 'radar',
+        data: [
+          { name: '现状', value: dims.map((d) => report.radar[d]?.[0] ?? 0), areaStyle: { opacity: 0.18, color: colors.muted }, lineStyle: { color: colors.muted }, itemStyle: { color: colors.muted } },
+          { name: '推演后', value: dims.map((d) => report.radar[d]?.[1] ?? 0), areaStyle: { opacity: 0.18, color: colors.primary }, lineStyle: { color: colors.primary }, itemStyle: { color: colors.primary } },
+        ],
+      }],
+      legend: { bottom: 0, textStyle: { color: colors.text, fontSize: 12 } },
+    }
   }, [report])
-  return <div ref={ref} className="chart" />
+  return <div ref={ref} className="chart" style={{ height: 320 }} />
 }
 
 export default function Projections() {
@@ -36,7 +36,7 @@ export default function Projections() {
   const [form, setForm] = useState({
     horizon_years: 10,
     health: 5, finance: 5, career: 5, relationship: 5, growth: 5,
-    society_trend: '', industry: '', role: '', industry_years: '', use_personal_data: true,
+    society_trend: '', industry: '', role: '', industry_years: '', use_personal_data: false,
   })
   const [busy, setBusy] = useState(false)
   const [suggestions, setSuggestions] = useState(null)
@@ -44,6 +44,7 @@ export default function Projections() {
   const [applied, setApplied] = useState([])
   const [applying, setApplying] = useState(null) // title currently being applied
   const [existingGoalTitles, setExistingGoalTitles] = useState(new Set())
+  const [notice, setNotice] = useState(null) // { text, error? }
 
   const load = async () => {
     const h = await api.get('/api/projections')
@@ -56,13 +57,14 @@ export default function Projections() {
     try {
       const goals = await api.get('/api/goals')
       setExistingGoalTitles(new Set(goals.map((g) => g.title)))
-    } catch {}
+    } catch { /* goals not critical here */ }
     return h[0] || null
   }
-  useEffect(() => { load().catch(console.error) }, [])
+  useEffect(() => { load().catch((error) => setNotice({ text: error.message, error: true })) }, [])
 
   const gen = async () => {
     setBusy(true)
+    setNotice(null)
     setSuggestions(null)
     setApplied([])
     try {
@@ -81,11 +83,10 @@ export default function Projections() {
       const p = await api.post('/api/projections', body)
       await load()
       setLatest((prev) => p.report ? { ...prev, ...p, report: p.report } : prev)
-      // 推演完成后自动拉取目标建议(需求 #2)
       const s = await api.post(`/api/projections/${p.id}/suggest-goals`, { horizon_years: +form.horizon_years })
       setSuggestions(s)
     } catch (ex) {
-      alert(ex.message)
+      setNotice({ text: ex.message, error: true })
     }
     setBusy(false)
   }
@@ -93,13 +94,14 @@ export default function Projections() {
   const loadSuggestions = async () => {
     if (!latest) return
     setSuggBusy(true)
+    setNotice(null)
     try {
       const s = await api.post(`/api/projections/${latest.id}/suggest-goals`, {
         horizon_years: latest.horizon_years || +form.horizon_years,
       })
       setSuggestions(s)
     } catch (ex) {
-      alert(ex.message)
+      setNotice({ text: ex.message, error: true })
     }
     setSuggBusy(false)
   }
@@ -109,160 +111,166 @@ export default function Projections() {
     try {
       const r = await api.post('/api/projections/apply-suggestion', {
         title: s.title, description: s.description, dimension: s.dimension, with_tasks: true,
+        use_personal_data: latest?.input?.use_personal_data === true,
       })
       setApplied([...applied, s.title])
       setExistingGoalTitles(new Set([...existingGoalTitles, s.title]))
-      alert(
-        r.degraded
-          ? `⚠️ 目标「${s.title}」已创建(AI 不可用,仅生成年度任务模板,可在目标页手动/逐级拆解)`
-          : `✅ 目标「${s.title}」已创建,并逐级生成 ${r.tasks_created} 个任务(年→月→周)`
-      )
+      setNotice({
+        text: r.degraded
+          ? `目标「${s.title}」已创建（AI 不可用，仅生成年度任务模板，可在目标页手动拆解）`
+          : `目标「${s.title}」已创建，并生成 ${r.tasks_created} 个任务。`,
+      })
     } catch (ex) {
-      alert(ex.message)
+      setNotice({ text: ex.message, error: true })
     }
     setApplying(null)
   }
 
   const h = latest?.horizon_years || +form.horizon_years
-  const rangeLabel = latest ? `${h} 年` : ''
+  const confidence = latest?.report?.confidence || latest?.confidence
+  const report = latest?.report || {}
+  const confidenceBadge = (value) => `badge ${value === 'low' ? 'red' : 'green'}`
 
   return (
-    <div>
-      <h2 className="page-title">🔮 未来推演</h2>
-      <div className="disclaimer">⚠️ AI 生成内容,仅供参考,不构成任何投资、职业或医疗建议。</div>
+    <Page title="未来推演" desc="比较两种情景，选出本周能验证的一个行动。">
+      <Callout tone="warn" icon="alert">AI 生成内容，仅供参考，不构成任何投资、职业或医疗建议。</Callout>
 
-      <div className="card">
-        <b>推演输入</b>
-        <div className="row" style={{ marginTop: 10 }}>
-          <span className="muted">推演年数:</span>
-          <div className="tl-tabs" style={{ marginBottom: 0 }}>
-            {HORIZONS.map((y) => (
-              <button key={y} className={+form.horizon_years === y ? 'active' : ''}
-                onClick={() => setForm({ ...form, horizon_years: y })}>{y} 年</button>
-            ))}
+      <Notice notice={notice} />
+
+      <section className="card">
+        <div className="section-heading"><h2>推演输入</h2></div>
+        <div className="row bottom">
+          <div className="field">
+            <span className="field-label">推演年数</span>
+            <Segmented label="推演年数" options={HORIZONS.map((y) => [String(y), `${y} 年`])}
+              value={String(form.horizon_years)} onChange={(value) => setForm({ ...form, horizon_years: +value })} />
           </div>
-          <label className="row" style={{ gap: 4 }}>
-            <input type="checkbox" checked={form.use_personal_data}
-              onChange={(e) => setForm({ ...form, use_personal_data: e.target.checked })} />
-            参考我的记录与目标
-          </label>
+          <Check label="使用已授权的记录、健康摘要和目标" checked={form.use_personal_data}
+            onChange={(e) => setForm({ ...form, use_personal_data: e.target.checked })} />
         </div>
-        <div className="row" style={{ marginTop: 10 }}>
-          {['health', 'finance', 'career', 'relationship', 'growth'].map((d) => (
-            <label key={d} className="row" style={{ gap: 4 }}>
-              {DIMENSION_CN[d]}
-              <select value={form[d]} onChange={(e) => setForm({ ...form, [d]: e.target.value })}>
+        <div className="field-grid five">
+          {Object.entries(DIMENSION_CN).map(([d, label]) => (
+            <Field key={d} label={label}>
+              <select aria-label={`${label}自评`} value={form[d]}
+                onChange={(e) => setForm({ ...form, [d]: e.target.value })}>
                 {Array.from({ length: 10 }, (_, i) => i + 1).map((n) => <option key={n}>{n}</option>)}
               </select>
-            </label>
+            </Field>
           ))}
         </div>
-        <div className="row" style={{ marginTop: 10 }}>
-          <input placeholder="所在行业,如:互联网" value={form.industry} style={{ width: 150 }}
-            onChange={(e) => setForm({ ...form, industry: e.target.value })} />
-          <input placeholder="岗位" value={form.role} style={{ width: 120 }}
-            onChange={(e) => setForm({ ...form, role: e.target.value })} />
-          <input placeholder="工作年限" type="number" value={form.industry_years} style={{ width: 100 }}
-            onChange={(e) => setForm({ ...form, industry_years: e.target.value })} />
-          <input placeholder="社会趋势假设(留空则由 AI 判断)" value={form.society_trend} style={{ flex: 1 }}
-            onChange={(e) => setForm({ ...form, society_trend: e.target.value })} />
-          <button onClick={gen} disabled={busy}>{busy ? '推演中…' : `生成 ${form.horizon_years} 年推演`}</button>
+        <div className="field-grid three">
+          <Field label="所在行业"><input placeholder="如：互联网" value={form.industry}
+            onChange={(e) => setForm({ ...form, industry: e.target.value })} /></Field>
+          <Field label="岗位"><input value={form.role}
+            onChange={(e) => setForm({ ...form, role: e.target.value })} /></Field>
+          <Field label="工作年限（年）"><input type="number" min="0" value={form.industry_years}
+            onChange={(e) => setForm({ ...form, industry_years: e.target.value })} /></Field>
         </div>
-        <p className="muted" style={{ marginTop: 6 }}>✅ 已勾选"参考我的记录与目标"时,你在 🎯 目标页设定的目标会作为推演参考项,评估其现状与可达性。</p>
-      </div>
+        <Field label="社会趋势假设" hint="留空则由 AI 判断" className="trend-field"><input value={form.society_trend}
+          onChange={(e) => setForm({ ...form, society_trend: e.target.value })} /></Field>
+        <div className="row">
+          <button type="button" onClick={gen} disabled={busy}>
+            <Icon name="sparkle" />{busy ? '推演中…' : `生成 ${form.horizon_years} 年推演`}
+          </button>
+        </div>
+        <p className="muted toolbar-hint">配置模型后，手动填写的内容会发给模型服务。勾选后还会附上符合记录授权的摘要和进行中的目标标题。</p>
+      </section>
 
       {latest && (
-        <div className="card">
-          <div className="spread">
-            <b>{rangeLabel}推演 · {new Date(latest.created_at).toLocaleString('zh-CN')}</b>
-            <span className={`badge ${latest.confidence === 'low' ? 'red' : 'green'}`}>
-              置信度:{latest.confidence || 'medium'}{latest.cold_start ? '(数据不足)' : ''}
-            </span>
+        <section className="card">
+          <div className="section-heading">
+            <h2>{h} 年推演</h2>
+            <div className="row">
+              <span className="muted">{formatDateTime(latest.created_at)}</span>
+              <span className={confidenceBadge(confidence)}>置信度 {CONFIDENCE_CN[confidence] || '待评估'}</span>
+            </div>
           </div>
-          <Radar report={latest.report} />
+          <p className="muted">{latest.input?.use_personal_data
+            ? `近 90 天有 ${latest.input.observed_days ?? '未知'} 个不同日期的已授权记录`
+            : '依据本次问卷和手动填写的假设'}</p>
+          {!!Object.keys(report.radar || {}).length && <Radar report={report} />}
           {latest.input?.referenced_goals?.length > 0 && (
-            <p className="muted">本次推演参考的目标:{latest.input.referenced_goals.join('、')}</p>
+            <p className="muted">本次推演参考的目标：{latest.input.referenced_goals.join('、')}</p>
           )}
-          <div style={{ marginTop: 10 }}>
-            <b>维持现状的{rangeLabel}后</b>
-            <p style={{ whiteSpace: 'pre-wrap' }}>{latest.report.maintained}</p>
-            <b>坚持目标的{rangeLabel}后</b>
-            <p style={{ whiteSpace: 'pre-wrap' }}>{latest.report.improved}</p>
-            {latest.report.milestones?.length > 0 && (
-              <>
-                <b>里程碑</b>
-                <table style={{ width: '100%', fontSize: 13, borderCollapse: 'collapse', marginTop: 6 }}>
-                  <thead><tr className="muted"><th style={{ textAlign: 'left' }}>时间</th><th style={{ textAlign: 'left' }}>个人线</th><th style={{ textAlign: 'left' }}>行业线</th></tr></thead>
-                  <tbody>
-                    {latest.report.milestones.map((m, i) => (
-                      <tr key={i} style={{ borderTop: '1px solid #e3e7f0' }}>
-                        <td style={{ padding: 6 }}>{m.year}</td><td>{m.personal}</td><td>{m.industry}</td>
-                      </tr>
-                    ))}
-                  </tbody>
-                </table>
-              </>
-            )}
-            {latest.report.key_variables?.length > 0 && (
-              <>
-                <b>关键变量</b>
-                <div className="row" style={{ margin: '6px 0' }}>
-                  {latest.report.key_variables.map((v, i) => <span className="badge" key={i}>{v}</span>)}
-                </div>
-              </>
-            )}
-            <b>外部趋势假设</b>
-            <p className="muted" style={{ whiteSpace: 'pre-wrap' }}>
-              社会:{latest.report.external_trends?.society}{'\n'}行业:{latest.report.external_trends?.industry}
-            </p>
+          <h3 className="sub-heading">两种情景</h3>
+          <div className="scenario-grid">
+            <div className="scenario"><h4>维持当前投入</h4><p>{report.maintained}</p></div>
+            <div className="scenario"><h4>调整投入与行动</h4><p>{report.improved}</p></div>
           </div>
-        </div>
+          {report.milestones?.length > 0 && <>
+            <h3 className="sub-heading">里程碑</h3>
+            <table className="milestones">
+              <thead><tr><th>时间</th><th>个人线</th><th>行业线</th></tr></thead>
+              <tbody>
+                {report.milestones.map((m, i) => (
+                  <tr key={i}><td>{m.year}</td><td>{m.personal}</td><td>{m.industry}</td></tr>
+                ))}
+              </tbody>
+            </table>
+          </>}
+          {report.key_variables?.length > 0 && <>
+            <h3 className="sub-heading">关键变量</h3>
+            <div className="row">{report.key_variables.map((v, i) => <span className="badge" key={i}>{v}</span>)}</div>
+          </>}
+          {report.external_trends && <>
+            <h3 className="sub-heading">外部趋势假设</h3>
+            <dl className="fact-list">
+              <dt>社会</dt><dd>{report.external_trends.society}</dd>
+              <dt>行业</dt><dd>{report.external_trends.industry}</dd>
+            </dl>
+          </>}
+        </section>
       )}
 
-      {/* 目标建议(需求 #2) */}
       {latest && (
-        <div className="card">
-          <div className="spread">
-            <b>💡 建议你设定的目标</b>
-            <button className="ghost" onClick={loadSuggestions} disabled={suggBusy}>
+        <section className="card">
+          <div className="section-heading">
+            <h2>建议你设定的目标</h2>
+            <button type="button" className="ghost" onClick={loadSuggestions} disabled={suggBusy}>
+              <Icon name="sparkle" />
               {suggBusy ? '生成建议中…' : suggestions ? '重新生成建议' : '基于本次推演生成建议'}
             </button>
           </div>
-          {!suggestions && <p className="muted">点击右上角,AI 会基于推演结果建议你应当设定哪些目标;确认后自动创建目标并逐级生成任务计划。</p>}
-          {suggestions?.degraded && <p className="muted">⚠️ AI 不可用,以下为基于关键变量的模板建议</p>}
-          {suggestions && suggestions.suggestions?.length === 0 && <p className="muted">未生成建议,请重试。</p>}
+          {!suggestions && <p className="muted">点右上角，AI 会基于推演结果建议你应当设定哪些目标；确认后自动创建目标并逐级生成任务计划。</p>}
+          {suggestions?.degraded && <p className="muted">AI 不可用，以下为基于关键变量的模板建议。</p>}
+          {suggestions && suggestions.suggestions?.length === 0 && <p className="muted">未生成建议，请重试。</p>}
           {suggestions?.suggestions?.map((s, i) => (
             <div className="list-item" key={i}>
-              <div style={{ flex: 1 }}>
-                <b>{s.title}</b> <span className="badge">{s.dimension}</span>
+              <div className="list-copy">
+                <div className="row">
+                  <b>{s.title}</b>
+                  <span className="badge">{DIMENSION_CN[s.dimension] || s.dimension}</span>
+                </div>
                 <div className="muted">{s.description}</div>
               </div>
-              <div className="row">
-                {applied.includes(s.title) || existingGoalTitles.has(s.title)
-                  ? <span className="badge green">已创建 ✓</span>
-                  : <button disabled={applying !== null}
-                      onClick={() => applySuggestion(s)}>
-                      {applying === s.title ? '⏳ 生成中…(创建目标并逐级拆分任务,约需十几秒)' : '采纳并生成计划'}
-                    </button>}
-              </div>
+              {applied.includes(s.title) || existingGoalTitles.has(s.title)
+                ? <span className="badge green">已创建</span>
+                : <button type="button" disabled={applying !== null} onClick={() => applySuggestion(s)}>
+                    <Icon name="sparkle" />{applying === s.title ? '生成中…（约十几秒）' : '采纳并生成计划'}
+                  </button>}
             </div>
           ))}
-        </div>
+        </section>
       )}
 
       {history.length > 0 && (
-        <div className="card">
-          <b>历史推演对比({history.length} 份)</b>
-          {history.map((h2) => (
-            <div className="list-item" key={h2.id}>
-              <span className="muted">{new Date(h2.created_at).toLocaleString('zh-CN')}</span>
-              <span className="badge gray">{h2.horizon_years || 10} 年</span>
-              <span className={`badge ${h2.confidence === 'low' ? 'red' : 'green'}`}>{h2.confidence || 'medium'}</span>
-              <button className="ghost" onClick={() => setLatest(h2)}>查看</button>
+        <section className="card">
+          <div className="section-heading">
+            <h2>历史推演</h2>
+            <span className="muted">共 {history.length} 份</span>
+          </div>
+          {history.map((item) => (
+            <div className="list-item" key={item.id}>
+              <div className="row list-copy">
+                <b>{item.horizon_years || 10} 年推演</b>
+                <span className="muted">{formatDateTime(item.created_at)}</span>
+                <span className={confidenceBadge(item.confidence)}>置信度 {CONFIDENCE_CN[item.confidence || 'medium']}</span>
+              </div>
+              <button type="button" className="text-button" onClick={() => setLatest(item)}>查看</button>
             </div>
           ))}
-        </div>
+        </section>
       )}
-    </div>
+    </Page>
   )
 }

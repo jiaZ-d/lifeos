@@ -1,0 +1,12 @@
+{
+  "name": "LifeOS",
+  "short_name": "LifeOS",
+  "description": "本地运行的个人生活与目标管理工具",
+  "start_url": "/",
+  "display": "standalone",
+  "background_color": "#f2f6f3",
+  "theme_color": "#122c27",
+  "icons": [
+    { "src": "/icon.svg", "sizes": "any", "type": "image/svg+xml", "purpose": "any" }
+  ]
+}

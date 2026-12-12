@@ -1,0 +1,283 @@
+"""集成轮新增功能的后端回归：循环任务、奖励愿望清单、成就、自动备份、MCP。"""
+import datetime as dt
+import json
+import uuid
+from pathlib import Path
+
+import pytest
+from asgi_lifespan import LifespanManager
+from fastapi import FastAPI
+from httpx import ASGITransport, AsyncClient
+
+from app.main import app
+
+_RUN_TMP = Path(__file__).resolve().parents[3] / ".tmp-run"
+
+
+@pytest.fixture
+async def client(monkeypatch):
+    test_dir = _RUN_TMP / uuid.uuid4().hex[:8]
+    test_dir.mkdir(parents=True, exist_ok=True)
+    monkeypatch.setenv("LIFEOS_DATABASE_URL", f"sqlite+aiosqlite:///{test_dir.as_posix()}/test.db")
+    monkeypatch.setenv("LIFEOS_FILES_DIR", str(test_dir / "files"))
+    # 备份设置与备份目录都指向隔离目录，避免测试写入真实 config/ 与 data/
+    from app.services import backup_auto
+
+    backup_dir = test_dir / "backups"
+    backup_dir.mkdir(parents=True, exist_ok=True)
+    monkeypatch.setattr(backup_auto, "SETTINGS_PATH", test_dir / "backup_sync.json")
+    monkeypatch.setattr(backup_auto, "backups_dir", lambda: backup_dir)
+    import app.db as appdb
+    from sqlalchemy.ext.asyncio import async_sessionmaker, create_async_engine
+
+    eng = create_async_engine(f"sqlite+aiosqlite:///{test_dir.as_posix()}/test.db")
+    appdb.engine = eng
+    appdb.SessionLocal = async_sessionmaker(eng, expire_on_commit=False)
+    async with LifespanManager(app):
+        async with AsyncClient(
+            transport=ASGITransport(app=app), base_url="http://test"
+        ) as c:
+            yield c
+    await eng.dispose()
+    import shutil
+
+    shutil.rmtree(test_dir, ignore_errors=True)
+
+
+async def _register(client: AsyncClient, username="alice"):
+    r = await client.post("/api/auth/register", json={"username": username, "password": "pass123456"})
+    assert r.status_code == 200, r.text
+    return r.json()
+
+
+def _auth(token):
+    return {"Authorization": f"Bearer {token}"}
+
+
+# ---------- 循环任务 ----------
+
+
+async def test_recurring_todo_spawns_next_occurrence(client):
+    account = await _register(client)
+    token, headers = account["token"], _auth(account["token"])
+    today = dt.date.today()
+
+    r = await client.post("/api/actions", json={
+        "title": "慢跑三公里", "minutes": 30, "date": str(today), "recurrence": "weekly",
+    }, headers=headers)
+    assert r.status_code == 200, r.text
+    action = r.json()
+    assert action["recurrence"] == "weekly"
+
+    r = await client.post(f"/api/actions/{action['id']}/complete", headers=headers)
+    assert r.status_code == 200
+
+    today_list = (await client.get("/api/today", headers=headers)).json()
+    titles_today = [a["title"] for a in today_list["actions"]]
+    # 本条已完成，下周的同名循环还未生成
+    r = await client.get("/api/actions", params={"status": "open"}, headers=headers)
+    open_items = r.json()
+    next_day = today + dt.timedelta(days=7)
+    assert any(a["title"] == "慢跑三公里" and a["date"] == str(next_day) for a in open_items)
+
+    # 重复完成同一循环不会堆积：完成下一次后，再下一次只生成一条
+    spawned = next(a for a in open_items if a["date"] == str(next_day))
+    await client.post(f"/api/actions/{spawned['id']}/complete", headers=headers)
+    r = await client.get("/api/actions", params={"status": "open"}, headers=headers)
+    later = [a for a in r.json() if a["title"] == "慢跑三公里" and a["date"] >= str(next_day + dt.timedelta(days=1))]
+    assert len(later) == 1
+    assert today_list is not None and titles_today is not None  # keep names referenced
+
+
+async def test_monthly_recurrence_clamps_to_month_end(client):
+    account = await _register(client, "monthly")
+    headers = _auth(account["token"])
+    r = await client.post("/api/actions", json={
+        "title": "月末复盘", "date": "2027-01-31", "recurrence": "monthly",
+    }, headers=headers)
+    action_id = r.json()["id"]
+    await client.post(f"/api/actions/{action_id}/complete", headers=headers)
+    r = await client.get("/api/actions", params={"status": "open"}, headers=headers)
+    next_items = [a for a in r.json() if a["title"] == "月末复盘"]
+    assert next_items and next_items[0]["date"] == "2027-02-28"
+
+
+# ---------- 奖励愿望清单与可支配成长值 ----------
+
+
+async def test_reward_wishlist_create_redeem_and_delete(client):
+    account = await _register(client)
+    token, headers = account["token"], _auth(account["token"])
+
+    # 没有成长值时兑换失败
+    r = await client.post("/api/growth/rewards", json={"title": "看一场电影", "cost": 100}, headers=headers)
+    assert r.status_code == 200
+    reward_id = r.json()["id"]
+    r = await client.post(f"/api/growth/rewards/{reward_id}/redeem", headers=headers)
+    assert r.status_code == 400
+    assert "不足" in r.json()["detail"]
+
+    # 完成 10 条待办 = 100 点，但受每日上限 30 约束，可支配为 30
+    for i in range(10):
+        r = await client.post("/api/actions", json={"title": f"待办 {i}", "minutes": 0}, headers=headers)
+        await client.post(f"/api/actions/{r.json()['id']}/complete", headers=headers)
+
+    growth = (await client.get("/api/growth", headers=headers)).json()
+    # 10 条 ×10 点受每日上限 30 约束：累计 30、可支配 30
+    assert growth["points"] == 30 and growth["available"] == 30
+
+    # 兑换一份 30 点的奖励
+    r = await client.post("/api/growth/rewards", json={"title": "一杯咖啡", "cost": 30}, headers=headers)
+    assert r.status_code == 200
+    affordable = r.json()["id"]
+    r = await client.post(f"/api/growth/rewards/{affordable}/redeem", headers=headers)
+    assert r.status_code == 200, r.text
+    body = r.json()
+    assert body["available"] == 0
+    assert next(item for item in body["rewards"] if item["id"] == affordable)["redeemed_count"] == 1
+
+    growth = (await client.get("/api/growth", headers=headers)).json()
+    # 兑换只影响可支配值，称号等级仍按累计成长值
+    assert growth["available"] == 0 and growth["points"] == 30
+
+    # 已兑换过的奖励不能删除
+    r = await client.delete(f"/api/growth/rewards/{affordable}", headers=headers)
+    assert r.status_code == 400
+
+    # 未兑换的奖励可删除
+    r = await client.delete(f"/api/growth/rewards/{reward_id}", headers=headers)
+    assert r.status_code == 200
+
+
+# ---------- 成就徽章 ----------
+
+
+async def test_achievements_endpoint_derives_progress(client):
+    account = await _register(client)
+    headers = _auth(account["token"])
+    for i in range(3):
+        r = await client.post("/api/actions", json={"title": f"待办 {i}"}, headers=headers)
+        await client.post(f"/api/actions/{r.json()['id']}/complete", headers=headers)
+
+    r = await client.get("/api/growth/achievements", headers=headers)
+    assert r.status_code == 200, r.text
+    badges = {b["key"]: b for b in r.json()}
+    assert badges["actions_10"]["achieved"] is False
+    assert badges["actions_10"]["value"] == 3 and badges["actions_10"]["target"] == 10
+    # streak_3 需要 3 天连续，这里只完成了 1 天，应为未达成
+    assert badges["streak_3"]["achieved"] is False
+    assert badges["projection_1"]["achieved"] is False
+
+
+# ---------- 自动备份 + WebDAV 设置 ----------
+
+
+async def test_backup_settings_admin_only_and_sync(client):
+    owner = await _register(client)
+    await _register(client, "bob")
+    headers = _auth(owner["token"])
+
+    r = await client.get("/api/stats/backup-settings", headers=headers)
+    assert r.status_code == 200, r.text
+    body = r.json()
+    assert body["auto_enabled"] is True and body["webdav_enabled"] is False
+    assert body["has_webdav_password"] is False and "secret" not in json.dumps(body)
+
+    r = await client.put("/api/stats/backup-settings", json={
+        "webdav_enabled": True, "webdav_url": "https://dav.example.com/lifeos",
+        "webdav_username": "demo", "webdav_password": "secret",
+    }, headers=headers)
+    assert r.status_code == 200
+    body = r.json()
+    assert body["webdav_enabled"] is True and body["has_webdav_password"] is True
+    assert "secret" not in json.dumps(body)
+
+    # 立即执行备份：生成 auto-user*.db 并轮转；WebDAV 为外网地址会失败但接口不 500
+    r = await client.post("/api/stats/backup-sync", headers=headers)
+    assert r.status_code == 200, r.text
+    body = r.json()
+    assert body["files"], body
+    assert any(name.startswith("auto-user1-") for name in body["files"])
+
+    # 最近备份列表里能看到
+    r = await client.get("/api/stats/backup-settings", headers=headers)
+    assert any(item["file"] in body["files"] for item in r.json()["recent"])
+
+
+# ---------- MCP Server ----------
+
+
+async def _mcp_call(client: AsyncClient, headers, method, params=None, message_id=1):
+    payload = {"jsonrpc": "2.0", "id": message_id, "method": method}
+    if params is not None:
+        payload["params"] = params
+    return await client.post("/mcp", json=payload, headers=headers)
+
+
+async def test_mcp_protocol_and_tools(client):
+    account = await _register(client)
+    headers = _auth(account["token"])
+
+    r = await _mcp_call(client, headers, "initialize", {"protocolVersion": "2025-06-18"})
+    body = r.json()
+    assert r.status_code == 200 and body["result"]["serverInfo"]["name"] == "LifeOS"
+
+    r = await _mcp_call(client, headers, "tools/list")
+    tools = {t["name"] for t in r.json()["result"]["tools"]}
+    assert {"list_today_todos", "add_todo", "complete_todo", "list_goals",
+            "add_record", "search_records", "recent_notes"} <= tools
+
+    r = await _mcp_call(client, headers, "tools/call", {
+        "name": "add_todo", "arguments": {"title": "给 MCP 打个样", "recurrence": "daily"},
+    })
+    assert r.status_code == 200
+    result = r.json()["result"]
+    assert result["isError"] is False
+    data = json.loads(result["content"][0]["text"])
+    action_id = data["id"]
+    assert data["recurrence"] == "daily"
+
+    r = await _mcp_call(client, headers, "tools/call", {
+        "name": "list_today_todos", "arguments": {},
+    })
+    todos = json.loads(r.json()["result"]["content"][0]["text"])["todos"]
+    assert any(t["id"] == action_id for t in todos)
+
+    r = await _mcp_call(client, headers, "tools/call", {
+        "name": "complete_todo", "arguments": {"action_id": action_id},
+    })
+    data = json.loads(r.json()["result"]["content"][0]["text"])
+    assert data["status"] == "done"
+
+    r = await _mcp_call(client, headers, "tools/call", {
+        "name": "add_record", "arguments": {"category": "study", "content": "用 MCP 记一条"},
+    })
+    data = json.loads(r.json()["result"]["content"][0]["text"])
+    r = await _mcp_call(client, headers, "tools/call", {
+        "name": "search_records", "arguments": {"query": "MCP 记一条"},
+    })
+    results = json.loads(r.json()["result"]["content"][0]["text"])["results"]
+    assert any(item["id"] == data["id"] for item in results)
+
+
+async def test_mcp_requires_token(client):
+    # tools/list 是公开的元数据；工具调用必须携带有效令牌
+    account = await _register(client)
+    headers = _auth(account["token"])
+
+    r = await _mcp_call(client, {}, "tools/call",
+                        {"name": "list_today_todos", "arguments": {}}, message_id=7)
+    body = r.json()
+    assert body["result"]["isError"] is True and "未授权" in body["result"]["content"][0]["text"]
+
+    r = await _mcp_call(client, {"Authorization": "Bearer invalid-token"}, "tools/call",
+                        {"name": "list_today_todos", "arguments": {}}, message_id=8)
+    body = r.json()
+    assert body["result"]["isError"] is True and "未授权" in body["result"]["content"][0]["text"]
+
+    # 带有效令牌则正常返回
+    r = await _mcp_call(client, headers, "tools/call",
+                        {"name": "list_today_todos", "arguments": {}}, message_id=9)
+    body = r.json()
+    assert body["result"]["isError"] is False
+    assert "todos" in json.loads(body["result"]["content"][0]["text"])

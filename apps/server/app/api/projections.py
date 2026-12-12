@@ -10,7 +10,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from ..auth import get_current_user
 from ..db import get_db
-from ..models import Goal, GoalStatus, Projection, Task, User
+from ..models import Entry, Goal, GoalStatus, Projection, Task, User
 from ..services import health, llm, scope
 
 router = APIRouter(prefix="/api/projections", tags=["projections"])
@@ -25,19 +25,20 @@ class ProjectionIn(BaseModel):
     industry: str | None = None
     role: str | None = None
     industry_years: int | None = None
-    use_personal_data: bool = True
+    use_personal_data: bool = False
 
 
-async def _personal_snapshot(db: AsyncSession, user: User) -> dict:
-    goals = (await db.execute(select(Goal).where(Goal.user_id == user.id))).scalars().all()
-    tasks = (await db.execute(select(Task).where(Task.user_id == user.id))).scalars().all()
-    done_tasks = sum(1 for t in tasks if t.status.value == "done")
-    entries = await scope.ai_visible_entries(db, user.id)
+async def _personal_snapshot(db: AsyncSession, user: User, entries: list[Entry]) -> dict:
+    tasks = (await db.scalars(select(Task).where(Task.user_id == user.id))).all()
+    done_tasks = sum(t.status.value == "done" for t in tasks)
+    today = dt.date.today()
+    cutoff = today - dt.timedelta(days=89)
+    recent = [e for e in entries if cutoff <= e.created_at.date() <= today]
     return {
-        "goal_count": len(goals),
-        "goals": [g.title for g in goals[:10]],
         "task_completion_rate": round(done_tasks / len(tasks), 2) if tasks else None,
-        "recent_entry_count": len(entries),
+        "recent_entry_count": len(recent),
+        "observed_days": len({e.created_at.date() for e in recent}),
+        "window_days": 90,
     }
 
 
@@ -45,16 +46,16 @@ async def _personal_snapshot(db: AsyncSession, user: User) -> dict:
 async def create_projection(
     body: ProjectionIn, user: User = Depends(get_current_user), db: AsyncSession = Depends(get_db)
 ):
-    personal = await _personal_snapshot(db, user) if body.use_personal_data else {}
-    health_base = await health.estimate_health(db, user.id)
-    cold_start = body.use_personal_data and personal.get("recent_entry_count", 0) < 14  # P1-5
-
-    # 显式参考项:用户已设定的目标(需求 #1)
-    user_goals = (
-        await db.execute(
-            select(Goal).where(Goal.user_id == user.id, Goal.status == GoalStatus.active)
-        )
-    ).scalars().all()
+    personal, health_base, referenced_goals = {}, None, []
+    if body.use_personal_data:
+        entries = await scope.ai_visible_entries(db, user.id)
+        personal = await _personal_snapshot(db, user, entries)
+        health_base = health.estimate_health(entries)
+        referenced_goals = list((await db.scalars(
+            select(Goal.title).where(Goal.user_id == user.id, Goal.status == GoalStatus.active)
+            .order_by(Goal.id).limit(10)
+        )).all())
+    cold_start = personal.get("observed_days", 0) < 14
 
     h = body.horizon_years
     system = (
@@ -64,27 +65,27 @@ async def create_projection(
         '"career":[num,num],"relationship":[num,num],"growth":[num,num]},'
         f'"milestones":[{{"year":str,"personal":str,"industry":str}},...],'
         '"key_variables":[str,str,str],"external_trends":{"society":str,"industry":str},"confidence":"high|medium|low"}'
-        f"。radar 数值为 [现状, {h} 年后预测],1-10。milestones 覆盖 {h} 年内合理节点"
+        f"。radar 数值为 [现状, {h} 年后预测],1-10。说明每条路径的假设、可观察变化和本周可验证的一步，避免预测疾病风险。milestones 覆盖 {h} 年内合理节点"
         f"(如 {h}>=3 时给 1/{max(2, h//3)}/{h} 年等,不要固定 10 年)。"
     )
     user_msg = (
         f"推演年数:{h} 年\n"
-        f"个人现状:{personal}\n"
-        f"用户已设定的目标(推演时必须参考,评估其现状与可达性):{[g.title for g in user_goals] or '尚未设定'}\n"
         f"现状问卷:{body.questionnaire}\n"
-        f"健康基线:{health_base}\n"
         f"社会趋势:{body.society_trend or '由你基于知识判断'}\n"
         f"行业:{body.industry or '未提供'},岗位:{body.role or '未提供'},年限:{body.industry_years or '未知'}\n"
-        + ("注意:个人数据不足 14 天,请主要依赖问卷与外部参数,confidence=low。" if cold_start else "")
     )
+    if body.use_personal_data:
+        user_msg += f"个人现状:{personal}\n用户已设定的目标:{referenced_goals}\n健康基线:{health_base}\n"
+    if cold_start:
+        user_msg += "个人观察不足。基于问卷和情景假设，confidence=low。"
     payload = {"industry": body.industry, "cold": cold_start, "h": h}
     try:
         report = await llm.generate_json("projection", system, user_msg, payload, db)
         degraded = False
     except llm.LLMUnavailable:
         report = {
-            "maintained": "(AI 服务不可用)基于健康基线:维持现状下," + health_base["outlook_10y"],
-            "improved": "(AI 服务不可用)建议先补全记录并配置 LLM API Key 后重新生成。",
+            "maintained": "假设投入保持不变，本周先记录实际投入和结果，作为比较基线。",
+            "improved": "假设每周能腾出一段固定时间，本周先做一个具体行动，下周对比实际投入与结果。",
             "radar": {},
             "milestones": [],
             "key_variables": ["锻炼频率", "睡眠时长", "目标执行率"],
@@ -108,7 +109,8 @@ async def create_projection(
             "use_personal_data": body.use_personal_data,
             "cold_start": cold_start,
             "health_baseline": health_base,
-            "referenced_goals": [g.title for g in user_goals],
+            "referenced_goals": referenced_goals,
+            "observed_days": personal.get("observed_days"),
         },
         snapshot_json=report,
         report_md=DISCLAIMER,
@@ -169,6 +171,11 @@ async def suggest_goals(
     if p is None:
         raise HTTPException(status.HTTP_404_NOT_FOUND, "Projection not found")
     h = body.horizon_years or p.input_snapshot_json.get("horizon_years", 10)
+    if "observed_days" not in p.input_snapshot_json:
+        suggestions = llm.fallback_goal_suggestions({}, h)
+        p.suggestions_json = suggestions
+        await db.commit()
+        return {"suggestions": suggestions, "degraded": True}
     try:
         suggestions = await llm.generate_goal_suggestions(db, p.snapshot_json, h)
         degraded = False
@@ -185,6 +192,7 @@ class ApplySuggestionIn(BaseModel):
     description: str | None = None
     dimension: str | None = None
     with_tasks: bool = True  # 确认后自动生成年度→月度→周的任务计划
+    use_personal_data: bool = False
 
 
 @router.post("/apply-suggestion")
@@ -206,10 +214,12 @@ async def apply_suggestion(
 
     task_tree = {"created": 0, "degraded": False}
     if body.with_tasks:
-        profile = "\n".join(
-            f"[{e.primary_category.value}] {(e.title or e.content or '')[:60]}"
-            for e in await scope.ai_visible_entries(db, user.id)
-        )[:600]
+        profile = ""
+        if body.use_personal_data:
+            profile = "\n".join(
+                f"[{e.primary_category.value}] {(e.title or e.content or '')[:60]}"
+                for e in await scope.ai_visible_entries(db, user.id)
+            )[:600]
 
         async def _mk(parent: TaskModel | None, gran: Gran) -> TaskModel | None:
             try:

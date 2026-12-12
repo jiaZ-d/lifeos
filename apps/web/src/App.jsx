@@ -1,47 +1,105 @@
 import React, { useEffect, useState } from 'react'
-import { NavLink, Outlet, useNavigate } from 'react-router-dom'
+import { Link, NavLink, Outlet, useNavigate } from 'react-router-dom'
 import { api, getToken, setToken } from './api.js'
+import { Icon } from './components/Icon.jsx'
+import { Loading } from './components/Feedback.jsx'
+import { CommandPalette } from './components/CommandPalette.jsx'
 
 const NAV = [
-  ['/', '✅ 今日'],
-  ['/records', '📝 记录'],
-  ['/knowledge', '📚 知识库'],
-  ['/timeline', '🕐 时间轴'],
-  ['/goals', '🎯 目标'],
-  ['/board', '📋 看板'],
-  ['/projections', '🔮 未来推演'],
-  ['/stats', '📊 统计'],
-  ['/settings', '⚙️ 设置'],
+  ['行动', [['/', '今日', 'today'], ['/goals', '目标', 'goal'], ['/board', '看板', 'board']]],
+  ['沉淀与回顾', [['/records', '记录', 'records'], ['/knowledge', '知识库', 'knowledge'], ['/timeline', '时间轴', 'timeline'], ['/stats', '统计', 'stats']]],
+  ['规划与设置', [['/projections', '未来推演', 'projections'], ['/settings', '设置', 'settings']]],
 ]
 
 export default function App() {
-  const nav = useNavigate()
-  const [isAdmin, setIsAdmin] = useState(false)
+  const navigate = useNavigate()
+  const [account, setAccount] = useState(null)
+  const [menuOpen, setMenuOpen] = useState(false)
+  const [checking, setChecking] = useState(true)
+  const [paletteOpen, setPaletteOpen] = useState(false)
+  // 主题：默认跟随系统，切换后记住选择并通知图表重绘
+  const [theme, setTheme] = useState(() => {
+    const saved = localStorage.getItem('lifeos_theme')
+    if (saved) return saved
+    return window.matchMedia?.('(prefers-color-scheme: dark)').matches ? 'dark' : 'light'
+  })
+
   useEffect(() => {
-    if (!getToken()) { nav('/login'); return }
-    api.get('/api/auth/me').then((me) => setIsAdmin(me.is_admin)).catch(() => {})
+    document.documentElement.dataset.theme = theme
+    localStorage.setItem('lifeos_theme', theme)
+    window.dispatchEvent(new Event('lifeos-theme'))
+  }, [theme])
+
+  useEffect(() => {
+    if (!getToken()) {
+      navigate('/login', { replace: true })
+      return undefined
+    }
+    let active = true
+    api.get('/api/auth/me').then((profile) => {
+      if (!active) return
+      setAccount(profile)
+      setChecking(false)
+    }).catch(() => {})
+    return () => { active = false }
+  }, [navigate])
+
+  useEffect(() => {
+    const onKey = (event) => {
+      if ((event.ctrlKey || event.metaKey) && event.key.toLowerCase() === 'k') {
+        event.preventDefault()
+        setPaletteOpen((open) => !open)
+      }
+    }
+    window.addEventListener('keydown', onKey)
+    return () => window.removeEventListener('keydown', onKey)
   }, [])
+
   const logout = () => {
     setToken('')
-    nav('/login')
+    navigate('/login', { replace: true })
   }
-  const navItems = isAdmin ? [...NAV, ['/users', '👑 用户管理']] : NAV
+
   return (
     <div className="layout">
+      <a href="#main-content" className="skip-link">跳到正文</a>
       <aside className="sidebar">
-        <div className="logo">LifeOS</div>
-        <nav>
-          {navItems.map(([to, label]) => (
-            <NavLink key={to} to={to} end={to === '/'}>
-              {label}
-            </NavLink>
-          ))}
-          <a href="#logout" onClick={(e) => { e.preventDefault(); logout() }}>🚪 退出</a>
-        </nav>
+        <div className="sidebar-top">
+          <Link className="logo" to="/" onClick={() => setMenuOpen(false)}>
+            <span className="logo-tile" aria-hidden="true">L</span>LifeOS
+          </Link>
+          <button type="button" className="menu-toggle" aria-expanded={menuOpen} aria-controls="main-navigation"
+            onClick={() => setMenuOpen(!menuOpen)}>{menuOpen ? '关闭菜单' : '菜单'}</button>
+        </div>
+        {/* 窄屏下导航和账号栏一起收进「菜单」，顶栏只留标识和开关 */}
+        <div className={`sidebar-body ${menuOpen ? 'is-open' : ''}`}>
+          <nav id="main-navigation" aria-label="主导航">
+            {NAV.map(([label, items]) => <div className="nav-group" key={label}>
+              <div className="nav-label">{label}</div>
+              {items.map(([to, name, icon]) => <NavLink key={to} to={to} end={to === '/'}
+                onClick={() => setMenuOpen(false)}><Icon name={icon} />{name}</NavLink>)}
+              {label === '规划与设置' && account?.is_admin && <NavLink to="/users"
+                onClick={() => setMenuOpen(false)}><Icon name="users" />用户管理</NavLink>}
+            </div>)}
+          </nav>
+          <div className="sidebar-account">
+            {account && <span title={account.username}>{account.username}</span>}
+            <div className="account-actions">
+              <button type="button" className="icon-button theme-toggle"
+                aria-label={theme === 'dark' ? '切换到浅色模式' : '切换到深色模式'}
+                title={theme === 'dark' ? '浅色模式' : '深色模式'}
+                onClick={() => setTheme(theme === 'dark' ? 'light' : 'dark')}>
+                <Icon name={theme === 'dark' ? 'sun' : 'moon'} />
+              </button>
+              <button type="button" onClick={logout}>退出登录</button>
+            </div>
+          </div>
+        </div>
       </aside>
-      <main className="main">
-        <Outlet />
+      <main className="main" id="main-content" tabIndex={-1}>
+        {checking ? <Loading label="正在加载…" /> : <Outlet />}
       </main>
+      <CommandPalette open={paletteOpen} onClose={() => setPaletteOpen(false)} />
     </div>
   )
 }

@@ -37,11 +37,14 @@ def _runtime() -> dict:
     }
 
 
-def _cache_key(func: str, payload: dict) -> str:
+def _cache_key(func: str, payload: dict, messages: list[dict], owner: tuple) -> str:
     cfg = _runtime()
     raw = json.dumps(
-        {"f": func, "p": payload, "v": PROMPT_VERSION, "m": cfg["model"], "t": cfg["thinking"]},
+        {"function": func, "payload": payload, "messages": messages, "owner": owner,
+         "version": PROMPT_VERSION, "endpoint": cfg["base_url"],
+         "model": cfg["model"], "thinking": cfg["thinking"]},
         ensure_ascii=False,
+        sort_keys=True,
     )
     return hashlib.sha256(raw.encode()).hexdigest()
 
@@ -116,27 +119,30 @@ def set_api_key(key: str | None) -> None:
 
 async def generate_json(func: str, system: str, user: str, payload: dict, db: AsyncSession) -> dict:
     """Cached, retrying JSON generation. Raises LLMUnavailable on final failure."""
-    key = _cache_key(func, payload)
-    cached = await _cache_get(db, key)
-    if cached is not None:
-        return {**cached, "_cached": True}
-
     messages = [
         {"role": "system", "content": system},
         {"role": "user", "content": user},
     ]
+    owner = db.info.get("llm_user")
+    key = _cache_key(func, payload, messages, owner) if owner and _runtime()["api_key"] else None
+    if key:
+        cached = await _cache_get(db, key)
+        if cached is not None:
+            return {**cached, "_cached": True}
     last_error: Exception | None = None
     for attempt in range(settings.llm_max_retries + 1):
         try:
             text = await _call_glm(messages, force_json=True)
             data = json.loads(text)
-            await _cache_put(db, key, data)
+            if not isinstance(data, dict):
+                raise ValueError("Expected a JSON object")
+            if key:
+                await _cache_put(db, key, data)
             return {**data, "_cached": False}
         except LLMUnavailable:
             raise
         except Exception as exc:  # parse error / network error -> retry with feedback
             last_error = exc
-            await db.rollback()  # un-poison the request session before retrying
             log.warning("llm attempt %d failed: %s", attempt + 1, exc)
             messages.append({"role": "assistant", "content": str(exc)[:500]})
             messages.append(
@@ -270,7 +276,9 @@ def _first_string(data: dict, keys: list[str], min_len: int = 20) -> str | None:
     return best
 
 
-async def generate_daily_summary(db: AsyncSession, entries_text: str) -> str:
+async def generate_daily_summary(
+    db: AsyncSession, entries_text: str, facts: dict
+) -> tuple[str, bool]:
     system = (
         "你是个人助理。基于用户当天的记录和待办完成情况写一段 100-200 字的今日小结,"
         "Markdown 格式:先总结已完成的待办(✓ 项),再概括当天记录要点,语气温和具体。"
@@ -280,14 +288,69 @@ async def generate_daily_summary(db: AsyncSession, entries_text: str) -> str:
         digest = hashlib.sha256(entries_text.encode()).hexdigest()[:16]
         data = await generate_json("daily_summary", system, entries_text, {"digest": digest}, db)
         text = _first_string(data, ["summary", "summary_md", "content_md", "content", "text"])
-        return text if text else _fallback_summary(entries_text)
+        return (text, True) if text else (local_daily_summary(facts), False)
     except LLMUnavailable:
-        return _fallback_summary(entries_text)
+        return local_daily_summary(facts), False
 
 
-def _fallback_summary(entries_text: str) -> str:
-    lines = [l for l in entries_text.strip().splitlines() if l.strip()][:14]
-    return "### 今日小结(离线模板)\n\n" + "\n".join(f"- {l}" for l in lines) + "\n\n(AI 服务不可用,以上为记录与待办摘录)"
+CATEGORY_CN = {
+    "work": "工作", "routine": "生活作息", "diet": "饮食",
+    "study": "学习", "exercise": "锻炼", "social": "社交",
+}
+
+
+def local_daily_summary(facts: dict) -> str:
+    """Markdown digest of the day's structured facts; no model involved, and no
+    raw category codes or prompt markup on screen."""
+    todos = facts.get("todos") or {}
+    done = facts.get("done_titles") or []
+    entry_count = facts.get("entry_count", 0)
+    done_count = todos.get("done", 0)
+    parts = [
+        f"今天完成 {done_count} 项待办，留下 {entry_count} 条记录。" if done_count or entry_count
+        else "今天还没有待办和记录。"
+    ]
+    if done:
+        parts += ["", "**已完成**", "", *(f"- {title}" for title in done[:8])]
+        if len(done) > 8:
+            parts.append(f"- 共 {len(done)} 项")
+    if facts.get("debt_count"):
+        parts += ["", f"另有 {facts['debt_count']} 项欠账待处理。"]
+    elif facts.get("open_count"):
+        parts += ["", f"还有 {facts['open_count']} 项待办未完成。"]
+    grouped: dict[str, list[str]] = {}
+    for category, title in facts.get("entries") or []:
+        grouped.setdefault(CATEGORY_CN.get(category, category), []).append(title)
+    if grouped:
+        parts += ["", "**记录**", ""]
+        for label, titles in grouped.items():
+            shown = "；".join(titles[:3])
+            more = f" 等 {len(titles)} 条" if len(titles) > 3 else ""
+            parts.append(f"- {label}：{shown}{more}")
+    return "\n".join(parts)
+
+
+def local_period_report(label: str, facts: dict) -> str:
+    """Markdown weekly/monthly/yearly report built from structured facts."""
+    parts = [
+        f"## {label} · {facts['period_label']}", "",
+        f"这段时期留下 {facts['total_entries']} 条记录，完成 {facts['done_actions']} 项待办"
+        + (f"，投入 {facts['done_minutes']} 分钟。" if facts.get("done_minutes") else "。"),
+    ]
+    grouped: dict[str, list[str]] = {}
+    for category, title in facts.get("entries") or []:
+        grouped.setdefault(CATEGORY_CN.get(category, category), []).append(title)
+    if grouped:
+        parts += ["", "**各分类记录**", ""]
+        parts += [f"- {name}：{len(titles)} 条" for name, titles in grouped.items()]
+        parts += ["", "**记录摘录**", ""]
+        for name, titles in grouped.items():
+            shown = "；".join(titles[:4])
+            more = f" 等 {len(titles)} 条" if len(titles) > 4 else ""
+            parts.append(f"- {name}：{shown}{more}")
+    else:
+        parts += ["", "这段时期还没有可汇总的记录。"]
+    return "\n".join(parts)
 
 
 def fallback_tasks(goal_title: str, granularity: str) -> list[dict]:

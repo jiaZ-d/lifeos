@@ -3,19 +3,26 @@ from __future__ import annotations
 
 import datetime as dt
 import json
+import re
 import sqlite3
+import uuid
 from collections import defaultdict
+from contextlib import asynccontextmanager
 
 from fastapi import APIRouter, Depends, File, HTTPException, UploadFile
-from sqlalchemy import delete as sa_delete
+from fastapi.responses import FileResponse
+from sqlalchemy.exc import IntegrityError
+from starlette.concurrency import run_in_threadpool
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from ..auth import get_current_user
-from ..config import DATA_DIR, settings
-from ..db import engine, get_db
+from ..auth import get_admin_user, get_current_user, get_current_user_or_cookie
+from ..config import DATA_DIR
+from ..db import get_db
 from ..models import Action, ActionStatus, Entry, EntryCategory, User
-from ..services import llm
+from ..services import backup, llm
+from . import knowledge
+from .entries import _fts_upsert
 
 router = APIRouter(prefix="/api/stats", tags=["stats"])
 
@@ -193,129 +200,130 @@ async def weekly_report(user: User = Depends(get_current_user), db: AsyncSession
     return {"facts": facts, "report": report}
 
 
-# ---------- backup (BUG-02 修复: 单用户导出,不含其他用户数据) ----------
+# ---------- account backup ----------
 
 BACKUP_DIR = DATA_DIR / "backups"
 BACKUP_DIR.mkdir(parents=True, exist_ok=True)
 
 
+@router.get("/backup-settings")
+async def get_backup_settings(admin: User = Depends(get_admin_user)):
+    """自动备份与 WebDAV 同步设置（部署级配置，仅管理员）。"""
+    from ..services import backup_auto
+
+    return {
+        **backup_auto.public_settings(),
+        "keep": backup_auto.KEEP,
+        "recent": backup_auto.recent_backups(),
+    }
+
+
+@router.put("/backup-settings")
+async def save_backup_settings(body: dict, admin: User = Depends(get_admin_user)):
+    from ..services import backup_auto
+
+    allowed = {"auto_enabled", "webdav_enabled", "webdav_url", "webdav_username", "webdav_password"}
+    backup_auto.save_settings({k: v for k, v in body.items() if k in allowed})
+    return await get_backup_settings(admin)
+
+
+@router.post("/backup-sync")
+async def run_backup_sync(admin: User = Depends(get_admin_user)):
+    """立即执行一次全部账户备份（含轮转），并按配置同步到 WebDAV。"""
+    from . import knowledge
+    from ..services import backup_auto
+
+    return await backup_auto.run_nightly(knowledge.KNOWLEDGE_DIR, force=True)
+
+
 @router.post("/export")
 async def export_backup(user: User = Depends(get_current_user)):
-    """只导出当前用户的数据:完整表结构 + 该用户全部业务行(含用户行),
-    不再全库 VACUUM(此前会把其他用户数据一并带走)。响应只返回文件名。"""
     stamp = dt.datetime.now().strftime("%Y%m%d-%H%M%S")
-    target = BACKUP_DIR / f"lifeos-export-user{user.id}-{stamp}.db"
-
-    live = sqlite3.connect(settings.database_url.replace("sqlite+aiosqlite:///", ""))
-    tgt = sqlite3.connect(str(target))
+    target = BACKUP_DIR / f"lifeos-export-user{user.id}-{stamp}-{uuid.uuid4().hex[:8]}.db"
     try:
-        # 1) schema: copy table DDL, skipping FTS virtual/shadow tables
-        skip_prefix = ("entries_fts",)
-        for (name, ddl) in live.execute(
-            "SELECT name, sql FROM sqlite_master WHERE type='table' AND sql IS NOT NULL"
-        ):
-            if name.startswith(skip_prefix):
-                continue
-            tgt.execute(ddl)
-        tgt.commit()
+        await run_in_threadpool(backup.export_snapshot, target, user.id, knowledge.KNOWLEDGE_DIR)
+    except FileNotFoundError as exc:
+        raise HTTPException(409, "有附件文件缺失，未生成不完整的备份") from exc
+    except backup.BackupError as exc:
+        raise HTTPException(400, str(exc)) from exc
+    return {"ok": True, "file": target.name, "version": backup.VERSION}
 
-        # 2) copy only the current user's rows
-        user_tables = [
-            "entries", "goals", "tasks", "actions", "projections", "reports",
-            "daily_summaries", "privacy_settings", "auto_plan_logs", "user_keys",
-        ]
-        for table in user_tables:
-            cols = [r[1] for r in live.execute(f"PRAGMA table_info({table})")]
-            if "user_id" not in cols:
-                continue
-            rows = live.execute(
-                f"SELECT * FROM {table} WHERE user_id = ?", (user.id,)
-            ).fetchall()
-            if rows:
-                ph = ",".join("?" * len(rows[0]))
-                tgt.executemany(f"INSERT OR REPLACE INTO {table} VALUES ({ph})", rows)
-        # own user row (standalone restore)
-        urow = live.execute(
-            "SELECT id, username, password_hash, is_admin, created_at FROM users WHERE id = ?",
-            (user.id,),
-        ).fetchone()
-        if urow:
-            tgt.execute(
-                "INSERT OR REPLACE INTO users (id, username, password_hash, is_admin, created_at)"
-                " VALUES (?,?,?,?,?)",
-                urow,
-            )
-        tgt.commit()
+
+@router.get("/backups/{name}")
+async def download_backup(name: str, user: User = Depends(get_current_user_or_cookie)):
+    prefix = f"lifeos-export-user{user.id}-"
+    if not re.fullmatch(rf"{prefix}[0-9]{{8}}-[0-9]{{6}}(?:-[0-9a-f]{{8}})?\.db", name):
+        raise HTTPException(404, "找不到备份")
+    path = BACKUP_DIR / name
+    if not path.is_file():
+        raise HTTPException(404, "找不到备份")
+    return FileResponse(path, filename=name, media_type="application/octet-stream",
+                        headers={"Cache-Control": "no-store"})
+
+
+@router.post("/import/preview")
+async def preview_backup(file: UploadFile = File(...), user: User = Depends(get_current_user)):
+    async with uploaded_snapshot(file) as target:
+        return backup.inspect_snapshot(target)
+
+
+@asynccontextmanager
+async def uploaded_snapshot(file: UploadFile):
+    target = BACKUP_DIR / f"import-{uuid.uuid4().hex}.db"
+    try:
+        with target.open("xb") as stream:
+            size = 0
+            while chunk := await file.read(1024 * 1024):
+                size += len(chunk)
+                if size > backup.MAX_BYTES:
+                    raise HTTPException(413, "备份不能超过 256 MiB")
+                stream.write(chunk)
+        yield target
+    except backup.BackupError as exc:
+        raise HTTPException(400, str(exc)) from exc
+    except (KeyError, IndexError, ValueError, TypeError, sqlite3.DatabaseError, IntegrityError) as exc:
+        raise HTTPException(400, "备份格式不完整或数据关系无效") from exc
     finally:
-        live.close()
-        tgt.close()
-    return {"ok": True, "file": target.name}
+        target.unlink(missing_ok=True)
 
 
 @router.post("/import")
 async def import_backup(
-    conflict: str = "skip",  # skip | overwrite | duplicate
+    conflict: str = "skip",
     file: UploadFile = File(...),
     user: User = Depends(get_current_user),
+    db: AsyncSession = Depends(get_db),
 ):
-    """Import a previously exported backup. Conflict strategy per design P2:
-    skip / overwrite / duplicate(by new id). v1 scope: entries table."""
-    if conflict not in ("skip", "overwrite", "duplicate"):
-        raise HTTPException(400, "conflict must be skip|overwrite|duplicate")
-    target = BACKUP_DIR / f"import-{dt.datetime.now().strftime('%Y%m%d-%H%M%S')}.db"
-    target.write_bytes(await file.read())
-    src = sqlite3.connect(str(target))
-    try:
-        rows = src.execute(
-            "SELECT id, categories, primary_category, title, content, mood, tags, attachments,"
-            " is_private, encrypted_blob, extra_json, ai_allowed, created_at, updated_at"
-            " FROM entries WHERE user_id = (SELECT MIN(id) FROM entries)"
-        ).fetchall()
-    except sqlite3.OperationalError as exc:
-        raise HTTPException(400, f"Invalid backup file: {exc}")
-    finally:
-        src.close()
-
-    from sqlalchemy import delete as sa_delete  # noqa: F811 (re-export for clarity)
-
-    imported = skipped = 0
-    async with engine.begin() as conn:
-        for r in rows:
-            (rid, cats, prim, title, content, mood, tags, atts, priv, blob, extra, ai, created, updated) = r
-            if conflict == "overwrite":
-                await conn.execute(
-                    sa_delete(Entry).where(
-                        Entry.user_id == user.id, Entry.created_at == created
-                    )
-                )
-            elif conflict == "skip":
-                exists = await conn.execute(
-                    select(Entry.id).where(
-                        Entry.user_id == user.id,
-                        Entry.created_at == created,
-                        Entry.title == title,
-                    )
-                )
-                if exists.scalar_one_or_none():
-                    skipped += 1
-                    continue
-            await conn.execute(
-                Entry.__table__.insert().values(
-                    user_id=user.id,
-                    categories=json.loads(cats) if isinstance(cats, str) else cats,
-                    primary_category=EntryCategory(prim),
-                    title=title,
-                    content=content,
-                    mood=mood,
-                    tags=json.loads(tags) if isinstance(tags, str) else tags,
-                    attachments=json.loads(atts) if isinstance(atts, str) else atts,
-                    is_private=priv,
-                    encrypted_blob=blob,
-                    extra_json=json.loads(extra) if isinstance(extra, str) else extra,
-                    ai_allowed=ai,
-                    created_at=created,
-                    updated_at=updated,
-                )
+    if conflict not in ("skip", "overwrite", "duplicate", "restore"):
+        raise HTTPException(400, "无效的导入策略")
+    async with uploaded_snapshot(file) as target:
+        if conflict == "restore":
+            result = await backup.restore_snapshot(target, db, user.id, knowledge.KNOWLEDGE_DIR)
+            return {"ok": True, **result}
+        rows = backup.legacy_entries(target)
+        imported = skipped = 0
+        for row in rows:
+            if row["is_private"]:
+                skipped += 1
+                continue
+            created = dt.datetime.fromisoformat(row["created_at"])
+            existing = select(Entry).where(
+                Entry.user_id == user.id, Entry.created_at == created, Entry.is_private.is_(False)
             )
+            if conflict == "overwrite":
+                for entry in (await db.scalars(existing)).all():
+                    await db.delete(entry)
+            elif conflict == "skip" and await db.scalar(existing.where(Entry.title == row["title"]).limit(1)):
+                skipped += 1
+                continue
+            values = {name: row[name] for name in ("primary_category", "title", "content", "mood", "ai_allowed")}
+            for name in ("categories", "tags", "extra_json"):
+                values[name] = json.loads(row[name]) if row[name] else None
+            entry = Entry(user_id=user.id, created_at=created, updated_at=dt.datetime.fromisoformat(row["updated_at"]),
+                          attachments=[], **values)
+            db.add(entry)
+            await db.flush()
+            await _fts_upsert(db, entry.id, entry)
             imported += 1
-    return {"ok": True, "imported": imported, "skipped": skipped, "conflict": conflict}
+        await db.commit()
+        return {"ok": True, "imported": imported, "skipped": skipped, "conflict": conflict}

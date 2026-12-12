@@ -41,8 +41,18 @@ async def ai_visible_entries(db: AsyncSession, user_id: int) -> list[Entry]:
             )
         )
     ).scalars().all()
-    allowed: list[Entry] = []
-    for e in entries:
-        if await category_ai_allowed(db, user_id, e.primary_category):
-            allowed.append(e)
-    return allowed
+    return await filter_ai_entries(db, user_id, entries)
+
+
+async def filter_ai_entries(db: AsyncSession, user_id: int, entries) -> list[Entry]:
+    preferences = dict((await db.execute(
+        select(PrivacySetting.category, PrivacySetting.ai_allowed).where(
+            PrivacySetting.user_id == user_id, PrivacySetting.ai_allowed.is_not(None)
+        )
+    )).all())
+    return [
+        entry for entry in entries
+        if not entry.is_private and entry.ai_allowed
+        and all(preferences.get(category, category not in DEFAULT_AI_EXCLUDED)
+               for category in set(entry.categories or []) | {entry.primary_category.value})
+    ]

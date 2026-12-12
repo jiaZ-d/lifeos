@@ -1,0 +1,254 @@
+"""Per-account growth titles and progress."""
+import datetime as dt
+from datetime import date
+from typing import Literal
+
+from fastapi import APIRouter, Depends, HTTPException, status
+from pydantic import BaseModel, Field, field_validator
+from sqlalchemy import func, select
+from sqlalchemy.dialects.sqlite import insert
+from sqlalchemy.ext.asyncio import AsyncSession
+
+from ..auth import get_current_user
+from ..db import get_db
+from ..models import (
+    Action, ActionStatus, Entry, GrowthPreference, KnowledgeNote, Projection,
+    Reward, RewardRedemption, User,
+)
+
+router = APIRouter(prefix="/api/growth", tags=["growth"])
+
+# Levels 1-5 stay within reach (a month of steady work); the later ones are
+# measured in months so the top title is not reached inside the first year.
+THRESHOLDS = (0, 100, 300, 700, 1500, 3000, 5000, 8000, 12000, 17000)
+POINTS_PER_ACTION = 10
+DAILY_CAP = 30
+DEFAULT_TITLES = tuple(f"等级 {number}" for number in range(1, len(THRESHOLDS) + 1))
+PRESETS = {
+    "default": ("系统默认", DEFAULT_TITLES),
+    "xianxia": ("仙侠", ("炼气", "筑基", "金丹", "元婴", "化神", "炼虚", "合体", "大乘", "地仙", "天仙")),
+    "fantasy": ("西幻", ("魔法学徒", "初级魔法师", "中级魔法师", "高级魔法师", "大魔法师", "魔导士", "魔导师", "大魔导师", "法圣", "法神")),
+    "wealth": ("财富", ("穷鬼", "千元户", "万元户", "十万元户", "百万富翁", "千万富翁", "亿万富翁", "十亿富豪", "百亿富豪", "千亿富豪")),
+    "career": ("职场", ("实习生", "职场新人", "业务骨干", "资深骨干", "主管", "经理", "高级经理", "总监", "副总裁", "总裁")),
+}
+
+
+class GrowthSelection(BaseModel):
+    template: Literal["default", "xianxia", "fantasy", "wealth", "career", "custom"]
+    custom_name: str = Field(default="我的模板", max_length=32)
+    custom_titles: list[str] = Field(default_factory=list, max_length=len(THRESHOLDS))
+
+    @field_validator("custom_titles")
+    @classmethod
+    def validate_titles(cls, titles: list[str]) -> list[str]:
+        cleaned = [title.strip() for title in titles]
+        if any(len(title) > 24 for title in cleaned):
+            raise ValueError("等级称号最多 24 个字符")
+        return cleaned
+
+
+@router.get("")
+async def get_growth(user: User = Depends(get_current_user), db: AsyncSession = Depends(get_db)):
+    preference = await db.get(GrowthPreference, user.id)
+    template = preference.template if preference else "default"
+    custom_name = preference.custom_name if preference else "我的模板"
+    custom_titles = preference.custom_titles if preference else []
+    if template == "custom":
+        padded = custom_titles + [""] * (len(DEFAULT_TITLES) - len(custom_titles))
+        titles = [title or fallback for title, fallback in zip(padded, DEFAULT_TITLES)]
+    else:
+        titles = PRESETS.get(template, PRESETS["default"])[1]
+
+    days = (await db.execute(
+        select(Action.growth_earned_on, func.count()).where(
+            Action.user_id == user.id, Action.status == ActionStatus.done, Action.growth_earned_on.is_not(None)
+        ).group_by(Action.growth_earned_on)
+    )).all()
+    points_by_day = {day: min(count * POINTS_PER_ACTION, DAILY_CAP) for day, count in days}
+    points = sum(points_by_day.values())
+    redeemed = await db.scalar(
+        select(func.coalesce(func.sum(RewardRedemption.cost), 0)).where(RewardRedemption.user_id == user.id)
+    )
+    level = sum(points >= threshold for threshold in THRESHOLDS)
+    next_points = THRESHOLDS[level] if level < len(THRESHOLDS) else None
+    today = date.today()
+    return {
+        "configured": preference is not None,
+        "template": template,
+        "custom_name": custom_name,
+        "custom_titles": custom_titles,
+        "presets": [{"id": key, "name": name, "titles": names} for key, (name, names) in PRESETS.items()],
+        "thresholds": THRESHOLDS,
+        "points": points,
+        # 可支配成长值 = 累计成长值 - 已兑换的奖励；称号等级仍按累计值计算
+        "available": max(0, points - redeemed),
+        "level": level,
+        "title": titles[level - 1],
+        "next_title": titles[level] if next_points is not None else None,
+        "next_points": next_points,
+        "today_points": points_by_day.get(today, 0),
+        "streak_days": _streak(points_by_day, today),
+        "points_per_action": POINTS_PER_ACTION,
+        "daily_cap": DAILY_CAP,
+    }
+
+
+def _streak(points_by_day: dict[date, int], today: date) -> int:
+    """Consecutive days with at least one scored completion, ending today or
+    yesterday: the streak is still alive until today is over."""
+    cursor = today if today in points_by_day else today - dt.timedelta(days=1)
+    length = 0
+    while cursor in points_by_day:
+        length += 1
+        cursor -= dt.timedelta(days=1)
+    return length
+
+
+@router.put("")
+async def save_growth(
+    selection: GrowthSelection, user: User = Depends(get_current_user), db: AsyncSession = Depends(get_db),
+):
+    changes = {"template": selection.template}
+    if selection.template == "custom":
+        changes.update(
+            custom_name=selection.custom_name.strip() or "我的模板",
+            custom_titles=selection.custom_titles,
+        )
+    stmt = insert(GrowthPreference).values(user_id=user.id, **changes)
+    await db.execute(stmt.on_conflict_do_update(index_elements=[GrowthPreference.user_id], set_=changes))
+    await db.commit()
+    return await get_growth(user, db)
+
+
+# ---------- 愿望清单：用可支配成长值兑换自定义奖励 ----------
+
+
+class RewardIn(BaseModel):
+    title: str = Field(min_length=1, max_length=128)
+    cost: int = Field(ge=1)
+
+
+@router.get("/rewards")
+async def list_rewards(user: User = Depends(get_current_user), db: AsyncSession = Depends(get_db)):
+    rewards = (await db.execute(
+        select(Reward).where(Reward.user_id == user.id).order_by(Reward.id)
+    )).scalars().all()
+    stats = {rid: (count, spent, latest) for rid, count, spent, latest in (await db.execute(
+        select(
+            RewardRedemption.reward_id,
+            func.count(RewardRedemption.id),
+            func.coalesce(func.sum(RewardRedemption.cost), 0),
+            func.max(RewardRedemption.created_at),
+        ).where(RewardRedemption.user_id == user.id).group_by(RewardRedemption.reward_id)
+    )).all()}
+    growth = await get_growth(user, db)
+    return {
+        "available": growth["available"],
+        "rewards": [
+            {
+                "id": reward.id, "title": reward.title, "cost": reward.cost,
+                "redeemed_count": stats.get(reward.id, (0, 0, None))[0],
+                "last_redeemed_at": stats[reward.id][2] if reward.id in stats else None,
+            }
+            for reward in rewards
+        ],
+    }
+
+
+@router.post("/rewards")
+async def create_reward(body: RewardIn, user: User = Depends(get_current_user), db: AsyncSession = Depends(get_db)):
+    reward = Reward(user_id=user.id, title=body.title.strip(), cost=body.cost)
+    db.add(reward)
+    await db.commit()
+    await db.refresh(reward)
+    return {"id": reward.id, "title": reward.title, "cost": reward.cost, "redeemed_count": 0, "last_redeemed_at": None}
+
+
+@router.delete("/rewards/{reward_id}")
+async def delete_reward(reward_id: int, user: User = Depends(get_current_user), db: AsyncSession = Depends(get_db)):
+    reward = (await db.execute(
+        select(Reward).where(Reward.id == reward_id, Reward.user_id == user.id)
+    )).scalar_one_or_none()
+    if reward is None:
+        raise HTTPException(status.HTTP_404_NOT_FOUND, "找不到该奖励")
+    redeemed = (await db.execute(
+        select(func.count(RewardRedemption.id)).where(RewardRedemption.reward_id == reward.id)
+    )).scalar()
+    if redeemed:
+        raise HTTPException(status.HTTP_400_BAD_REQUEST, "已兑换过的奖励不能删除")
+    await db.delete(reward)
+    await db.commit()
+    return {"ok": True}
+
+
+@router.post("/rewards/{reward_id}/redeem")
+async def redeem_reward(reward_id: int, user: User = Depends(get_current_user), db: AsyncSession = Depends(get_db)):
+    reward = (await db.execute(
+        select(Reward).where(Reward.id == reward_id, Reward.user_id == user.id)
+    )).scalar_one_or_none()
+    if reward is None:
+        raise HTTPException(status.HTTP_404_NOT_FOUND, "找不到该奖励")
+    growth = await get_growth(user, db)
+    if growth["available"] < reward.cost:
+        raise HTTPException(
+            status.HTTP_400_BAD_REQUEST,
+            f"可支配成长值不足：需要 {reward.cost}，当前 {growth['available']}",
+        )
+    redemption = RewardRedemption(user_id=user.id, reward_id=reward.id, cost=reward.cost)
+    db.add(redemption)
+    await db.commit()
+    await db.refresh(redemption)
+    return await list_rewards(user, db)
+
+
+# ---------- 成就徽章：由现有数据直接推导，不落库 ----------
+
+
+@router.get("/achievements")
+async def achievements(user: User = Depends(get_current_user), db: AsyncSession = Depends(get_db)):
+    days = (await db.execute(
+        select(Action.growth_earned_on, func.count()).where(
+            Action.user_id == user.id, Action.status == ActionStatus.done, Action.growth_earned_on.is_not(None)
+        ).group_by(Action.growth_earned_on)
+    )).all()
+    points_by_day = {day: count for day, count in days}
+    max_streak = _max_streak(points_by_day)
+    done_count = await db.scalar(
+        select(func.count()).select_from(Action).where(Action.user_id == user.id, Action.status == ActionStatus.done)
+    )
+    entries_count = await db.scalar(select(func.count()).select_from(Entry).where(Entry.user_id == user.id))
+    notes_count = await db.scalar(select(func.count()).select_from(KnowledgeNote).where(KnowledgeNote.user_id == user.id))
+    projection_count = await db.scalar(
+        select(func.count()).select_from(Projection).where(Projection.user_id == user.id)
+    )
+    defs = [
+        ("坚持", "streak_3", "三日连成", "连续 3 天完成待办", 3, max_streak),
+        ("坚持", "streak_7", "七日之约", "连续 7 天完成待办", 7, max_streak),
+        ("坚持", "streak_30", "月月不息", "连续 30 天完成待办", 30, max_streak),
+        ("行动", "actions_10", "小试身手", "累计完成 10 条待办", 10, done_count),
+        ("行动", "actions_50", "渐入佳境", "累计完成 50 条待办", 50, done_count),
+        ("行动", "actions_100", "百炼成钢", "累计完成 100 条待办", 100, done_count),
+        ("行动", "actions_500", "千锤百炼", "累计完成 500 条待办", 500, done_count),
+        ("记录", "entries_30", "笔耕不辍", "累计写下 30 条记录", 30, entries_count),
+        ("洞察", "notes_10", "聚沙成塔", "知识库积累 10 篇笔记", 10, notes_count),
+        ("洞察", "projection_1", "初见未来", "完成第一次未来推演", 1, projection_count),
+    ]
+    return [
+        {
+            "key": key, "group": group, "title": title, "desc": desc,
+            "achieved": value >= target, "value": value, "target": target,
+        }
+        for group, key, title, desc, target, value in defs
+    ]
+
+
+def _max_streak(points_by_day: dict[date, int]) -> int:
+    """历史上最长的连续完成天数（不受今天是否中断影响）。"""
+    days = sorted(points_by_day)
+    best = current = 0
+    prev = None
+    for day in days:
+        current = current + 1 if prev is not None and (day - prev).days == 1 else 1
+        best = max(best, current)
+        prev = day
+    return best

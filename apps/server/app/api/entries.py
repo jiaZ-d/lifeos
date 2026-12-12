@@ -1,13 +1,15 @@
 """Entries: six-category journal CRUD, privacy encryption, FTS5 search (M1a/M1b)."""
 from __future__ import annotations
 
-import base64
 import datetime as dt
 import json
+import re
 from pathlib import Path
 
-from fastapi import APIRouter, Depends, File, HTTPException, Query, Response, UploadFile, status
+from fastapi import APIRouter, Depends, File, Form, HTTPException, Query, Response, UploadFile, status
+from pydantic import BaseModel, Field
 from sqlalchemy import select, text
+from sqlalchemy.exc import OperationalError
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from .. import schemas
@@ -145,29 +147,41 @@ async def list_entries(
     return [_to_out(e) for e in (await db.execute(q)).scalars().all()]
 
 
-@router.get("/search")
+class SearchIn(BaseModel):
+    q: str = Field(min_length=1, max_length=120)
+    pin: str | None = Field(default=None, max_length=32)
+
+
+@router.post("/search")
 async def search_entries(
-    q: str = Query(min_length=1),
-    pin: str | None = None,
+    body: SearchIn,
     user: User = Depends(get_current_user),
     db: AsyncSession = Depends(get_db),
 ):
     """FTS5 search (trigram, >=3 chars; shorter falls back to LIKE).
     Private entries are searched only in-session over decrypted set (clarify-5),
-    which requires the PIN; otherwise they are skipped."""
+    which requires the PIN; otherwise they are skipped. The PIN travels in the
+    request body so it never reaches URLs or access logs."""
+    q, pin = body.q.strip(), body.pin
     await _ensure_fts(db)
     ids: list[int] = []
-    if len(q.strip()) >= 3:
-        rows = await db.execute(
-            text("SELECT rowid FROM entries_fts WHERE entries_fts MATCH :m"), {"m": q}
-        )
-        ids = [r[0] for r in rows]
+    if len(q) >= 3:
+        # a quoted phrase keeps "-", ":" and friends from being read as FTS5 operators
+        phrase = '"' + q.replace('"', '""') + '"'
+        try:
+            rows = await db.execute(
+                text("SELECT rowid FROM entries_fts WHERE entries_fts MATCH :m"), {"m": phrase}
+            )
+            ids = [r[0] for r in rows]
+        except OperationalError:  # any other syntax the index rejects: fall through to LIKE
+            await db.rollback()
+            ids = []
     if not ids:
-        like = f"%{q}%"
+        like = "%" + q.replace("\\", "\\\\").replace("%", "\\%").replace("_", "\\_") + "%"
         rows = await db.execute(
             text(
                 "SELECT id FROM entries WHERE user_id=:u AND is_private=0 "
-                "AND (title LIKE :l OR content LIKE :l)"
+                "AND (title LIKE :l ESCAPE '\\' OR content LIKE :l ESCAPE '\\')"
             ),
             {"u": user.id, "l": like},
         )
@@ -212,13 +226,15 @@ async def search_entries(
     return {"results": [_to_out(e).model_dump(mode="json") for e in items], "private_hits": decrypted}
 
 
-@router.get("/unlock/{entry_id}", response_model=schemas.EntryOut)
+@router.post("/unlock/{entry_id}", response_model=schemas.EntryOut)
 async def unlock_entry(
     entry_id: int,
-    pin: str = Query(),
+    body: schemas.PinVerifyIn,
     user: User = Depends(get_current_user),
     db: AsyncSession = Depends(get_db),
 ):
+    """Decrypt one private entry. PIN in the body: query strings end up in access logs."""
+    pin = body.pin
     e = (
         await db.execute(select(Entry).where(Entry.id == entry_id, Entry.user_id == user.id))
     ).scalar_one_or_none()
@@ -243,12 +259,13 @@ async def unlock_entry(
 @router.post("/{entry_id}/attachments")
 async def upload_attachment(
     entry_id: int,
-    pin: str | None = Query(default=None),
     file: UploadFile = File(...),
+    pin: str | None = Form(default=None),
     user: User = Depends(get_current_user),
     db: AsyncSession = Depends(get_db),
 ):
-    """Upload an image/file to an entry. Private entries encrypt the file (P0-1)."""
+    """Upload an image/file to an entry. Private entries encrypt the file (P0-1);
+    their PIN is sent as a form field, not as a query parameter."""
     import uuid as _uuid
 
     from ..config import settings as cfg
@@ -286,42 +303,71 @@ def _encrypt_bytes(dek: bytes, data: bytes) -> bytes:
     return crypto.encrypt_payload(dek, data).encode()
 
 
+async def _owned_attachment(db: AsyncSession, user: User, entry_id: int, index: int) -> tuple[Entry, str]:
+    e = (
+        await db.execute(select(Entry).where(Entry.id == entry_id, Entry.user_id == user.id))
+    ).scalar_one_or_none()
+    if e is None or not e.attachments or not 0 <= index < len(e.attachments):
+        raise HTTPException(status.HTTP_404_NOT_FOUND, "Attachment not found")
+    return e, e.attachments[index]
+
+
+def _attachment_name(rel: str) -> str:
+    """Stored names are `<uuid>_<original name>`; show the original part."""
+    return rel.split("/")[-1][33:] if re.match(r"^[0-9a-f]{32}_", rel.split("/")[-1]) else rel.split("/")[-1]
+
+
 @router.get("/{entry_id}/attachments/{index}")
 async def download_attachment(
     entry_id: int,
     index: int,
-    pin: str | None = Query(default=None),
     user: User = Depends(get_current_user),
     db: AsyncSession = Depends(get_db),
 ):
+    """Download a public attachment. Private ones need the PIN (POST below)."""
     from fastapi.responses import FileResponse
 
     from ..config import settings as cfg
 
-    e = (
-        await db.execute(select(Entry).where(Entry.id == entry_id, Entry.user_id == user.id))
-    ).scalar_one_or_none()
-    if e is None or not e.attachments or index >= len(e.attachments):
-        raise HTTPException(status.HTTP_404_NOT_FOUND, "Attachment not found")
-    rel = e.attachments[index]
+    e, rel = await _owned_attachment(db, user, entry_id, index)
+    if e.is_private:
+        raise HTTPException(status.HTTP_403_FORBIDDEN, "私密附件需要 PIN")
     path = Path(cfg.files_dir) / rel
     if not path.exists():
         raise HTTPException(status.HTTP_404_NOT_FOUND, "File missing")
-    name = rel.split("/")[-1]
-    if e.is_private:
-        keys = (
-            await db.execute(text("SELECT * FROM user_keys WHERE user_id = :u"), {"u": user.id})
-        ).mappings().first()
-        if keys is None or not pin or not crypto.verify_pin(pin, keys["pin_verify_salt"], keys["pin_verify_hash"]):
-            raise HTTPException(status.HTTP_401_UNAUTHORIZED, "Wrong PIN")
-        dek = crypto.unwrap_dek(keys["wrapped_dek"], pin, keys["kek_salt"])
-        data = crypto.decrypt_payload(dek, path.read_bytes().decode())
-        return Response(
-            content=base64.urlsafe_b64decode(data),
-            media_type="application/octet-stream",
-            headers={"Content-Disposition": f'attachment; filename="file-{index}"'},
-        )
-    return FileResponse(path, filename=name)
+    return FileResponse(path, filename=_attachment_name(rel))
+
+
+@router.post("/{entry_id}/attachments/{index}")
+async def unlock_attachment(
+    entry_id: int,
+    index: int,
+    body: schemas.PinVerifyIn,
+    user: User = Depends(get_current_user),
+    db: AsyncSession = Depends(get_db),
+):
+    """Download an encrypted attachment. PIN in the body, never in the URL."""
+    from urllib.parse import quote
+
+    from ..config import settings as cfg
+
+    e, rel = await _owned_attachment(db, user, entry_id, index)
+    path = Path(cfg.files_dir) / rel
+    if not e.is_private or not path.exists():
+        raise HTTPException(status.HTTP_404_NOT_FOUND, "Attachment not found")
+    keys = (
+        await db.execute(text("SELECT * FROM user_keys WHERE user_id = :u"), {"u": user.id})
+    ).mappings().first()
+    if keys is None or not crypto.verify_pin(body.pin, keys["pin_verify_salt"], keys["pin_verify_hash"]):
+        raise HTTPException(status.HTTP_401_UNAUTHORIZED, "Wrong PIN")
+    dek = crypto.unwrap_dek(keys["wrapped_dek"], body.pin, keys["kek_salt"])
+    data = crypto.decrypt_payload(dek, path.read_bytes().decode())
+    name = _attachment_name(rel)
+    return Response(
+        content=data,
+        media_type="application/octet-stream",
+        headers={"Content-Disposition": f"attachment; filename=\"file-{index}\"; filename*=UTF-8''{quote(name)}"},
+    )
 
 
 # ---------- privacy settings (declared before /{entry_id} routes to avoid path conflicts) ----------
@@ -375,10 +421,11 @@ async def set_privacy(
 async def update_entry(
     entry_id: int,
     body: schemas.EntryUpdateIn,
-    pin: str | None = Query(default=None),
     user: User = Depends(get_current_user),
     db: AsyncSession = Depends(get_db),
 ):
+    """Edit an entry. Private entries are re-encrypted; the PIN is `body.pin`."""
+    pin = body.pin
     e = (
         await db.execute(select(Entry).where(Entry.id == entry_id, Entry.user_id == user.id))
     ).scalar_one_or_none()
@@ -388,7 +435,7 @@ async def update_entry(
     updates = body.model_dump(exclude_unset=True, exclude={"pin"})
     if e.is_private:
         if not pin:
-            raise HTTPException(status.HTTP_400_BAD_REQUEST, "pin query param required for private entry")
+            raise HTTPException(status.HTTP_400_BAD_REQUEST, "pin required for private entry")
         keys = (
             await db.execute(text("SELECT * FROM user_keys WHERE user_id = :u"), {"u": user.id})
         ).mappings().first()

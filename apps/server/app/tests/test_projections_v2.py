@@ -42,7 +42,7 @@ async def test_projection_with_horizon_and_goals_reference(client):
     g = (await client.post("/api/goals", json={"title": "五年内成为技术专家"}, headers=h)).json()
     r = await client.post(
         "/api/projections",
-        json={"horizon_years": 3, "questionnaire": {"career": 6}},
+        json={"horizon_years": 3, "questionnaire": {"career": 6}, "use_personal_data": True},
         headers=h,
     )
     assert r.status_code == 200, r.text

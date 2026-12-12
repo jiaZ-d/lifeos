@@ -42,6 +42,7 @@ async def get_current_user(
     user = (await db.execute(select(User).where(User.id == user_id))).scalar_one_or_none()
     if user is None:
         raise HTTPException(status.HTTP_401_UNAUTHORIZED, "User not found")
+    db.info["llm_user"] = (user.id, user.created_at.isoformat())
     return user
 
 

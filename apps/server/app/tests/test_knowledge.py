@@ -107,6 +107,101 @@ async def test_knowledge_user_isolation(client):
     ).status_code == 404
 
 
+async def test_knowledge_search_matches_title_body_and_literal_characters(client):
+    owner, _ = await _auth(client)
+    other, _ = await _auth(client)
+    domain = (await client.post("/api/knowledge/domains", json={"name": "学习"}, headers=owner)).json()
+    folder = (await client.post(f"/api/knowledge/domains/{domain['id']}/folders",
+                                json={"name": "读书笔记"}, headers=owner)).json()
+    for title, body in (("主题：海洋", "初稿"), ("阅读摘录", "研究大洋环流与海洋系统，进度为 30%。")):
+        saved = await client.post("/api/knowledge/notes", headers=owner,
+                                  json={"folder_id": folder["id"], "title": title, "content_md": body})
+        assert saved.is_success
+
+    response = await client.get("/api/knowledge/search", params={"q": "海洋"}, headers=owner)
+    assert response.is_success
+    notes = response.json()
+    assert [note["title"] for note in notes] == ["主题：海洋", "阅读摘录"]
+    assert notes[1]["domain"] == "学习" and notes[1]["folder"] == "读书笔记"
+    assert "海洋系统" in notes[1]["snippet"]
+    percent = await client.get("/api/knowledge/search", params={"q": "%"}, headers=owner)
+    assert [note["title"] for note in percent.json()] == ["阅读摘录"]
+    assert (await client.get("/api/knowledge/search", params={"q": "海洋"}, headers=other)).json() == []
+
+
+async def test_knowledge_reorganizes_domains_folders_and_notes(client):
+    owner, _ = await _auth(client)
+    other, _ = await _auth(client)
+
+    async def create(path, data, headers=owner):
+        response = await client.post(f"/api/knowledge/{path}", json=data, headers=headers)
+        assert response.is_success, response.text
+        return response.json()["id"]
+
+    origin = await create("domains", {"name": "来源"})
+    conflict = await create("domains", {"name": "已有"})
+    destination = await create("domains", {"name": "归档"})
+    other_domain = await create("domains", {"name": "其他账户"}, other)
+    moving = await create(f"domains/{origin}/folders", {"name": "读书"})
+    await create(f"domains/{conflict}/folders", {"name": "读书"})
+    receiving = await create(f"domains/{destination}/folders", {"name": "索引"})
+    content = "原笔记正文\n\n![图]( /api/knowledge/images/1/example.png )"
+    note = await create("notes", {"folder_id": moving, "title": "摘录", "content_md": content})
+
+    async def change(path, data, headers=owner):
+        return await client.put(f"/api/knowledge/{path}", json=data, headers=headers)
+
+    assert (await change(f"domains/{origin}", {"name": "已有"})).status_code == 409
+    assert (await change(f"domains/{origin}", {"name": "   "})).status_code == 422
+    assert (await change(f"domains/{origin}", {"name": "越权"}, other)).status_code == 404
+    assert (await change(f"domains/{origin}", {"name": "  阅读  "})).is_success
+    assert (await change(f"folders/{moving}", {"domain_id": other_domain})).status_code == 404
+    assert (await change(f"folders/{moving}", {"domain_id": conflict}, other)).status_code == 404
+    assert (await change(f"folders/{moving}", {"domain_id": conflict})).status_code == 409
+    tree = (await client.get("/api/knowledge/tree", headers=owner)).json()
+    renamed = next(domain for domain in tree if domain["id"] == origin)
+    assert renamed["name"] == "阅读" and renamed["folders"][0]["id"] == moving
+    assert renamed["folders"][0]["notes"][0]["id"] == note
+
+    assert (await change(f"folders/{moving}", {"domain_id": destination})).is_success
+    matched = (await client.get("/api/knowledge/search", params={"q": "摘录"}, headers=owner)).json()
+    assert [(item["id"], item["domain"], item["folder"]) for item in matched] == [(note, "归档", "读书")]
+    assert (await change(f"notes/{note}", {"folder_id": receiving})).is_success
+    moved_note = (await client.get(f"/api/knowledge/notes/{note}", headers=owner)).json()
+    assert moved_note["folder_id"] == receiving and moved_note["content_md"] == content
+
+
+async def test_move_note_can_use_an_existing_folder_in_another_domain(client):
+    owner, _ = await _auth(client)
+    other, _ = await _auth(client)
+
+    async def make_folder(headers, domain_name):
+        domain = (await client.post("/api/knowledge/domains", headers=headers, json={"name": domain_name})).json()
+        folder = await client.post(
+            f"/api/knowledge/domains/{domain['id']}/folders", headers=headers, json={"name": "资料"},
+        )
+        assert folder.is_success
+        return folder.json()["id"]
+
+    source = await make_folder(owner, "学习")
+    target = await make_folder(owner, "归档")
+    outside = await make_folder(other, "他人")
+    note = (await client.post("/api/knowledge/notes", headers=owner, json={
+        "folder_id": source, "title": "待整理", "content_md": "正文保留",
+    })).json()
+    url = f"/api/knowledge/notes/{note['id']}"
+    assert (await client.put(url, headers=owner, json={"folder_id": outside})).status_code == 404
+    before = (await client.get(url, headers=owner)).json()
+    assert before["folder_id"] == source
+
+    moved = await client.put(url, headers=owner, json={"folder_id": target})
+    assert moved.is_success, moved.text
+    detail = (await client.get(url, headers=owner)).json()
+    assert detail["folder_id"] == target and detail["content_md"] == "正文保留"
+    results = (await client.get("/api/knowledge/search", headers=owner, params={"q": "待整理"})).json()
+    assert [(item["folder_id"], item["domain"], item["folder"]) for item in results] == [(target, "归档", "资料")]
+
+
 async def test_knowledge_image_upload_and_access(client):
     h1, u1 = await _auth(client, "kbimg1")
     h2, u2 = await _auth(client, "kbimg2")

@@ -54,6 +54,15 @@ class UserKeys(Base):
     user: Mapped[User] = relationship(back_populates="keys")
 
 
+class GrowthPreference(Base):
+    __tablename__ = "growth_preferences"
+
+    user_id: Mapped[int] = mapped_column(ForeignKey("users.id"), primary_key=True)
+    template: Mapped[str] = mapped_column(String(16), default="default")
+    custom_name: Mapped[str] = mapped_column(String(32), default="我的模板")
+    custom_titles: Mapped[list[str]] = mapped_column(JSON, default=list)
+
+
 class EntryCategory(str, enum.Enum):
     work = "work"
     routine = "routine"
@@ -183,18 +192,47 @@ class Action(Base):
     id: Mapped[int] = mapped_column(primary_key=True)
     user_id: Mapped[int] = mapped_column(ForeignKey("users.id"), index=True)
     task_id: Mapped[int | None] = mapped_column(ForeignKey("tasks.id"), nullable=True)
+    goal_id: Mapped[int | None] = mapped_column(ForeignKey("goals.id"), nullable=True)
     title: Mapped[str] = mapped_column(String(256))
     minutes: Mapped[int] = mapped_column(Integer, default=30)
     date: Mapped[dt.date] = mapped_column(Date, index=True)
     status: Mapped[ActionStatus] = mapped_column(Enum(ActionStatus), default=ActionStatus.open)
     done_at: Mapped[dt.datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
+    growth_earned_on: Mapped[dt.date | None] = mapped_column(Date, nullable=True)
     postpone_count: Mapped[int] = mapped_column(Integer, default=0)
+    recurrence: Mapped[str | None] = mapped_column(String(16), nullable=True)  # daily/weekly/monthly
     created_at: Mapped[dt.datetime] = mapped_column(DateTime(timezone=True), default=utcnow)
     updated_at: Mapped[dt.datetime] = mapped_column(
         DateTime(timezone=True), default=utcnow, onupdate=utcnow
     )
 
     task: Mapped[Task | None] = relationship(back_populates="actions")
+
+
+class Reward(Base):
+    """成长值愿望清单：完成待办攒下的成长值可以兑换自定义奖励。"""
+
+    __tablename__ = "rewards"
+    __table_args__ = (Index("ix_rewards_user", "user_id"),)
+
+    id: Mapped[int] = mapped_column(primary_key=True)
+    user_id: Mapped[int] = mapped_column(ForeignKey("users.id"), index=True)
+    title: Mapped[str] = mapped_column(String(128))
+    cost: Mapped[int] = mapped_column(Integer)  # 兑换所需成长值
+    created_at: Mapped[dt.datetime] = mapped_column(DateTime(timezone=True), default=utcnow)
+
+
+class RewardRedemption(Base):
+    """一次兑换记录：扣减的是可支配成长值，不影响称号等级。"""
+
+    __tablename__ = "reward_redemptions"
+    __table_args__ = (Index("ix_redemptions_user", "user_id"),)
+
+    id: Mapped[int] = mapped_column(primary_key=True)
+    user_id: Mapped[int] = mapped_column(ForeignKey("users.id"), index=True)
+    reward_id: Mapped[int] = mapped_column(ForeignKey("rewards.id"))
+    cost: Mapped[int] = mapped_column(Integer)
+    created_at: Mapped[dt.datetime] = mapped_column(DateTime(timezone=True), default=utcnow)
 
 
 class Projection(Base):

@@ -1,143 +1,297 @@
 import React, { useEffect, useState } from 'react'
+import { Link } from 'react-router-dom'
 import { api } from '../api.js'
+import { Page } from '../components/Page.jsx'
+import { ConfirmModal } from '../components/Modal.jsx'
+import { Icon } from '../components/Icon.jsx'
+import { Markdown } from '../components/Markdown.jsx'
+import { Stat } from '../components/Stat.jsx'
+import { GrowthPicker } from '../components/GrowthPicker.jsx'
+import { Callout, EmptyState, Loading, Notice } from '../components/Feedback.jsx'
+import { MINUTES_OPTIONS, formatDateCN, localDate, summaryBody } from '../lib/format.js'
+import { parseQuickInput, RECURRENCE_CN } from '../lib/parse.js'
 
 export default function Today() {
   const [data, setData] = useState(null)
+  const [growth, setGrowth] = useState(null)
   const [title, setTitle] = useState('')
-  const [minutes, setMinutes] = useState(0) // 默认不限时
+  const [minutes, setMinutes] = useState(0)
+  const [recurrence, setRecurrence] = useState('')
   const [summary, setSummary] = useState('')
-  const [msg, setMsg] = useState('')
+  const [notice, setNotice] = useState(null) // { text, error? }
+  const [busy, setBusy] = useState(false)
+  const [loadError, setLoadError] = useState('')
+  const [autoPlan, setAutoPlan] = useState(null) // { ids, degraded }
+  const [onboardingOpen, setOnboardingOpen] = useState(true)
+  const [confirm, setConfirm] = useState(null) // { kind: 'delete' | 'giveup', item }
+  const [notificationsEnabled, setNotificationsEnabled] = useState(
+    () => 'Notification' in window && Notification.permission === 'granted',
+  )
 
   const load = async () => {
-    setData(await api.get('/api/today'))
-    // default-show the stored summary if one exists (no LLM call)
-    const s = await api.get('/api/llm/daily-summary')
-    if (s.exists) setSummary(s.summary)
+    const [today, saved, level] = await Promise.all([
+      api.get('/api/today'),
+      api.get('/api/llm/daily-summary'),
+      api.get('/api/growth').catch(() => null),
+    ])
+    setData(today)
+    setSummary(saved.exists ? saved.summary : '')
+    setGrowth(level)
+    if (today.auto_plan?.created?.length) {
+      setAutoPlan({ ids: today.auto_plan.created, degraded: today.auto_plan.degraded })
+    }
   }
-  useEffect(() => { load().catch(console.error) }, [])
 
-  // P2-4: 20:00 待办提醒(Web Notification)
+  const initialLoad = () => {
+    setLoadError('')
+    load().catch((error) => setLoadError(error.message))
+  }
+  useEffect(() => { initialLoad() }, [])
+
+  // 20:00 后的第一次检查就提醒（而不是只盯着 20:00 这一分钟）
   useEffect(() => {
+    if (!data || !notificationsEnabled) return undefined
     const tick = () => {
       const now = new Date()
-      if (now.getHours() === 20 && now.getMinutes() === 0 && 'Notification' in window) {
-        if (Notification.permission === 'granted') {
-          const undone = (data?.summary?.total || 0) - (data?.summary?.done || 0)
-          if (undone > 0) new Notification('LifeOS 待办提醒', { body: `今天还有 ${undone} 条待办未完成` })
-        }
+      const key = 'lifeos_todo_reminder'
+      const remaining = data.summary.total - data.summary.done
+      if (now.getHours() >= 20 && remaining > 0 && sessionStorage.getItem(key) !== data.date) {
+        new Notification('LifeOS 待办提醒', { body: `今天还有 ${remaining} 条待办未完成` })
+        sessionStorage.setItem(key, data.date)
       }
     }
-    const timer = setInterval(tick, 60 * 1000)
+    tick()
+    const timer = setInterval(tick, 60_000)
     return () => clearInterval(timer)
-  }, [data])
+  }, [data, notificationsEnabled])
 
-  const complete = async (id) => { await api.post(`/api/actions/${id}/complete`); await load() }
-  const reopen = async (id) => { await api.post(`/api/actions/${id}/reopen`); await load() }
-  const debtOp = async (id, op) => { await api.post(`/api/actions/${id}/debt/${op}`); await load() }
-  const del = async (id) => {
-    if (!confirm('删除这条待办?')) return
-    await api.del(`/api/actions/${id}`)
-    await load()
-  }
-
-  const add = async () => {
-    if (!title.trim()) return
-    await api.post('/api/actions', { title, minutes, date: new Date().toISOString().slice(0, 10) })
-    setTitle('')
-    await load()
-  }
-
-  const genSummary = async () => {
-    setSummary('生成中…')
-    const r = await api.post('/api/llm/daily-summary', { force_refresh: true })
-    setSummary(r.summary)
-  }
-
-  const askNotify = async () => {
-    if (!('Notification' in window)) return setMsg('浏览器不支持通知')
-    const p = await Notification.requestPermission()
-    setMsg(p === 'granted' ? '✅ 已开启待办提醒(每天 20:00)' : '未授权通知')
-  }
-
-  const autoPlan = async () => {
-    setMsg('正在根据任务生成今日待办…')
+  const run = async (operation, feedback) => {
+    setBusy(true)
+    setNotice(null)
     try {
-      const r = await api.post('/api/today/auto-plan')
-      setMsg(
-        r.created.length === 0
-          ? '没有可生成的任务(可能都已有今日待办,或还没有未完成任务)'
-          : `✅ 已从任务生成 ${r.created.length} 个今日待办${r.degraded ? '(AI 不可用,模板生成)' : ''}`
-      )
+      // 有些操作会返回字符串提示（如快捷语法指定了明天）；其余返回值一律忽略
+      const text = await operation()
       await load()
-    } catch (ex) {
-      setMsg(ex.message)
+      if (typeof text === 'string' && text) setNotice({ text })
+      else if (feedback) setNotice({ text: feedback })
+    } catch (error) {
+      setNotice({ text: error.message, error: true })
+    } finally {
+      setBusy(false)
     }
   }
 
-  if (!data) return <p className="muted">加载中…</p>
-  const { actions, debts, summary: sum } = data
+  const add = (event) => {
+    event.preventDefault()
+    const parsed = parseQuickInput(title)
+    if (!parsed.title) return
+    const useMinutes = minutes || parsed.minutes || 0
+    const useRecurrence = recurrence || parsed.recurrence || null
+    const useDate = parsed.date
+    run(async () => {
+      await api.post('/api/actions', {
+        title: parsed.title, minutes: useMinutes, recurrence: useRecurrence,
+        ...(useDate && { date: useDate }),
+      })
+      setTitle('')
+      setRecurrence('')
+      if (useDate && useDate !== localDate()) return `已添加到 ${useDate} 的待办，可在当天查看。`
+      return useRecurrence ? '已添加，完成后会自动生成下一次。' : undefined
+    })
+  }
+
+  const autoPlanNow = () => run(async () => {
+    const result = await api.post('/api/today/auto-plan')
+    return result.created.length
+      ? `已添加 ${result.created.length} 条待办${result.degraded ? '（本地模板）' : ''}`
+      : '暂无可加入今日的任务。'
+  })
+
+  const undoAutoPlan = () => run(async () => {
+    await api.post('/api/today/auto-plan/undo', { action_ids: autoPlan.ids })
+    setAutoPlan(null)
+  })
+
+  const askNotify = async () => {
+    try {
+      if (!('Notification' in window)) throw new Error('当前浏览器不支持通知')
+      const permission = await Notification.requestPermission()
+      setNotificationsEnabled(permission === 'granted')
+      setNotice({ text: permission === 'granted'
+        ? '已允许通知。保持今日页面打开，今晚 20:00 之后会提醒未完成的待办。'
+        : '浏览器尚未允许通知。' })
+    } catch (error) {
+      setNotice({ text: error.message, error: true })
+    }
+  }
+
+  const giveup = confirm?.kind === 'giveup'
+
+  if (loadError) return (
+    <Page title="今日">
+      <div className="card">
+        <EmptyState title="今日待办加载失败" action={
+          <button type="button" className="ghost" onClick={initialLoad}>重试</button>}>
+          {loadError}
+        </EmptyState>
+      </div>
+    </Page>
+  )
+  if (!data) return <Page title="今日"><Loading label="正在加载今日待办…" /></Page>
+
+  const { actions, debts, summary: counts } = data
+  const firstOpenIndex = actions.findIndex((action) => action.status === 'open')
+  const progress = counts.total ? counts.done / counts.total * 100 : 0
+  const isNewAccount = growth && growth.configured === false && growth.points === 0
 
   return (
-    <div>
-      <h2 className="page-title">✅ 今日 · {data.date}</h2>
-      <div className="summary-grid">
-        <div className="card"><div className="num">{sum.done}/{sum.total}</div><div className="muted">今日完成</div></div>
-        <div className="card"><div className="num">{sum.focus_minutes}</div><div className="l muted">待办分钟</div></div>
-        <div className="card"><div className="num">{debts.length}</div><div className="muted">欠账</div></div>
-      </div>
+    <div className="today-page">
+      <Page title="今日" desc={formatDateCN(data.date)} actions={
+        <button type="button" className="ghost" onClick={askNotify}>
+          <Icon name="bell" />待办提醒
+        </button>
+      }>
+      <Notice notice={notice} />
 
-      <div className="card">
-        <div className="spread">
-          <b>来自目标任务的今日待办</b>
-          <button className="ghost" onClick={autoPlan}>⚡ 从任务生成今日待办</button>
-        </div>
-        <p className="muted">根据你的任务自动拆解生成(优先周任务、进行中、临近截止),也可手动添加;勾选即完成。</p>
-        <button className="ghost" onClick={askNotify} style={{ marginBottom: 6 }}>🔔 开启 20:00 待办提醒</button>
-        {msg && <p className="muted">{msg}</p>}
-        <div className="row">
-          <input placeholder="手动添加待办,如:读书30分钟 / 7点起床" value={title} style={{ flex: 1 }}
-            onChange={(e) => setTitle(e.target.value)} onKeyDown={(e) => e.key === 'Enter' && add()} />
-          <select value={minutes} onChange={(e) => setMinutes(+e.target.value)}>
-            <option value={0}>不限时</option>
-            {[15, 30, 45, 60].map((m) => <option key={m} value={m}>{m}分钟</option>)}
-          </select>
-          <button onClick={add}>添加</button>
-        </div>
-        {actions.map((a) => (
-          <div className={`action-item ${a.status === 'done' ? 'done' : ''}`} key={a.id}>
-            <input type="checkbox" checked={a.status === 'done'}
-              onChange={() => (a.status === 'done' ? reopen(a.id) : complete(a.id))} />
-            <span className="title" style={{ flex: 1 }}>{a.title}</span>
-            {a.minutes > 0 && <span className="muted">{a.minutes}分钟</span>}
-            {a.status === 'debt' && <span className="badge red">欠账</span>}
-            <button className="tl-del" onClick={() => del(a.id)} title="删除">×</button>
+      {isNewAccount && onboardingOpen && growth && (
+        <section className="card onboarding-card" aria-labelledby="onboarding-title">
+          <div className="section-heading">
+            <h2 id="onboarding-title">选择一套成长称号</h2>
+            <button type="button" className="icon-button" aria-label="关闭引导" onClick={() => setOnboardingOpen(false)}>
+              <Icon name="close" />
+            </button>
           </div>
-        ))}
-        {actions.length === 0 && <p className="muted">今天还没有待办,添加一个吧</p>}
-      </div>
-
-      {debts.length > 0 && (
-        <div className="card">
-          <b>⏰ 欠账区</b> <span className="muted">顺延 3 次自动进入,请处理</span>
-          {debts.map((d) => (
-            <div className="list-item" key={d.id}>
-              <span>{d.title} <span className="muted">(已顺延 {d.postpone_count} 次)</span></span>
-              <div className="row">
-                <button className="ghost" onClick={() => debtOp(d.id, 'do')}>今天做</button>
-                <button className="danger" onClick={() => debtOp(d.id, 'giveup')}>放弃</button>
-              </div>
-            </div>
-          ))}
-        </div>
+          <p className="muted">每完成一条待办得 10 点，每天最多 30 点。选一套喜欢的称号记录成长，也可以稍后在设置里挑选。</p>
+          <GrowthPicker growth={growth} onboarding
+            onSaved={(result) => { setGrowth(result); setOnboardingOpen(false) }}
+            onDismiss={() => setOnboardingOpen(false)} />
+        </section>
       )}
 
-      <div className="card">
-        <div className="spread">
-          <b>🌙 今日小结</b>
-          <button className="ghost" onClick={genSummary}>AI 生成小结</button>
+      <section className="card summary" aria-label="今日进度">
+        <Stat className="summary-main" label="今日完成" value={counts.done} total={counts.total}>
+          <progress value={progress} max="100" aria-label="今日待办完成比例" />
+        </Stat>
+        <div className="stat-grid">
+          <Stat label="完成投入" value={counts.focus_minutes} unit="分钟" />
+          <Stat label="待处理欠账" value={debts.length} unit="条" />
         </div>
-        <p className="muted" style={{ whiteSpace: 'pre-wrap' }}>{summary || '点击右上角生成(每日 21:30 也会自动生成)'}</p>
+        {growth && growth.configured !== false && <div className="summary-aside growth-now">
+          <div className="t">
+            <span className="title">{growth.title}</span>
+            {growth.streak_days > 0 && <span className="streak"><Icon name="flame" size={14} />连续 {growth.streak_days} 天</span>}
+          </div>
+          {growth.next_points != null && <>
+            <div className="progress" role="img" aria-label={`距下一等级还差 ${(growth.next_points - growth.points).toLocaleString()} 成长值`}>
+              <div style={{ width: `${Math.min(100, growth.points / growth.next_points * 100)}%` }} />
+            </div>
+            <div className="meta">
+              <span>{growth.points.toLocaleString()} / {growth.next_points.toLocaleString()} 成长值</span>
+              <span>今日 {growth.today_points} / {growth.daily_cap} 点</span>
+            </div>
+          </>}
+          {growth.next_points == null && <div className="meta"><span>{growth.points.toLocaleString()} 成长值 · 已到最高称号</span><span>今日 {growth.today_points} / {growth.daily_cap} 点</span></div>}
+          <Link to="/settings#growth">成长等级设置 →</Link>
+        </div>}
+      </section>
+
+      {autoPlan && (
+        <Callout tone="warn" icon="sparkle" actions={<>
+          <button type="button" disabled={busy} onClick={undoAutoPlan}><Icon name="undo" />撤销</button>
+          <button type="button" className="icon-button" aria-label="知道了" onClick={() => setAutoPlan(null)}>
+            <Icon name="close" />
+          </button>
+        </>}>
+          自动排程从未完成的任务里加入了 {autoPlan.ids.length} 条待办{autoPlan.degraded ? '（本地模板）' : ''}，它们按任务层级自动挑选。
+        </Callout>
+      )}
+
+      <div className="today-grid">
+        <section className="card">
+          <div className="section-heading">
+            <h2>待办</h2>
+            <button type="button" className="ghost" disabled={busy} onClick={autoPlanNow}>从任务生成</button>
+          </div>
+          <form className="action-form" onSubmit={add}>
+            <input aria-label="待办名称" placeholder="接下来要做什么？（支持“明天 45分钟 每天”）" maxLength={256} value={title}
+              onChange={(event) => setTitle(event.target.value)} />
+            <select aria-label="预计用时" value={minutes} onChange={(event) => setMinutes(+event.target.value)}>
+              <option value={0}>不限时</option>
+              {MINUTES_OPTIONS.map((m) => <option key={m} value={m}>{m} 分钟</option>)}
+            </select>
+            <select aria-label="循环" value={recurrence} onChange={(event) => setRecurrence(event.target.value)}>
+              <option value="">不重复</option>
+              <option value="daily">每天</option>
+              <option value="weekly">每周</option>
+              <option value="monthly">每月</option>
+            </select>
+            <button disabled={busy || !title.trim()}>添加待办</button>
+          </form>
+          {actions.map((action, index) => (
+            <div className={`action-item ${action.status === 'done' ? 'done' : ''}`} key={action.id}>
+              <label className="action-check">
+                <input type="checkbox" checked={action.status === 'done'} disabled={busy}
+                  onChange={() => run(() => api.post(`/api/actions/${action.id}/${action.status === 'done' ? 'reopen' : 'complete'}`))} />
+                <span className="action-copy">
+                  <span className="title">{action.title}</span>
+                  {action.goal_title && <span className="muted">{action.goal_title}</span>}
+                </span>
+              </label>
+              {action.recurrence && <span className="badge flame" title="完成后自动生成下一次"><Icon name="undo" size={12} />{RECURRENCE_CN[action.recurrence]}</span>}
+              {index === firstOpenIndex && <span className="badge primary">下一步</span>}
+              {action.minutes > 0 && <span className="muted">{action.minutes} 分钟</span>}
+              <button type="button" className="icon-button destructive" disabled={busy}
+                aria-label={`删除 ${action.title}`} title="删除待办"
+                onClick={() => setConfirm({ kind: 'delete', item: action })}>
+                <Icon name="trash" />
+              </button>
+            </div>
+          ))}
+          {!actions.length && <EmptyState title="今天还没有待办。">
+            <Link to="/goals">从一个目标开始 →</Link>
+          </EmptyState>}
+        </section>
+
+        <div className="today-aside stack">
+          <section className="card">
+            <div className="section-heading">
+              <h2>今日小结</h2>
+              <button type="button" className="ghost" disabled={busy}
+                onClick={() => run(() => api.post('/api/llm/daily-summary', { force_refresh: true }))}>
+                <Icon name="sparkle" />AI 生成
+              </button>
+            </div>
+            {summary
+              ? <Markdown content={summaryBody(summary)} />
+              : <p className="muted">每日 21:30 根据当天活动在本地生成。</p>}
+          </section>
+          {debts.length > 0 && <section className="card">
+            <div className="section-heading"><h2>待处理欠账</h2></div>
+            {debts.map((debt) => <div className="debt-item" key={debt.id}>
+              <strong>{debt.title}</strong>
+              <span className="muted">已顺延 {debt.postpone_count} 次</span>
+              <div className="row">
+                <button type="button" className="text-button" disabled={busy}
+                  onClick={() => run(() => api.post(`/api/actions/${debt.id}/debt/do`))}>今天做</button>
+                <button type="button" className="text-button destructive" disabled={busy}
+                  onClick={() => setConfirm({ kind: 'giveup', item: debt })}>放弃</button>
+              </div>
+            </div>)}
+          </section>}
+        </div>
       </div>
+
+      <ConfirmModal open={Boolean(confirm)} title={giveup ? '放弃这条欠账？' : '删除这条待办？'}
+        body={confirm?.item.title} confirm={giveup ? '放弃' : '删除'} danger busy={busy}
+        onConfirm={() => {
+          const target = confirm
+          setConfirm(null)
+          run(() => giveup
+            ? api.post(`/api/actions/${target.item.id}/debt/giveup`)
+            : api.del(`/api/actions/${target.item.id}`))
+        }}
+        onCancel={() => setConfirm(null)} />
+      </Page>
     </div>
   )
 }

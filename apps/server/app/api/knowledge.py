@@ -1,13 +1,16 @@
 """个人知识库:领域/文件夹/笔记 CRUD + 图片上传与访问 (Markdown 嵌入)."""
 from __future__ import annotations
 
+import sqlite3
 import uuid as _uuid
 from pathlib import Path
+from typing import Annotated
 
-from fastapi import APIRouter, Depends, File, HTTPException, UploadFile, status
+from fastapi import APIRouter, Depends, File, HTTPException, Query, UploadFile, status
 from fastapi.responses import FileResponse
-from pydantic import BaseModel, Field
-from sqlalchemy import select
+from pydantic import BaseModel, Field, StringConstraints
+from sqlalchemy import or_, select
+from sqlalchemy.exc import IntegrityError
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from ..auth import get_current_user, get_current_user_or_cookie
@@ -20,7 +23,11 @@ router = APIRouter(prefix="/api/knowledge", tags=["knowledge"])
 
 
 class NameIn(BaseModel):
-    name: str = Field(min_length=1, max_length=128)
+    name: Annotated[str, StringConstraints(strip_whitespace=True, min_length=1, max_length=128)]
+
+
+class FolderMoveIn(BaseModel):
+    domain_id: int = Field(gt=0)
 
 
 class NoteIn(BaseModel):
@@ -54,9 +61,10 @@ async def get_tree(
     ).scalars().all()
     notes = (
         await db.execute(
-            select(KnowledgeNote).where(KnowledgeNote.user_id == user.id).order_by(KnowledgeNote.updated_at.desc())
+            select(KnowledgeNote.id, KnowledgeNote.folder_id, KnowledgeNote.title, KnowledgeNote.updated_at)
+            .where(KnowledgeNote.user_id == user.id).order_by(KnowledgeNote.updated_at.desc())
         )
-    ).scalars().all()
+    ).all()
     notes_by_folder: dict[int, list] = {}
     for n in notes:
         notes_by_folder.setdefault(n.folder_id, []).append(
@@ -74,6 +82,16 @@ async def get_tree(
 
 
 # ---------- domain ----------
+
+async def _commit_unique_name(db: AsyncSession, conflict: str) -> None:
+    try:
+        await db.commit()
+    except IntegrityError as exc:
+        await db.rollback()
+        if getattr(exc.orig, "sqlite_errorcode", None) == sqlite3.SQLITE_CONSTRAINT_UNIQUE:
+            raise HTTPException(status.HTTP_409_CONFLICT, conflict) from exc
+        raise
+
 
 @router.get("/recent")
 async def recent_notes(
@@ -119,20 +137,21 @@ async def recent_notes(
 async def create_domain(
     body: NameIn, user: User = Depends(get_current_user), db: AsyncSession = Depends(get_db)
 ):
-    exists = (
-        await db.execute(
-            select(KnowledgeDomain).where(
-                KnowledgeDomain.user_id == user.id, KnowledgeDomain.name == body.name
-            )
-        )
-    ).scalar_one_or_none()
-    if exists:
-        raise HTTPException(status.HTTP_409_CONFLICT, "同名领域已存在")
     d = KnowledgeDomain(user_id=user.id, name=body.name)
     db.add(d)
-    await db.commit()
+    await _commit_unique_name(db, "同名领域已存在")
     await db.refresh(d)
     return {"id": d.id, "name": d.name}
+
+
+@router.put("/domains/{domain_id}")
+async def rename_domain(
+    domain_id: int, body: NameIn, user: User = Depends(get_current_user), db: AsyncSession = Depends(get_db),
+):
+    domain = await _owned(db, KnowledgeDomain, domain_id, user)
+    domain.name = body.name
+    await _commit_unique_name(db, "同名领域已存在")
+    return {"ok": True}
 
 
 @router.delete("/domains/{domain_id}")
@@ -169,9 +188,20 @@ async def create_folder(
     await _owned(db, KnowledgeDomain, domain_id, user)
     f = KnowledgeFolder(user_id=user.id, domain_id=domain_id, name=body.name)
     db.add(f)
-    await db.commit()
+    await _commit_unique_name(db, "此领域下已有同名笔记本")
     await db.refresh(f)
     return {"id": f.id, "name": f.name}
+
+
+@router.put("/folders/{folder_id}")
+async def move_folder(
+    folder_id: int, body: FolderMoveIn, user: User = Depends(get_current_user), db: AsyncSession = Depends(get_db),
+):
+    folder = await _owned(db, KnowledgeFolder, folder_id, user)
+    await _owned(db, KnowledgeDomain, body.domain_id, user)
+    folder.domain_id = body.domain_id
+    await _commit_unique_name(db, "目标领域已有同名笔记本，请选择其他领域")
+    return {"ok": True}
 
 
 @router.delete("/folders/{folder_id}")
@@ -188,6 +218,45 @@ async def delete_folder(
 
 
 # ---------- note ----------
+
+@router.get("/search")
+async def search_notes(
+    q: str = Query(min_length=1, max_length=120),
+    user: User = Depends(get_current_user),
+    db: AsyncSession = Depends(get_db),
+):
+    term = q.strip()
+    if not term:
+        return []
+    title_match = KnowledgeNote.title.icontains(term, autoescape=True)
+    body_match = KnowledgeNote.content_md.icontains(term, autoescape=True)
+    rows = (await db.execute(
+        select(
+            KnowledgeNote.id, KnowledgeNote.folder_id, KnowledgeNote.title, KnowledgeNote.updated_at, KnowledgeNote.content_md,
+            KnowledgeFolder.name.label("folder"), KnowledgeDomain.name.label("domain"),
+        )
+        .join(KnowledgeFolder, KnowledgeNote.folder_id == KnowledgeFolder.id)
+        .join(KnowledgeDomain, KnowledgeFolder.domain_id == KnowledgeDomain.id)
+        .where(KnowledgeNote.user_id == user.id, or_(title_match, body_match))
+        .order_by(title_match.desc(), KnowledgeNote.updated_at.desc(), KnowledgeNote.id.desc())
+        .limit(40)
+    )).all()
+    results = []
+    for row in rows:
+        index = row.content_md.lower().find(term.lower())
+        start = max(0, index - 45)
+        end = start + 120
+        snippet = " ".join(row.content_md[start:end].split())
+        if start:
+            snippet = "…" + snippet
+        if len(row.content_md) > end:
+            snippet += "…"
+        results.append({
+            "id": row.id, "folder_id": row.folder_id, "title": row.title, "updated_at": row.updated_at,
+            "folder": row.folder, "domain": row.domain, "snippet": snippet,
+        })
+    return results
+
 
 @router.post("/notes")
 async def create_note(

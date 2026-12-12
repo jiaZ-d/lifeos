@@ -267,7 +267,7 @@ async def _delete_user_data(db: AsyncSession, user_id: int) -> None:
     from sqlalchemy import delete as sa_delete
 
     from ..models import (
-        Action, AutoPlanLog, DailySummary, Entry, Goal, LLMCache, PrivacySetting,
+        Action, AutoPlanLog, DailySummary, Entry, Goal, GrowthPreference, LLMCache, PrivacySetting,
         Projection, Report, Task, UserKeys,
     )
 
@@ -285,6 +285,7 @@ async def _delete_user_data(db: AsyncSession, user_id: int) -> None:
     await db.execute(sa_delete(PrivacySetting).where(PrivacySetting.user_id == user_id))
     await db.execute(sa_delete(AutoPlanLog).where(AutoPlanLog.user_id == user_id))
     await db.execute(sa_delete(UserKeys).where(UserKeys.user_id == user_id))
+    await db.execute(sa_delete(GrowthPreference).where(GrowthPreference.user_id == user_id))
     # try FTS cleanup (best effort)
     try:
         await db.execute(text("DELETE FROM entries_fts WHERE rowid IN (SELECT id FROM entries WHERE user_id = :u)"), {"u": user_id})

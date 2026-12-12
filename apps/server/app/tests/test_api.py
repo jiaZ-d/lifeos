@@ -101,11 +101,11 @@ async def test_private_entry_encrypted_at_rest(client):
     assert r.status_code == 200, r.text
     e = r.json()
     assert e["title"] is None and e["content"] is None  # plaintext nulled (clarify-3)
-    # unlock with correct pin
-    r = await client.get(f"/api/entries/unlock/{e['id']}?pin=abcdef", headers=h)
+    # unlock with correct pin (PIN in the body, never in the URL)
+    r = await client.post(f"/api/entries/unlock/{e['id']}", json={"pin": "abcdef"}, headers=h)
     assert r.json()["content"] == "不想被看到"
     # wrong pin
-    r = await client.get(f"/api/entries/unlock/{e['id']}?pin=000000", headers=h)
+    r = await client.post(f"/api/entries/unlock/{e['id']}", json={"pin": "000000"}, headers=h)
     assert r.status_code == 401
 
 
@@ -121,13 +121,26 @@ async def test_search_excludes_private(client):
         json={"categories": ["study"], "title": "秘密内容abc", "content": "隐藏的", "is_private": True, "pin": "abcdef"},
         headers=h,
     )
-    r = await client.get("/api/entries/search?q=公开笔记", headers=h)
+    r = await client.post("/api/entries/search", json={"q": "公开笔记"}, headers=h)
     assert len(r.json()["results"]) == 1
-    r = await client.get("/api/entries/search?q=秘密内容", headers=h)
+    r = await client.post("/api/entries/search", json={"q": "秘密内容"}, headers=h)
     assert r.json()["results"] == []  # private not in FTS
     # in-session decrypted search (clarify-5)
-    r = await client.get("/api/entries/search?q=秘密内容&pin=abcdef", headers=h)
+    r = await client.post("/api/entries/search", json={"q": "秘密内容", "pin": "abcdef"}, headers=h)
     assert len(r.json()["private_hits"]) == 1
+
+
+async def test_search_treats_punctuation_literally(client):
+    t = (await _register(client, "carol"))["token"]
+    h = {"Authorization": f"Bearer {t}"}
+    r = await client.post(
+        "/api/entries", json={"categories": ["study"], "title": "PMP-认证 备注", "content": "计划 2026-12 完成"}, headers=h
+    )
+    assert r.status_code == 200, r.text
+    for q, expected in (("PMP-认证", 1), ("2026-12", 1), ("备注", 1), ("50%", 0), ("PMP:认证", 0)):
+        r = await client.post("/api/entries/search", json={"q": q}, headers=h)
+        assert r.status_code == 200, (q, r.text)  # "-", ":" and "%" are text, never query syntax
+        assert len(r.json()["results"]) == expected, q
 
 
 async def test_scope_ai_intersection(client, monkeypatch):

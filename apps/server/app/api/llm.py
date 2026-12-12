@@ -6,11 +6,12 @@ import datetime as dt
 from fastapi import APIRouter, Depends, HTTPException, status
 from pydantic import BaseModel, Field
 from sqlalchemy import select
+from sqlalchemy.dialects.sqlite import insert as sqlite_insert
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from ..auth import get_admin_user, get_current_user
 from ..db import get_db
-from ..models import Action, Entry, Goal, Granularity, Task, User
+from ..models import Action, ActionStatus, Entry, Goal, Granularity, Task, User
 from ..services import llm, scope
 
 router = APIRouter(prefix="/api/llm", tags=["llm"])
@@ -90,27 +91,29 @@ class SummaryIn(BaseModel):
     force_refresh: bool = False
 
 
-async def build_daily_summary_text(db: AsyncSession, user: User, day: dt.date) -> tuple[str, dict]:
+async def build_daily_summary_text(
+    db: AsyncSession, user: User, day: dt.date, *, automatic: bool = False,
+) -> tuple[str, dict]:
     entries = (
         await db.execute(
             select(Entry).where(
                 Entry.user_id == user.id,
+                Entry.is_private.is_(False),
                 Entry.created_at >= dt.datetime.combine(day, dt.time.min).astimezone(),
                 Entry.created_at < dt.datetime.combine(day + dt.timedelta(days=1), dt.time.min).astimezone(),
             )
         )
     ).scalars().all()
-    # privacy: encrypted entries excluded; AI scope filter applies
-    allowed_ids = {e.id for e in await scope.ai_visible_entries(db, user.id)}
+    if not automatic:
+        entries = await scope.filter_ai_entries(db, user.id, entries)
     lines = [
         f"[{e.primary_category.value}] {(e.title or e.content or '')[:100]}"
         for e in entries
-        if e.id in allowed_ids and not e.is_private
     ]
     # 关联今日待办完成情况(需求:小结须包含已完成的待办)
     actions = (
         await db.execute(
-            select(Action).where(Action.user_id == user.id, Action.date == day)
+            select(Action).where(Action.user_id == user.id, Action.date == day, Action.status != "given_up")
         )
     ).scalars().all()
     done_actions = [a for a in actions if a.status.value == "done"]
@@ -124,36 +127,52 @@ async def build_daily_summary_text(db: AsyncSession, user: User, day: dt.date) -
     if debt_actions:
         todo_text += f"\n欠账 {len(debt_actions)} 项:" + "、".join(a.title for a in debt_actions[:5])
     text = f"{day.isoformat()} 的记录:\n" + ("\n".join(lines) if lines else "(今天还没有可总结的记录)") + f"\n\n{todo_text}"
-    meta = {"todos": {"total": len(actions), "done": len(done_actions), "debt": len(debt_actions)}, "entry_count": len(lines)}
+    meta = {
+        "todos": {"total": len(actions), "done": len(done_actions), "debt": len(debt_actions)},
+        "entry_count": len(lines),
+        # structured facts for the local (no-model) digest
+        "done_titles": [a.title for a in done_actions],
+        "open_count": sum(a.status == ActionStatus.open for a in actions),
+        "debt_count": len(debt_actions),
+        "entries": [[e.primary_category.value, (e.title or e.content or "")[:40]] for e in entries],
+    }
     return text, meta
 
 
-async def ensure_daily_summary(db: AsyncSession, user: User, day: dt.date, force: bool = False) -> dict:
-    """Return stored summary for the day; generate if missing (or force).
-    Used by the API and the 01:00 scheduler (previous-day job)."""
+async def ensure_daily_summary(
+    db: AsyncSession, user: User, day: dt.date, force: bool = False, *,
+    automatic: bool = False, require_activity: bool = False,
+) -> dict:
     from ..models import DailySummary
 
-    stored = (
-        await db.execute(
-            select(DailySummary).where(
-                DailySummary.user_id == user.id, DailySummary.summary_date == day
-            )
-        )
-    ).scalar_one_or_none()
+    query = select(DailySummary).where(DailySummary.user_id == user.id, DailySummary.summary_date == day)
+    stored = await db.scalar(query)
     if stored is not None and not force:
         return {"date": day.isoformat(), "summary": stored.content_md,
                 "ai_generated": stored.ai_generated, "regenerated": False}
-    text, meta = await build_daily_summary_text(db, user, day)
-    summary = await llm.generate_daily_summary(db, text)
-    if stored is None:
-        stored = DailySummary(user_id=user.id, summary_date=day, content_md=summary)
-        db.add(stored)
+    text, meta = await build_daily_summary_text(db, user, day, automatic=automatic)
+    if require_activity and not (meta["entry_count"] or meta["todos"]["total"]):
+        return {"regenerated": False}
+
+    if automatic:
+        summary = llm.local_daily_summary(meta)
+        ai_generated = False
     else:
-        stored.content_md = summary
-        stored.ai_generated = True
+        summary, ai_generated = await llm.generate_daily_summary(db, text, meta)
+    values = dict(content_md=summary, ai_generated=ai_generated)
+    insert = sqlite_insert(DailySummary).values(user_id=user.id, summary_date=day, **values)
+    columns = ["user_id", "summary_date"]
+    stmt = (
+        insert.on_conflict_do_update(index_elements=columns, set_={**values, "updated_at": dt.datetime.now().astimezone()})
+        if force else insert.on_conflict_do_nothing(index_elements=columns)
+    )
+    result = await db.execute(stmt)
     await db.commit()
-    return {"date": day.isoformat(), "summary": summary, "ai_generated": True,
-            "regenerated": True, **meta}
+    if not result.rowcount:
+        stored = await db.scalar(query)
+        summary, ai_generated = stored.content_md, stored.ai_generated
+    return {"date": day.isoformat(), "summary": summary, "ai_generated": ai_generated,
+            "regenerated": bool(result.rowcount), **meta}
 
 
 @router.post("/daily-summary")

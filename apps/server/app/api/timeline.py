@@ -41,6 +41,24 @@ def _period_range(day: dt.date, view: str) -> tuple[dt.date, dt.date]:
     return dt.date(day.year, 1, 1), dt.date(day.year + 1, 1, 1)
 
 
+WEEKDAY_CN = "一二三四五六日"
+
+
+def _period_label(start: dt.date, end: dt.date, view: str) -> str:
+    """Readable name for a `[start, end)` period (end is exclusive)."""
+    last = end - dt.timedelta(days=1)
+    if view == "day":
+        return f"{start.month} 月 {start.day} 日 周{WEEKDAY_CN[start.weekday()]}"
+    if view == "week":
+        same_year = start.year == last.year
+        left = f"{start.month}/{start.day}" if same_year else f"{start.year}/{start.month}/{start.day}"
+        right = f"{last.month}/{last.day}" if same_year else f"{last.year}/{last.month}/{last.day}"
+        return f"{left} – {right}"
+    if view == "month":
+        return f"{start.year} 年 {start.month} 月"
+    return f"{start.year} 年"
+
+
 def _neighbors(day: dt.date, view: str) -> tuple[dt.date, dt.date]:
     """Previous / next period anchor date for navigation."""
     step = {"day": 1, "week": 7, "month": 28, "year": 365}[view]
@@ -103,10 +121,11 @@ async def timeline(
     periods = [
         {
             "key": _period_key(a, view),
+            # people read dates, not ISO keys or English weekday abbreviations
             "label": {
-                "day": a.strftime("%m-%d %a"),
-                "week": f"{_period_key(a, 'week')} 周",
-                "month": a.strftime("%Y-%m"),
+                "day": f"{a.month}/{a.day} 周{WEEKDAY_CN[a.weekday()]}",
+                "week": f"{a.month}/{a.day} 当周",
+                "month": f"{a.year}/{a.month:02d}",
                 "year": f"{a.year} 年",
             }[view],
             "count": len(by_period.get(_period_key(a, view), [])),
@@ -162,6 +181,7 @@ async def timeline(
         "view": view,
         "anchor": day.isoformat(),
         "period_key": _period_key(day, view),
+        "period_label": _period_label(start, end, view),
         "range": [start.isoformat(), end.isoformat()],
         "prev": prev_a.isoformat(),
         "next": next_a.isoformat(),
@@ -248,16 +268,34 @@ async def _collect_facts(db: AsyncSession, user: User, start: dt.date, end: dt.d
     allowed = {e.id for e in await scope.ai_visible_entries(db, user.id)}
     cats: dict[str, int] = defaultdict(int)
     lines: list[str] = []
+    entries_brief: list[list[str]] = []
     for e in entries:
         if e.is_private or e.id not in allowed:
             continue
         cats[e.primary_category.value] += 1
-        lines.append(f"[{e.primary_category.value}] {(e.title or e.content or '')[:60]}")
+        title = (e.title or e.content or "")[:60]
+        lines.append(f"[{e.primary_category.value}] {title}")
+        entries_brief.append([e.primary_category.value, title])
+    actions = (
+        await db.execute(
+            select(Action).where(
+                Action.user_id == user.id,
+                Action.date >= start,
+                Action.date < end,
+                Action.status == ActionStatus.done,
+            )
+        )
+    ).scalars().all()
     return {
         "period": f"{view} {_period_key(start, view)}",
+        "period_label": _period_label(start, end, view),
         "category_counts": dict(cats),
         "total_entries": len(entries),
         "sample": "\n".join(lines[:40]),
+        # structured facts for the local (no-model) report
+        "entries": entries_brief,
+        "done_actions": len(actions),
+        "done_minutes": sum(a.minutes for a in actions),
     }
 
 
@@ -296,11 +334,7 @@ async def generate_report(
         content = data.get("report", "(生成失败,请重试)")
         degraded = False
     except llm.LLMUnavailable:
-        content = (
-            f"# {label} · {facts['period']}\n\n(AI 服务不可用,以下为记录摘录模板)\n\n"
-            f"- 分类统计:{facts['category_counts']}\n- 记录数:{facts['total_entries']}\n\n"
-            + "\n".join(f"- {l}" for l in facts["sample"].splitlines()[:10])
-        )
+        content = llm.local_period_report(label, facts)
         degraded = True
 
     # generate always overwrites stored version (user edited marker resets)
