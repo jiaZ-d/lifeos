@@ -632,12 +632,12 @@ button.tl-chip.current, button.tl-chip.current:hover:not(:disabled) { background
 }
 .settings-nav {
   display: grid; gap: 2px; align-content: start;
-  padding: var(--space-4) var(--space-3);
+  padding: var(--space-5) 0;
   background: var(--card-soft); border-right: 1px solid var(--border);
 }
 .settings-nav button {
-  display: flex; align-items: center; gap: var(--space-2); width: 100%;
-  padding: 9px 12px; border: 0; border-radius: var(--radius-sm);
+  display: flex; align-items: center; justify-content: flex-start; gap: var(--space-2); width: 100%;
+  padding: 9px var(--space-6); border: 0; border-radius: 0;
   background: transparent; color: var(--muted); font-size: var(--text-sm);
   font-weight: 500; text-align: left; cursor: pointer;
 }
