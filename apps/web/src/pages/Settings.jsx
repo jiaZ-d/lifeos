@@ -1,4 +1,5 @@
 import React, { useEffect, useRef, useState } from 'react'
+import { useLocation } from 'react-router-dom'
 import { api } from '../api.js'
 import { Page } from '../components/Page.jsx'
 import { ConfirmModal } from '../components/Modal.jsx'
@@ -23,6 +24,22 @@ function Section({ id, title, desc, children }) {
 }
 
 export default function Settings() {
+  const location = useLocation()
+  // 左侧列表即页签：点哪个分区只显示哪个分区；/settings#growth 这类链接自动切换
+  const [tab, setTab] = useState(() => {
+    const hash = location.hash.replace('#', '')
+    return SECTIONS.some(([id]) => id === hash) ? hash : 'growth'
+  })
+  useEffect(() => {
+    const hash = location.hash.replace('#', '')
+    if (SECTIONS.some(([id]) => id === hash)) setTab(hash)
+  }, [location.hash])
+
+  const selectTab = (id) => {
+    setTab(id)
+    window.history.replaceState(null, '', `#${id}`)
+  }
+
   const [privacy, setPrivacy] = useState([])
   const [pin, setPin] = useState({ old: '', new1: '', new2: '' })
   const [recovery, setRecovery] = useState('')
@@ -253,14 +270,18 @@ export default function Settings() {
       <div className="settings-layout">
         <nav className="settings-nav" aria-label="设置分区">
           {SECTIONS.map(([id, name]) => (
-            <a key={id} href={`#${id}`}><Icon name={SECTION_ICONS[id]} />{name}</a>
+            <button key={id} type="button" className={tab === id ? 'active' : ''}
+              aria-current={tab === id ? 'page' : undefined}
+              onClick={() => selectTab(id)}>
+              <Icon name={SECTION_ICONS[id]} />{name}
+            </button>
           ))}
         </nav>
 
         <div className="stack">
-          <GrowthSettings key={growthRevision} />
+          {tab === 'growth' && <GrowthSettings key={growthRevision} />}
 
-          <Section id="security" title="PIN 与私密数据加密">
+          {tab === 'security' && <Section id="security" title="PIN 与私密数据加密">
             <p className="muted">
               {pinStatus.exists
                 ? 'PIN 已设置。修改需输入当前 PIN；私密数据在改 PIN 后依然可解密。'
@@ -308,9 +329,9 @@ export default function Settings() {
               </>}
             </div>}
             <Notice notice={pinMsg} />
-          </Section>
+          </Section>}
 
-          <Section id="privacy" title="分类隐私与 AI 参与范围"
+          {tab === 'privacy' && <Section id="privacy" title="分类隐私与 AI 参与范围"
             desc="未勾选「AI 可用」的分类不会进入任何 LLM 推演或总结（与单条记录的授权取交集）。">
             {CATEGORIES.map(([k, label]) => {
               const p = privacy.find((x) => x.category === k) || {}
@@ -329,9 +350,9 @@ export default function Settings() {
               )
             })}
             <Notice notice={privacyMsg} />
-          </Section>
+          </Section>}
 
-          <Section id="ai" title="AI 配置（默认智谱 GLM）">
+          {tab === 'ai' && <Section id="ai" title="AI 配置（默认智谱 GLM）">
             {isAdmin ? (
               <>
                 <p className="muted">端点为 OpenAI 兼容协议，可切换 DeepSeek 等其他服务；配置保存在本机 <code>config/llm_config.json</code>。建议先填 API Key，再点「刷新模型」获取该账号可用的模型。</p>
@@ -408,9 +429,9 @@ export default function Settings() {
               </>
             )}
             <Notice notice={llmMsg} />
-          </Section>
+          </Section>}
 
-          <Section id="backup" title="数据备份"
+          {tab === 'backup' && <Section id="backup" title="数据备份"
             desc="备份包含当前账户的记录、目标、待办、知识库、附件和设置。请妥善保存文件。">
             <div className="row">
               <button type="button" onClick={exportData} disabled={backupBusy}><Icon name="download" />下载备份</button>
@@ -460,7 +481,7 @@ export default function Settings() {
                 <button type="button" className="ghost" onClick={syncNow} disabled={backupBusy}>立即备份并同步</button>
               </div>
             </>}
-          </Section>
+          </Section>}
         </div>
       </div>
 
