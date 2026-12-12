@@ -25,19 +25,23 @@ THRESHOLDS = (0, 100, 300, 700, 1500, 3000, 5000, 8000, 12000, 17000)
 POINTS_PER_ACTION = 10
 DAILY_CAP = 30
 DEFAULT_TITLES = tuple(f"等级 {number}" for number in range(1, len(THRESHOLDS) + 1))
+# Each preset carries its own name for the points currency (成长值/法力/魔力…).
 PRESETS = {
-    "default": ("系统默认", DEFAULT_TITLES),
-    "xianxia": ("仙侠", ("炼气", "筑基", "金丹", "元婴", "化神", "炼虚", "合体", "大乘", "地仙", "天仙")),
-    "fantasy": ("西幻", ("魔法学徒", "初级魔法师", "中级魔法师", "高级魔法师", "大魔法师", "魔导士", "魔导师", "大魔导师", "法圣", "法神")),
-    "wealth": ("财富", ("穷鬼", "千元户", "万元户", "十万元户", "百万富翁", "千万富翁", "亿万富翁", "十亿富豪", "百亿富豪", "千亿富豪")),
-    "career": ("职场", ("实习生", "职场新人", "业务骨干", "资深骨干", "主管", "经理", "高级经理", "总监", "副总裁", "总裁")),
+    "default": ("系统默认", DEFAULT_TITLES, "成长值"),
+    "xianxia": ("仙侠", ("炼气", "筑基", "金丹", "元婴", "化神", "炼虚", "合体", "大乘", "地仙", "天仙"), "法力"),
+    "fantasy": ("西幻", ("魔法学徒", "初级魔法师", "中级魔法师", "高级魔法师", "大魔法师", "魔导士", "魔导师", "大魔导师", "法圣", "法神"), "魔力"),
+    "wealth": ("财富", ("穷鬼", "千元户", "万元户", "十万元户", "百万富翁", "千万富翁", "亿万富翁", "十亿富豪", "百亿富豪", "千亿富豪"), "财富值"),
+    "career": ("职场", ("实习生", "职场新人", "业务骨干", "资深骨干", "主管", "经理", "高级经理", "总监", "副总裁", "总裁"), "绩效"),
 }
+DEFAULT_POINTS_LABEL = "成长值"
 
 
 class GrowthSelection(BaseModel):
     template: Literal["default", "xianxia", "fantasy", "wealth", "career", "custom"]
     custom_name: str = Field(default="我的模板", max_length=32)
     custom_titles: list[str] = Field(default_factory=list, max_length=len(THRESHOLDS))
+    # 仅自定义模板生效：愿望清单与进度里「成长值」的叫法
+    custom_points_label: str = Field(default="", max_length=16)
 
     @field_validator("custom_titles")
     @classmethod
@@ -57,8 +61,10 @@ async def get_growth(user: User = Depends(get_current_user), db: AsyncSession = 
     if template == "custom":
         padded = custom_titles + [""] * (len(DEFAULT_TITLES) - len(custom_titles))
         titles = [title or fallback for title, fallback in zip(padded, DEFAULT_TITLES)]
+        points_label = (preference.custom_points_label if preference else None) or DEFAULT_POINTS_LABEL
     else:
         titles = PRESETS.get(template, PRESETS["default"])[1]
+        points_label = PRESETS.get(template, PRESETS["default"])[2]
 
     days = (await db.execute(
         select(Action.growth_earned_on, func.count()).where(
@@ -78,7 +84,11 @@ async def get_growth(user: User = Depends(get_current_user), db: AsyncSession = 
         "template": template,
         "custom_name": custom_name,
         "custom_titles": custom_titles,
-        "presets": [{"id": key, "name": name, "titles": names} for key, (name, names) in PRESETS.items()],
+        "presets": [
+            {"id": key, "name": name, "titles": names, "points_label": label}
+            for key, (name, names, label) in PRESETS.items()
+        ],
+        "points_label": points_label,
         "thresholds": THRESHOLDS,
         "points": points,
         # 可支配成长值 = 累计成长值 - 已兑换的奖励；称号等级仍按累计值计算
@@ -114,7 +124,11 @@ async def save_growth(
         changes.update(
             custom_name=selection.custom_name.strip() or "我的模板",
             custom_titles=selection.custom_titles,
+            custom_points_label=selection.custom_points_label.strip()[:16] or None,
         )
+    else:
+        # 预设模板的叫法固定，清掉可能残留的自定义叫法
+        changes["custom_points_label"] = None
     stmt = insert(GrowthPreference).values(user_id=user.id, **changes)
     await db.execute(stmt.on_conflict_do_update(index_elements=[GrowthPreference.user_id], set_=changes))
     await db.commit()

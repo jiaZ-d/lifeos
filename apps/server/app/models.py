@@ -61,6 +61,8 @@ class GrowthPreference(Base):
     template: Mapped[str] = mapped_column(String(16), default="default")
     custom_name: Mapped[str] = mapped_column(String(32), default="我的模板")
     custom_titles: Mapped[list[str]] = mapped_column(JSON, default=list)
+    # 自定义模板里「成长值」的叫法（如「法力」「灵石」）；空则回落到「成长值」
+    custom_points_label: Mapped[str | None] = mapped_column(String(16), nullable=True)
 
 
 class EntryCategory(str, enum.Enum):

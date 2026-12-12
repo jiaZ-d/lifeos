@@ -10,6 +10,7 @@ export function GrowthPicker({ growth, onboarding = false, onSaved, onDismiss })
   const [template, setTemplate] = useState(growth.template || 'default')
   const [name, setName] = useState(growth.custom_name || '我的模板')
   const [titles, setTitles] = useState(growth.custom_titles || [])
+  const [label, setLabel] = useState(growth.custom_points_label || '')
   const [copyFrom, setCopyFrom] = useState('')
   const [busy, setBusy] = useState(false)
   const [feedback, setFeedback] = useState(null) // { text, error? }
@@ -21,6 +22,10 @@ export function GrowthPicker({ growth, onboarding = false, onSaved, onDismiss })
     ? defaultTitles.map((fallback, index) => titles[index]?.trim() || fallback)
     : selectedPreset?.titles || defaultTitles
   const customInUse = (growth.custom_titles || []).some(Boolean)
+  // 「成长值」的叫法跟随所选模板：预设固定（仙侠=法力、西幻=魔力…），自定义可编辑
+  const previewLabel = template === 'custom'
+    ? (label.trim() || '成长值')
+    : selectedPreset?.points_label || growth.points_label || '成长值'
 
   const save = async (selected = template) => {
     setBusy(true)
@@ -28,7 +33,11 @@ export function GrowthPicker({ growth, onboarding = false, onSaved, onDismiss })
     try {
       const result = await api.put('/api/growth', {
         template: selected,
-        ...(selected === 'custom' && { custom_name: name, custom_titles: defaultTitles.map((_, i) => titles[i] || '') }),
+        ...(selected === 'custom' && {
+          custom_name: name,
+          custom_titles: defaultTitles.map((_, i) => titles[i] || ''),
+          custom_points_label: label.trim().slice(0, 16),
+        }),
       })
       onSaved?.(result)
       if (!onboarding) setFeedback({ text: '已保存成长等级模板。' })
@@ -63,12 +72,15 @@ export function GrowthPicker({ growth, onboarding = false, onSaved, onDismiss })
           <span className="sample">{customInUse ? `${growth.custom_name}：${previewTitles[0]} → …` : '从空白或复制开始'}</span>
         </button>
       </div>
-      <p className="muted">当前预览 <strong>{previewTitles[growth.level - 1]}</strong> · {growth.points.toLocaleString()} 成长值</p>
+      <p className="muted">当前预览 <strong>{previewTitles[growth.level - 1]}</strong> · {growth.points.toLocaleString()} {previewLabel}</p>
       {template === 'custom' && (
         <fieldset className="growth-editor" disabled={busy}>
           <legend>编辑称号</legend>
           <div className="growth-editor-tools">
             <Field label="模板名称"><input value={name} maxLength={32} onChange={(event) => setName(event.target.value)} /></Field>
+            <Field label="成长值叫法" hint="用来代替「成长值」，留空显示「成长值」">
+              <input placeholder="成长值" maxLength={16} value={label} onChange={(event) => setLabel(event.target.value)} />
+            </Field>
             <Field label="复制预制模板">
               <select value={copyFrom} onChange={(event) => setCopyFrom(event.target.value)}>
                 <option value="">选择模板</option>
@@ -96,7 +108,7 @@ export function GrowthPicker({ growth, onboarding = false, onSaved, onDismiss })
         <summary><Icon name="chevronDown" className="chevron" />查看等级与升级门槛</summary>
         <ul>
           {previewTitles.map((title, index) => (
-            <li key={index}><span>{title}</span><small>{growth.thresholds[index].toLocaleString()} 成长值</small></li>
+            <li key={index}><span>{title}</span><small>{growth.thresholds[index].toLocaleString()} {previewLabel}</small></li>
           ))}
         </ul>
       </details>
@@ -184,10 +196,12 @@ export function GrowthSettings({ bare = false }) {
     }
   }
 
+  // 愿望清单里的「成长值」叫法跟随当前模板（仙侠=法力、西幻=魔力…）
+  const pointsLabel = growth?.points_label || '成长值'
   return (
     <section className={`settings-section ${bare ? '' : 'card'}`} id="growth" aria-labelledby="growth-settings-title">
       <div className="section-heading"><h2 id="growth-settings-title">成长等级</h2></div>
-      <p className="muted">更换称号模板会保留成长值。财富和职场称号仅用于展示进度。</p>
+      <p className="muted">更换称号模板会保留{pointsLabel}。财富和职场称号仅用于展示进度。</p>
       {growth && <p className="muted">完成一条待办获得 {growth.points_per_action} 点，每天最多 {growth.daily_cap} 点；连续完成还能累积连续天数。</p>}
       <Notice notice={error} />
       {growth && <GrowthPicker growth={growth} onSaved={setGrowth} />}
@@ -240,12 +254,12 @@ export function GrowthSettings({ bare = false }) {
 
       <h3 className="sub-heading">愿望清单</h3>
       {rewards && <p className="muted">
-        可支配成长值 <b>{rewards.available}</b>（累计成长值 − 已兑换，兑换不影响称号等级）。
+        可支配{pointsLabel} <b>{rewards.available}</b>（累计{pointsLabel} − 已兑换，兑换不影响称号等级）。
       </p>}
       {(rewards?.rewards ?? []).map((reward) => (
         <div className="list-item" key={reward.id}>
           <div className="list-copy">
-            <div className="row"><b>{reward.title}</b><span className="badge">{reward.cost} 成长值</span></div>
+            <div className="row"><b>{reward.title}</b><span className="badge">{reward.cost} {pointsLabel}</span></div>
             {reward.redeemed_count > 0 && <div className="muted">已兑换 {reward.redeemed_count} 次</div>}
           </div>
           {reward.redeemed_count === 0 ? <div className="row">
@@ -257,7 +271,7 @@ export function GrowthSettings({ bare = false }) {
           </div> : <span className="badge green">已兑换</span>}
         </div>
       ))}
-      {rewards && !rewards.rewards.length && <p className="muted">还没有愿望。添加一个奖励，攒够成长值就兑现它。</p>}
+      {rewards && !rewards.rewards.length && <p className="muted">还没有愿望。添加一个奖励，攒够{pointsLabel}就兑现它。</p>}
       <div className="row">
         <button type="button" className="ghost" onClick={() => { setRewardForm({ title: '', cost: 100 }); setRewardOpen(true) }}>
           <Icon name="plus" />添加愿望
@@ -268,7 +282,7 @@ export function GrowthSettings({ bare = false }) {
         onSubmit={submitReward} onClose={() => setRewardOpen(false)}>
         <Field label="愿望"><input autoFocus required maxLength={128} value={rewardForm.title}
           onChange={(event) => setRewardForm({ ...rewardForm, title: event.target.value })} /></Field>
-        <Field label="所需成长值" hint="完成待办攒到这个数就能兑换">
+        <Field label={`所需${pointsLabel}`} hint="完成待办攒到这个数就能兑换">
           <input type="number" min="1" max="999999" value={rewardForm.cost}
             onChange={(event) => setRewardForm({ ...rewardForm, cost: event.target.value })} />
         </Field>
@@ -277,7 +291,7 @@ export function GrowthSettings({ bare = false }) {
       <ConfirmModal
         open={confirm?.kind === 'redeem'}
         title={confirm ? `兑换「${confirm.reward.title}」？` : ''}
-        body={confirm ? `将消耗 ${confirm.reward.cost} 可支配成长值。` : ''}
+        body={confirm ? `将消耗 ${confirm.reward.cost} 可支配${pointsLabel}。` : ''}
         confirm="兑换"
         onConfirm={redeem}
         onCancel={() => setConfirm(null)} />

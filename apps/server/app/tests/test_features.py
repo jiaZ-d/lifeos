@@ -352,3 +352,36 @@ async def test_custom_achievements_crud(client):
     assert r.status_code == 200
     badges = (await client.get("/api/growth/achievements", headers=headers)).json()
     assert all(b["key"] != f"custom-{custom_id}" for b in badges)
+
+
+# ---------- 成长值叫法随模板 ----------
+
+
+async def test_points_label_follows_template(client):
+    account = await _register(client)
+    headers = _auth(account["token"])
+
+    # 默认模板叫「成长值」；预设列表各带固定叫法
+    body = (await client.get("/api/growth", headers=headers)).json()
+    assert body["points_label"] == "成长值"
+    presets = {p["id"]: p["points_label"] for p in body["presets"]}
+    assert presets["xianxia"] == "法力" and presets["fantasy"] == "魔力"
+    assert presets["wealth"] == "财富值" and presets["career"] == "绩效"
+
+    # 切换模板后叫法跟随
+    r = await client.put("/api/growth", json={"template": "xianxia"}, headers=headers)
+    assert r.status_code == 200, r.text
+    assert r.json()["points_label"] == "法力"
+    r = await client.put("/api/growth", json={"template": "fantasy"}, headers=headers)
+    assert r.json()["points_label"] == "魔力"
+
+    # 自定义模板可自定叫法；留空回落「成长值」；切回预设后清除自定义叫法
+    r = await client.put("/api/growth",
+                         json={"template": "custom", "custom_points_label": "灵石"}, headers=headers)
+    assert r.status_code == 200, r.text
+    assert r.json()["points_label"] == "灵石"
+    r = await client.put("/api/growth",
+                         json={"template": "custom", "custom_points_label": "  "}, headers=headers)
+    assert r.json()["points_label"] == "成长值"
+    r = await client.put("/api/growth", json={"template": "career"}, headers=headers)
+    assert r.json()["points_label"] == "绩效"

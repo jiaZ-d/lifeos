@@ -184,15 +184,15 @@ export default function Today() {
             {growth.streak_days > 0 && <span className="streak"><Icon name="flame" size={14} />连续 {growth.streak_days} 天</span>}
           </div>
           {growth.next_points != null && <>
-            <div className="progress" role="img" aria-label={`距下一等级还差 ${(growth.next_points - growth.points).toLocaleString()} 成长值`}>
+            <div className="progress" role="img" aria-label={`距下一等级还差 ${(growth.next_points - growth.points).toLocaleString()} ${growth.points_label}`}>
               <div style={{ width: `${Math.min(100, growth.points / growth.next_points * 100)}%` }} />
             </div>
             <div className="meta">
-              <span>{growth.points.toLocaleString()} / {growth.next_points.toLocaleString()} 成长值</span>
+              <span>{growth.points.toLocaleString()} / {growth.next_points.toLocaleString()} {growth.points_label}</span>
               <span>今日 {growth.today_points} / {growth.daily_cap} 点</span>
             </div>
           </>}
-          {growth.next_points == null && <div className="meta"><span>{growth.points.toLocaleString()} 成长值 · 已到最高称号</span><span>今日 {growth.today_points} / {growth.daily_cap} 点</span></div>}
+          {growth.next_points == null && <div className="meta"><span>{growth.points.toLocaleString()} {growth.points_label} · 已到最高称号</span><span>今日 {growth.today_points} / {growth.daily_cap} 点</span></div>}
           <Link to="/settings#growth">成长等级设置 →</Link>
         </div>}
       </section>

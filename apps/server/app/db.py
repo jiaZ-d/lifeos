@@ -54,3 +54,6 @@ async def init_db() -> None:
             await conn.execute(text("ALTER TABLE actions ADD COLUMN growth_earned_on DATE"))
         if not _has_column(action_cols, "recurrence"):
             await conn.execute(text("ALTER TABLE actions ADD COLUMN recurrence VARCHAR(16)"))
+        growth_cols = (await conn.execute(text("PRAGMA table_info(growth_preferences)"))).fetchall()
+        if growth_cols and not _has_column(growth_cols, "custom_points_label"):
+            await conn.execute(text("ALTER TABLE growth_preferences ADD COLUMN custom_points_label VARCHAR(16)"))
