@@ -9,8 +9,9 @@ import { Notice } from '../components/Feedback.jsx'
 import { GrowthSettings } from '../components/GrowthPicker.jsx'
 import { CATEGORIES } from '../lib/format.js'
 
-const SECTIONS = [['growth', '成长等级'], ['security', 'PIN 与加密'], ['privacy', '分类隐私'], ['ai', 'AI 配置'], ['backup', '数据备份']]
-const SECTION_ICONS = { growth: 'flag', security: 'lock', privacy: 'eye', ai: 'sparkle', backup: 'download' }
+const SECTIONS = [['growth', '成长等级'], ['security', 'PIN 与加密'], ['privacy', '分类隐私'], ['ai', 'AI 配置'], ['tokens', 'API 令牌'], ['backup', '数据备份']]
+const SECTION_ICONS = { growth: 'flag', security: 'lock', privacy: 'eye', ai: 'sparkle', tokens: 'lock', backup: 'download' }
+const AUDIT_CN = { ok: '成功', denied: '未授权', error: '失败' }
 const THINKING_CN = { default: '默认', off: '关闭', low: '低', medium: '中', high: '高' }
 
 function Section({ id, title, desc, children }) {
@@ -64,6 +65,14 @@ export default function Settings() {
   const [webdavPassword, setWebdavPassword] = useState('')
   const [growthRevision, setGrowthRevision] = useState(0)
   const [confirm, setConfirm] = useState(null)
+  // API 令牌与 MCP 审计（进入页签时加载）
+  const [tokens, setTokens] = useState(null)
+  const [auditLogs, setAuditLogs] = useState(null)
+  const [tokenName, setTokenName] = useState('')
+  const [newToken, setNewToken] = useState(null) // { token, name } 明文只展示一次
+  const [revokeTarget, setRevokeTarget] = useState(null)
+  const [tokensBusy, setTokensBusy] = useState(false)
+  const [tokensMsg, setTokensMsg] = useState(null) // { text, error? }
 
   const load = async () => {
     setPrivacy(await api.get('/api/entries/privacy'))
@@ -87,6 +96,47 @@ export default function Settings() {
     }
   }
   useEffect(() => { load().catch((error) => setLlmMsg({ text: `设置加载失败：${error.message}`, error: true })) }, [])
+
+  const loadTokens = async () => {
+    const [list, audit] = await Promise.all([api.get('/api/tokens'), api.get('/api/tokens/audit')])
+    setTokens(list)
+    setAuditLogs(audit)
+  }
+  useEffect(() => {
+    if (tab === 'tokens') loadTokens().catch((error) => setTokensMsg({ text: error.message, error: true }))
+  }, [tab])
+
+  const createToken = async () => {
+    setTokensBusy(true)
+    setTokensMsg(null)
+    try {
+      const created = await api.post('/api/tokens', { name: tokenName.trim() || '未命名令牌' })
+      setNewToken(created)
+      setTokenName('')
+      await loadTokens()
+    } catch (error) {
+      setTokensMsg({ text: error.message, error: true })
+    } finally {
+      setTokensBusy(false)
+    }
+  }
+
+  const revokeToken = async () => {
+    const target = revokeTarget
+    setRevokeTarget(null)
+    if (!target) return
+    setTokensBusy(true)
+    try {
+      await api.del(`/api/tokens/${target.id}`)
+      setNewToken(null)
+      await loadTokens()
+      setTokensMsg({ text: `已吊销「${target.name}」，使用该令牌的客户端立即失效。` })
+    } catch (error) {
+      setTokensMsg({ text: error.message, error: true })
+    } finally {
+      setTokensBusy(false)
+    }
+  }
 
   const setupPin = async () => {
     if (pin.new1 !== pin.new2) return setPinMsg({ text: '两次新 PIN 不一致', error: true })
@@ -429,6 +479,85 @@ export default function Settings() {
               </>
             )}
             <Notice notice={llmMsg} />
+          </Section>}
+
+          {tab === 'tokens' && <Section id="tokens" title="API 令牌与审计"
+            desc="为 MCP 等外部工具生成集成令牌（明文只在生成时显示一次，服务端只存哈希）；MCP 的每次工具调用都会记录审计日志，未授权尝试也会被记录。">
+            <div className="field-grid">
+              <Field label="令牌名称" hint="用于区分用途，如 Claude Desktop、Cursor" className="wide">
+                <input value={tokenName} maxLength={64} placeholder="用途名称" autoComplete="off"
+                  onChange={(event) => setTokenName(event.target.value)} />
+              </Field>
+            </div>
+            <div className="row">
+              <button type="button" onClick={createToken} disabled={tokensBusy}><Icon name="plus" />生成令牌</button>
+            </div>
+            {newToken && <div className="panel-soft">
+              <b>令牌已生成，请立即复制保存（关闭后将无法再次查看）</b>
+              <code className="token-plain">{newToken.token}</code>
+              <p className="muted">在 MCP 客户端中作为 Authorization: Bearer 请求头使用。</p>
+              <div className="row">
+                <button type="button" className="ghost" disabled={tokensBusy}
+                  onClick={() => navigator.clipboard?.writeText(newToken.token)
+                    .then(() => setTokensMsg({ text: '已复制到剪贴板。' }))
+                    .catch(() => setTokensMsg({ text: '复制失败，请手动选中复制。', error: true }))}>复制令牌</button>
+                <button type="button" className="text-button" onClick={() => setNewToken(null)} disabled={tokensBusy}>我已保存</button>
+              </div>
+            </div>}
+            {tokens?.length > 0 && <>
+              <h3 className="sub-heading">已生成的令牌</h3>
+              {tokens.map((item) => (
+                <div className="list-item" key={item.id}>
+                  <div className="list-copy">
+                    <div className="row">
+                      <b>{item.name}</b>
+                      <span className="badge">{item.prefix}…</span>
+                      {item.revoked && <span className="badge red">已吊销</span>}
+                    </div>
+                    <div className="muted">
+                      创建于 {item.created_at.slice(0, 19).replace('T', ' ')}
+                      {item.last_used_at ? ` · 最近使用 ${item.last_used_at.slice(0, 19).replace('T', ' ')}` : ' · 从未使用'}
+                    </div>
+                  </div>
+                  {!item.revoked && <button type="button" className="text-button destructive"
+                    disabled={tokensBusy} onClick={() => setRevokeTarget(item)}>吊销</button>}
+                </div>
+              ))}
+            </>}
+            {tokens && !tokens.length && <p className="muted">
+              还没有集成令牌。MCP 也可以直接使用登录令牌（7 天有效），但为每个工具生成独立令牌更安全——可随时吊销。
+            </p>}
+            <div className="row">
+              <h3 className="sub-heading">MCP 审计日志</h3>
+              <button type="button" className="text-button" disabled={tokensBusy}
+                onClick={() => loadTokens().catch((error) => setTokensMsg({ text: error.message, error: true }))}>刷新</button>
+            </div>
+            <p className="muted">
+              记录每次 MCP 工具调用的工具名、结果、来源 IP 与参数摘要，未授权尝试也在其中。
+              {isAdmin ? '作为管理员，你还能看到其他账户的调用与未授权尝试。' : ''}
+            </p>
+            {auditLogs?.length > 0 && <table className="audit-table">
+              <thead>
+                <tr><th>时间</th><th>工具</th><th>结果</th><th>来源</th><th>参数摘要</th></tr>
+              </thead>
+              <tbody>
+                {auditLogs.map((log) => (
+                  <tr key={log.id}>
+                    <td>{log.created_at.slice(5, 16).replace('T', ' ')}</td>
+                    <td>{log.tool}</td>
+                    <td><span className={`badge ${log.status === 'ok' ? 'green' : 'red'}`}>{AUDIT_CN[log.status] || log.status}</span></td>
+                    <td>{log.client_ip}</td>
+                    <td className="audit-args">{log.args_summary}</td>
+                  </tr>
+                ))}
+              </tbody>
+            </table>}
+            {auditLogs && !auditLogs.length && <p className="muted">还没有 MCP 调用记录。</p>}
+            <Notice notice={tokensMsg} />
+            <ConfirmModal open={revokeTarget !== null}
+              title={revokeTarget ? `吊销「${revokeTarget.name}」？` : ''}
+              body="吊销后使用该令牌的客户端将立即失去访问能力；使用登录令牌的会话不受影响。"
+              confirm="吊销" danger onConfirm={revokeToken} onCancel={() => setRevokeTarget(null)} />
           </Section>}
 
           {tab === 'backup' && <Section id="backup" title="数据备份"

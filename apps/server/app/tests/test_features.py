@@ -408,3 +408,63 @@ async def test_custom_achievement_points_metric(client):
     badge = badges["法力大师"]
     assert badge["value"] == 30 and badge["achieved"] is True
     assert badge["desc"].startswith("累计法力")
+
+
+# ---------- API 令牌管理与 MCP 审计 ----------
+
+
+async def test_api_tokens_and_audit(client):
+    account = await _register(client)
+    headers = _auth(account["token"])
+
+    # 生成令牌：明文只返回一次，列表只有前缀
+    r = await client.post("/api/tokens", json={"name": "Claude Desktop"}, headers=headers)
+    assert r.status_code == 200, r.text
+    body = r.json()
+    plain = body["token"]
+    assert plain.startswith("lfp_") and body["name"] == "Claude Desktop"
+    tokens = (await client.get("/api/tokens", headers=headers)).json()
+    assert len(tokens) == 1 and tokens[0]["prefix"] in plain
+    assert plain not in json.dumps(tokens)
+
+    # API 令牌可以调用 MCP，且列表回写 last_used_at
+    r = await client.post("/mcp",
+                          json={"jsonrpc": "2.0", "id": 1, "method": "tools/call",
+                                "params": {"name": "add_todo", "arguments": {"title": "令牌创建的待办"}}},
+                          headers={"Authorization": f"Bearer {plain}"})
+    assert r.json()["result"]["isError"] is False
+    tokens = (await client.get("/api/tokens", headers=headers)).json()
+    assert tokens[0]["last_used_at"] is not None
+
+    # 审计记录了本次调用（管理员可见；首次注册账户即管理员）
+    audit = (await client.get("/api/tokens/audit", headers=headers)).json()
+    entry = next(a for a in audit if a["tool"] == "add_todo")
+    assert entry["status"] == "ok" and entry["user_id"] is not None
+    assert "令牌创建的待办" in entry["args_summary"]
+
+    # 吊销后令牌立即失效，但登录 JWT 仍然可用
+    r = await client.delete(f"/api/tokens/{tokens[0]['id']}", headers=headers)
+    assert r.status_code == 200
+    r = await client.post("/mcp",
+                          json={"jsonrpc": "2.0", "id": 2, "method": "tools/call",
+                                "params": {"name": "list_today_todos", "arguments": {}}},
+                          headers={"Authorization": f"Bearer {plain}"})
+    body = r.json()
+    assert body["result"]["isError"] is True and "未授权" in body["result"]["content"][0]["text"]
+    r = await client.post("/mcp",
+                          json={"jsonrpc": "2.0", "id": 3, "method": "tools/call",
+                                "params": {"name": "list_today_todos", "arguments": {}}},
+                          headers=headers)
+    assert r.json()["result"]["isError"] is False
+
+    # 未授权尝试也进审计（user_id 为空，管理员可见）
+    audit = (await client.get("/api/tokens/audit", headers=headers)).json()
+    denied = [a for a in audit if a["status"] == "denied" and a["user_id"] is None]
+    assert len(denied) >= 1
+
+    # 其他用户看不到本账户的令牌与审计
+    other = await _register(client, username="bob")
+    r = await client.get("/api/tokens", headers=_auth(other["token"]))
+    assert r.json() == []
+    r = await client.delete(f"/api/tokens/{tokens[0]['id']}", headers=_auth(other["token"]))
+    assert r.status_code == 404

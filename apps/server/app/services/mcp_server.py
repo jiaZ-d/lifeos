@@ -1,9 +1,11 @@
 """LifeOS 的 MCP（Model Context Protocol）服务端。
 
-通过 Streamable-HTTP 暴露一组只读为主、少量写入的工具，鉴权复用登录 JWT
-（Authorization: Bearer <token>）。协议层是精简实现：支持 initialize /
-notifications/initialized / tools/list / tools/call / ping，无会话状态，
-JSON 响应——满足 Streamable HTTP 规范中"服务器可返回 application/json"的分支。
+通过 Streamable-HTTP 暴露一组只读为主、少量写入的工具。鉴权接受两类凭证：
+登录 JWT 或设置页生成的 API 集成令牌（Authorization: Bearer <token>）。
+每次 tools/call 都写入审计日志（未授权尝试也记录，user_id 为空）。
+协议层是精简实现：支持 initialize / notifications/initialized / tools/list /
+tools/call / ping，无会话状态，JSON 响应——满足 Streamable HTTP 规范中
+"服务器可返回 application/json"的分支。
 """
 from __future__ import annotations
 
@@ -13,15 +15,17 @@ from typing import Any
 
 from fastapi import APIRouter, Request
 from fastapi.responses import JSONResponse, Response
-from sqlalchemy import func, select
+from sqlalchemy import func, select, update
 
-from ..auth import decode_token
-from ..models import Action, ActionStatus, User
+from ..auth import API_TOKEN_PREFIX, decode_token, hash_api_token
+from ..models import Action, ActionStatus, ApiToken, McpAuditLog, User
 
 router = APIRouter()
 
 PROTOCOL_VERSION = "2025-06-18"
 SERVER_INFO = {"name": "LifeOS", "version": "1.0.0"}
+
+UNAUTH_MESSAGE = "未授权：请在 MCP 客户端配置 LifeOS 的登录令牌（Bearer token）"
 
 
 class ToolError(Exception):
@@ -99,18 +103,56 @@ def _tool_defs() -> list[dict[str, Any]]:
     ]
 
 
-async def _user_from_auth(request: Request, db) -> User | None:
+async def _user_from_auth(request: Request, db) -> tuple[User | None, ApiToken | None]:
+    """解析 Bearer 凭证：lfp_ 开头视为 API 集成令牌（查哈希、须未吊销），
+    其余按登录 JWT 处理。返回 (用户, 令牌记录)；令牌记录用于回写 last_used_at。"""
     header = request.headers.get("authorization", "")
     if not header.lower().startswith("bearer "):
-        return None
+        return None, None
+    raw = header[7:].strip()
+    if raw.startswith(API_TOKEN_PREFIX):
+        row = (await db.execute(
+            select(ApiToken).where(
+                ApiToken.token_hash == hash_api_token(raw), ApiToken.revoked_at.is_(None)
+            )
+        )).scalar()
+        if row is None:
+            return None, None
+        return await db.get(User, row.user_id), row
     try:
-        user_id = decode_token(header[7:].strip())
+        user_id = decode_token(raw)
     except Exception:
-        return None
-    return await db.get(User, user_id)
+        return None, None
+    return await db.get(User, user_id), None
 
 
-async def _run_tool(name: str, args: dict[str, Any], request: Request) -> Any:
+def _audit_summary(name: str, args: dict[str, Any]) -> str:
+    try:
+        text = json.dumps(args, ensure_ascii=False)
+    except Exception:
+        text = str(args)
+    return text[:400]
+
+
+async def _write_audit(user_id: int | None, tool: str, status: str, summary: str, request: Request) -> None:
+    """每次 tools/call 落一条审计；失败只打日志，不影响调用本身。"""
+    import logging
+
+    from .. import db as appdb
+
+    ip = request.client.host if request.client else "unknown"
+    try:
+        async with appdb.SessionLocal() as db:
+            db.add(McpAuditLog(
+                user_id=user_id, tool=tool[:64], status=status,
+                args_summary=summary, client_ip=ip[:64],
+            ))
+            await db.commit()
+    except Exception as exc:  # noqa: BLE001 — 审计失败不阻断业务
+        logging.getLogger("lifeos.mcp").warning("审计写入失败: %s", exc)
+
+
+async def _run_tool(name: str, args: dict[str, Any], user: User) -> Any:
     # 延迟引用 appdb：测试夹具会重绑 SessionLocal，模块级导入会绑死旧引擎
     from .. import db as appdb
     from ..api import entries as entries_router
@@ -118,10 +160,6 @@ async def _run_tool(name: str, args: dict[str, Any], request: Request) -> Any:
     from ..api import tasks as tasks_router
 
     async with appdb.SessionLocal() as db:
-        user = await _user_from_auth(request, db)
-        if user is None:
-            raise ToolError("未授权：请在 MCP 客户端配置 LifeOS 的登录令牌（Bearer token）")
-
         if name == "list_today_todos":
             day = args.get("date") or dt.date.today()
             actions = (await db.execute(
@@ -226,12 +264,33 @@ async def mcp_endpoint(request: Request):
         params = body.get("params") or {}
         name = params.get("name", "")
         args = params.get("arguments") or {}
+        summary = _audit_summary(name, args)
+        from .. import db as appdb
+
+        async with appdb.SessionLocal() as auth_db:
+            user, token_row = await _user_from_auth(request, auth_db)
+        if user is None:
+            await _write_audit(None, name, "denied", summary, request)
+            return _rpc(message_id, {"content": [{"type": "text", "text": UNAUTH_MESSAGE}], "isError": True})
+        if token_row is not None:
+            try:
+                async with appdb.SessionLocal() as udb:
+                    await udb.execute(
+                        update(ApiToken).where(ApiToken.id == token_row.id)
+                        .values(last_used_at=dt.datetime.now().astimezone())
+                    )
+                    await udb.commit()
+            except Exception:  # noqa: BLE001 — 统计失败不影响调用
+                pass
         try:
-            result = await _run_tool(name, args, request)
+            result = await _run_tool(name, args, user)
         except ToolError as exc:
+            await _write_audit(user.id, name, "error", summary, request)
             return _rpc(message_id, {"content": [{"type": "text", "text": str(exc)}], "isError": True})
         except Exception as exc:  # noqa: BLE001 — 工具层异常统一转为 MCP 错误结果
+            await _write_audit(user.id, name, "error", summary, request)
             return _rpc(message_id, {"content": [{"type": "text", "text": f"执行失败：{exc}"}], "isError": True})
+        await _write_audit(user.id, name, "ok", summary, request)
         return _rpc(message_id, {
             "content": [{"type": "text", "text": json.dumps(result, ensure_ascii=False, default=str)}],
             "isError": False,

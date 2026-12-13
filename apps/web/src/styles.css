@@ -650,6 +650,17 @@ button.tl-chip.current, button.tl-chip.current:hover:not(:disabled) { background
 .settings-pane { padding: var(--space-5) var(--space-6); min-width: 0; }
 .settings-section > * + * { margin-top: var(--space-3); }
 .settings-section > .sub-heading + * { margin-top: 6px; }
+/* API 令牌页签：明文一次性展示与审计表 */
+.token-plain {
+  font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+  font-size: var(--text-sm); word-break: break-all;
+  padding: 8px 10px; border: 1px solid var(--border); border-radius: var(--radius-sm);
+  background: var(--card); user-select: all;
+}
+.audit-table { width: 100%; font-size: var(--text-sm); border-collapse: collapse; }
+.audit-table th, .audit-table td { text-align: left; padding: 6px 8px; border-top: 1px solid var(--border); vertical-align: top; overflow-wrap: anywhere; }
+.audit-table th { color: var(--muted); font-weight: 600; border-top: 0; white-space: nowrap; }
+.audit-args { max-width: 380px; font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace; font-size: 12px; color: var(--muted); }
 
 /* 登录 */
 .auth-wrap { width: min(100% - 32px, 410px); margin: 10vh auto; }

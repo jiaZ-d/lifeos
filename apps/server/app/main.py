@@ -25,6 +25,7 @@ from .api import projections as projections_router
 from .api import stats as stats_router
 from .api import tasks as tasks_router
 from .api import timeline as timeline_router
+from .api import tokens as tokens_router
 from .models import User
 from .services import mcp_server
 
@@ -156,6 +157,7 @@ app.include_router(projections_router.router)
 app.include_router(stats_router.router)
 app.include_router(timeline_router.router)
 app.include_router(knowledge_router.router)
+app.include_router(tokens_router.router)
 app.include_router(mcp_server.router)
 
 

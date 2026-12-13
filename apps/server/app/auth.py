@@ -1,7 +1,9 @@
-"""Auth helpers: JWT tokens + current-user dependency."""
+"""Auth helpers: JWT tokens + API tokens + current-user dependency."""
 from __future__ import annotations
 
 import datetime as dt
+import hashlib
+import secrets
 
 import jwt
 from fastapi import Cookie, Depends, HTTPException, status
@@ -14,6 +16,18 @@ from .db import get_db
 from .models import User
 
 _bearer = HTTPBearer(auto_error=False)
+
+# 设置页生成的集成令牌前缀：MCP 鉴权按前缀区分 API 令牌与登录 JWT
+API_TOKEN_PREFIX = "lfp_"
+
+
+def generate_api_token() -> str:
+    """生成一条 API 集成令牌明文；服务端只存哈希，明文仅创建时展示一次。"""
+    return API_TOKEN_PREFIX + secrets.token_urlsafe(32)
+
+
+def hash_api_token(token: str) -> str:
+    return hashlib.sha256(token.encode()).hexdigest()
 
 
 def create_token(user_id: int) -> str:

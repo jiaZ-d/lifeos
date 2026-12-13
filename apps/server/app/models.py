@@ -360,3 +360,34 @@ class DailySummary(Base):
     updated_at: Mapped[dt.datetime] = mapped_column(
         DateTime(timezone=True), default=utcnow, onupdate=utcnow
     )
+
+
+class ApiToken(Base):
+    """用户在设置页生成的 MCP/API 集成令牌：只存哈希，明文仅在创建时展示一次。"""
+
+    __tablename__ = "api_tokens"
+    __table_args__ = (Index("ix_api_tokens_user", "user_id"),)
+
+    id: Mapped[int] = mapped_column(primary_key=True)
+    user_id: Mapped[int] = mapped_column(ForeignKey("users.id"), index=True)
+    name: Mapped[str] = mapped_column(String(64))          # 用户命名的用途，如「Claude Desktop」
+    token_hash: Mapped[str] = mapped_column(String(64), unique=True)  # sha256(token)
+    token_prefix: Mapped[str] = mapped_column(String(16))  # 列表展示用的开头几位
+    created_at: Mapped[dt.datetime] = mapped_column(DateTime(timezone=True), default=utcnow)
+    last_used_at: Mapped[dt.datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
+    revoked_at: Mapped[dt.datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
+
+
+class McpAuditLog(Base):
+    """MCP 工具调用审计：谁、何时、调了什么、结果如何；未授权尝试也记录。"""
+
+    __tablename__ = "mcp_audit_logs"
+    __table_args__ = (Index("ix_mcp_audit_user", "user_id"),)
+
+    id: Mapped[int] = mapped_column(primary_key=True)
+    user_id: Mapped[int | None] = mapped_column(ForeignKey("users.id"), nullable=True, index=True)
+    tool: Mapped[str] = mapped_column(String(64))
+    status: Mapped[str] = mapped_column(String(16))  # ok / denied（未授权）/ error
+    args_summary: Mapped[str] = mapped_column(String(512))
+    client_ip: Mapped[str] = mapped_column(String(64))
+    created_at: Mapped[dt.datetime] = mapped_column(DateTime(timezone=True), default=utcnow)
