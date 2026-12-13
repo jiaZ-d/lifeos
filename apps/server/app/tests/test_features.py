@@ -436,10 +436,11 @@ async def test_api_tokens_and_audit(client):
     tokens = (await client.get("/api/tokens", headers=headers)).json()
     assert tokens[0]["last_used_at"] is not None
 
-    # 审计记录了本次调用（管理员可见；首次注册账户即管理员）
+    # 审计记录了本次调用（首次注册账户即管理员）：凭证是集成令牌的名称
     audit = (await client.get("/api/tokens/audit", headers=headers)).json()
     entry = next(a for a in audit if a["tool"] == "add_todo")
     assert entry["status"] == "ok" and entry["user_id"] is not None
+    assert entry["credential"] == "Claude Desktop"
     assert "令牌创建的待办" in entry["args_summary"]
 
     # 吊销后令牌立即失效，但登录 JWT 仍然可用
@@ -457,17 +458,58 @@ async def test_api_tokens_and_audit(client):
                           headers=headers)
     assert r.json()["result"]["isError"] is False
 
-    # 未授权尝试也进审计（user_id 为空，管理员可见）
+    # 未授权尝试也进审计（user_id 为空，管理员可见），并记下失败的是哪类凭证
+    await client.post("/mcp", json={"jsonrpc": "2.0", "id": 4, "method": "tools/call",
+                                    "params": {"name": "list_goals", "arguments": {}}})
     audit = (await client.get("/api/tokens/audit", headers=headers)).json()
-    denied = [a for a in audit if a["status"] == "denied" and a["user_id"] is None]
-    assert len(denied) >= 1
+    denied = {a["credential"] for a in audit if a["status"] == "denied" and a["user_id"] is None}
+    assert denied == {"无效或已吊销的集成令牌", "未提供凭证"}
+    assert all(a["credential"] == "登录令牌" for a in audit if a["status"] == "ok" and a["tool"] == "list_today_todos")
 
-    # 其他用户看不到本账户的令牌与审计
+    # 其他用户看不到本账户的令牌与审计；非管理员也看不到未授权尝试
     other = await _register(client, username="bob")
     r = await client.get("/api/tokens", headers=_auth(other["token"]))
     assert r.json() == []
+    r = await client.get("/api/tokens/audit", headers=_auth(other["token"]))
+    assert r.json() == []
     r = await client.delete(f"/api/tokens/{tokens[0]['id']}", headers=_auth(other["token"]))
     assert r.status_code == 404
+
+
+async def test_audit_filter_and_paging(client):
+    account = await _register(client)
+    headers = _auth(account["token"])
+    call = {"jsonrpc": "2.0", "id": 1, "method": "tools/call",
+            "params": {"name": "list_goals", "arguments": {}}}
+
+    # 55 次成功、2 次未授权（不带凭证 / 带无效登录令牌）、1 次失败（未知工具）
+    for _ in range(55):
+        await client.post("/mcp", json=call, headers=headers)
+    await client.post("/mcp", json=call)
+    await client.post("/mcp", json=call, headers={"Authorization": "Bearer not-a-jwt"})
+    await client.post("/mcp", json={"jsonrpc": "2.0", "id": 1, "method": "tools/call",
+                                    "params": {"name": "no_such_tool", "arguments": {}}}, headers=headers)
+
+    # 默认返回最近 50 条（时间倒序）；游标取更早的记录，直到取完
+    page = (await client.get("/api/tokens/audit", headers=headers)).json()
+    assert len(page) == 50
+    assert [a["id"] for a in page] == sorted((a["id"] for a in page), reverse=True)
+    rest = (await client.get(f"/api/tokens/audit?before_id={page[-1]['id']}", headers=headers)).json()
+    assert len(rest) == 8 and all(a["id"] < page[-1]["id"] for a in rest)
+    assert (await client.get(f"/api/tokens/audit?before_id={rest[-1]['id']}", headers=headers)).json() == []
+
+    # 按结果筛选
+    denied = (await client.get("/api/tokens/audit?status=denied", headers=headers)).json()
+    assert {a["credential"] for a in denied} == {"未提供凭证", "无效或过期的登录令牌"}
+    failed = (await client.get("/api/tokens/audit?status=error", headers=headers)).json()
+    assert [a["tool"] for a in failed] == ["no_such_tool"] and failed[0]["credential"] == "登录令牌"
+    ok = (await client.get("/api/tokens/audit?status=ok", headers=headers)).json()
+    assert len(ok) == 50  # 同样受每页条数限制
+
+    # 不合法的筛选值 → 422；limit 上限 200 足以一次取完这里全部 58 条
+    r = await client.get("/api/tokens/audit?status=bogus", headers=headers)
+    assert r.status_code == 422
+    assert len((await client.get("/api/tokens/audit?limit=9999", headers=headers)).json()) == 58
 
 
 

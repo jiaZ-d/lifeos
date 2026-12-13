@@ -126,6 +126,20 @@ async def _user_from_auth(request: Request, db) -> tuple[User | None, ApiToken |
     return await db.get(User, user_id), None
 
 
+def _credential_label(request: Request, user: User | None, token_row: ApiToken | None) -> str:
+    """审计用：这次调用出示的是哪种凭证。通过时记集成令牌的名称或「登录令牌」；
+    未授权时记失败类别，方便在审计里区分「没带凭证」和「带了一个失效的令牌」。"""
+    if user is not None:
+        return token_row.name if token_row is not None else "登录令牌"
+    header = request.headers.get("authorization", "")
+    raw = header[7:].strip() if header.lower().startswith("bearer ") else ""
+    if not raw:
+        return "未提供凭证"
+    if raw.startswith(API_TOKEN_PREFIX):
+        return "无效或已吊销的集成令牌"
+    return "无效或过期的登录令牌"
+
+
 def _audit_summary(name: str, args: dict[str, Any]) -> str:
     try:
         text = json.dumps(args, ensure_ascii=False)
@@ -134,7 +148,9 @@ def _audit_summary(name: str, args: dict[str, Any]) -> str:
     return text[:400]
 
 
-async def _write_audit(user_id: int | None, tool: str, status: str, summary: str, request: Request) -> None:
+async def _write_audit(
+    user_id: int | None, tool: str, status: str, summary: str, request: Request, credential: str
+) -> None:
     """每次 tools/call 落一条审计；失败只打日志，不影响调用本身。"""
     import logging
 
@@ -145,7 +161,7 @@ async def _write_audit(user_id: int | None, tool: str, status: str, summary: str
         async with appdb.SessionLocal() as db:
             db.add(McpAuditLog(
                 user_id=user_id, tool=tool[:64], status=status,
-                args_summary=summary, client_ip=ip[:64],
+                args_summary=summary, client_ip=ip[:64], credential=credential[:64],
             ))
             await db.commit()
     except Exception as exc:  # noqa: BLE001 — 审计失败不阻断业务
@@ -269,8 +285,9 @@ async def mcp_endpoint(request: Request):
 
         async with appdb.SessionLocal() as auth_db:
             user, token_row = await _user_from_auth(request, auth_db)
+        credential = _credential_label(request, user, token_row)
         if user is None:
-            await _write_audit(None, name, "denied", summary, request)
+            await _write_audit(None, name, "denied", summary, request, credential)
             return _rpc(message_id, {"content": [{"type": "text", "text": UNAUTH_MESSAGE}], "isError": True})
         if token_row is not None:
             try:
@@ -285,12 +302,12 @@ async def mcp_endpoint(request: Request):
         try:
             result = await _run_tool(name, args, user)
         except ToolError as exc:
-            await _write_audit(user.id, name, "error", summary, request)
+            await _write_audit(user.id, name, "error", summary, request, credential)
             return _rpc(message_id, {"content": [{"type": "text", "text": str(exc)}], "isError": True})
         except Exception as exc:  # noqa: BLE001 — 工具层异常统一转为 MCP 错误结果
-            await _write_audit(user.id, name, "error", summary, request)
+            await _write_audit(user.id, name, "error", summary, request, credential)
             return _rpc(message_id, {"content": [{"type": "text", "text": f"执行失败：{exc}"}], "isError": True})
-        await _write_audit(user.id, name, "ok", summary, request)
+        await _write_audit(user.id, name, "ok", summary, request, credential)
         return _rpc(message_id, {
             "content": [{"type": "text", "text": json.dumps(result, ensure_ascii=False, default=str)}],
             "isError": False,

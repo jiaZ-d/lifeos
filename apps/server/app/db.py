@@ -57,3 +57,6 @@ async def init_db() -> None:
         growth_cols = (await conn.execute(text("PRAGMA table_info(growth_preferences)"))).fetchall()
         if growth_cols and not _has_column(growth_cols, "custom_points_label"):
             await conn.execute(text("ALTER TABLE growth_preferences ADD COLUMN custom_points_label VARCHAR(16)"))
+        audit_cols = (await conn.execute(text("PRAGMA table_info(mcp_audit_logs)"))).fetchall()
+        if audit_cols and not _has_column(audit_cols, "credential"):
+            await conn.execute(text("ALTER TABLE mcp_audit_logs ADD COLUMN credential VARCHAR(64)"))

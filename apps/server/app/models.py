@@ -390,4 +390,7 @@ class McpAuditLog(Base):
     status: Mapped[str] = mapped_column(String(16))  # ok / denied（未授权）/ error
     args_summary: Mapped[str] = mapped_column(String(512))
     client_ip: Mapped[str] = mapped_column(String(64))
+    # 调用出示的凭证：集成令牌的名称或「登录令牌」；未授权时记失败类别。
+    # 存名称而不是外键——令牌记录被删除后，审计仍然读得懂
+    credential: Mapped[str | None] = mapped_column(String(64), nullable=True)
     created_at: Mapped[dt.datetime] = mapped_column(DateTime(timezone=True), default=utcnow)

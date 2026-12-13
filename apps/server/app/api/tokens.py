@@ -1,4 +1,6 @@
 """API 集成令牌（MCP 等）管理与 MCP 审计日志查询。"""
+from typing import Literal
+
 from fastapi import APIRouter, Depends, HTTPException, status
 from pydantic import BaseModel, Field
 from sqlalchemy import or_, select
@@ -73,20 +75,28 @@ async def revoke_token(token_id: int, user: User = Depends(get_current_user), db
 
 @router.get("/audit")
 async def audit_logs(
-    limit: int = 50, user: User = Depends(get_current_user), db: AsyncSession = Depends(get_db)
+    status: Literal["ok", "denied", "error"] | None = None,
+    before_id: int | None = None,
+    limit: int = 50,
+    user: User = Depends(get_current_user), db: AsyncSession = Depends(get_db),
 ):
-    """本账户的 MCP 调用审计；管理员额外可见未授权尝试（user_id 为空）。"""
+    """本账户的 MCP 调用审计：按时间倒序，before_id 是游标（取比它更早的记录），status 按结果筛选。
+    管理员额外可见未携带有效凭证的调用尝试（user_id 为空）；账户之间的正常调用互相不可见。"""
     capped = max(1, min(limit, 200))
     condition = McpAuditLog.user_id == user.id
     if user.is_admin:
-        condition = or_(McpAuditLog.user_id == user.id, McpAuditLog.user_id.is_(None))
-    rows = (await db.execute(
-        select(McpAuditLog).where(condition).order_by(McpAuditLog.id.desc()).limit(capped)
-    )).scalars().all()
+        condition = or_(condition, McpAuditLog.user_id.is_(None))
+    query = select(McpAuditLog).where(condition)
+    if status:
+        query = query.where(McpAuditLog.status == status)
+    if before_id:
+        query = query.where(McpAuditLog.id < before_id)
+    rows = (await db.execute(query.order_by(McpAuditLog.id.desc()).limit(capped))).scalars().all()
     return [{
         "id": row.id,
         "tool": row.tool,
         "status": row.status,
+        "credential": row.credential,
         "args_summary": row.args_summary,
         "client_ip": row.client_ip,
         "created_at": row.created_at.isoformat(),

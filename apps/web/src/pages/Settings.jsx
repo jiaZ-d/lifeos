@@ -6,12 +6,15 @@ import { ConfirmModal } from '../components/Modal.jsx'
 import { Icon } from '../components/Icon.jsx'
 import { Check, Field } from '../components/Field.jsx'
 import { Notice } from '../components/Feedback.jsx'
+import { Segmented } from '../components/Segmented.jsx'
 import { GrowthSettings } from '../components/GrowthPicker.jsx'
 import { CATEGORIES } from '../lib/format.js'
 
 const SECTIONS = [['growth', '成长等级'], ['security', 'PIN 与加密'], ['privacy', '分类隐私'], ['ai', 'AI 配置'], ['tokens', 'API 令牌'], ['backup', '数据备份']]
 const SECTION_ICONS = { growth: 'flag', security: 'lock', privacy: 'eye', ai: 'sparkle', tokens: 'lock', backup: 'download' }
 const AUDIT_CN = { ok: '成功', denied: '未授权', error: '失败' }
+const AUDIT_FILTERS = [['all', '全部'], ['ok', '成功'], ['denied', '未授权'], ['error', '失败']]
+const AUDIT_PAGE = 50 // 审计日志每页条数，与接口默认值一致
 const THINKING_CN = { default: '默认', off: '关闭', low: '低', medium: '中', high: '高' }
 
 function Section({ id, title, desc, children }) {
@@ -68,6 +71,8 @@ export default function Settings() {
   // API 令牌与 MCP 审计（进入页签时加载）
   const [tokens, setTokens] = useState(null)
   const [auditLogs, setAuditLogs] = useState(null)
+  const [auditFilter, setAuditFilter] = useState('all') // all | ok | denied | error
+  const [auditHasMore, setAuditHasMore] = useState(false) // 当前筛选下是否还有更早的记录
   const [tokenName, setTokenName] = useState('')
   const [newToken, setNewToken] = useState(null) // { token, name } 明文只展示一次
   const [revokeTarget, setRevokeTarget] = useState(null)
@@ -97,14 +102,43 @@ export default function Settings() {
   }
   useEffect(() => { load().catch((error) => setLlmMsg({ text: `设置加载失败：${error.message}`, error: true })) }, [])
 
+  const fetchAudit = (status = auditFilter, beforeId = null) => api.get(
+    `/api/tokens/audit?limit=${AUDIT_PAGE}${status !== 'all' ? `&status=${status}` : ''}${beforeId ? `&before_id=${beforeId}` : ''}`)
+
   const loadTokens = async () => {
-    const [list, audit] = await Promise.all([api.get('/api/tokens'), api.get('/api/tokens/audit')])
+    const [list, audit] = await Promise.all([api.get('/api/tokens'), fetchAudit()])
     setTokens(list)
     setAuditLogs(audit)
+    setAuditHasMore(audit.length === AUDIT_PAGE)
   }
   useEffect(() => {
     if (tab === 'tokens') loadTokens().catch((error) => setTokensMsg({ text: error.message, error: true }))
   }, [tab])
+
+  // 切换结果筛选：从第一页重新取
+  const changeAuditFilter = (value) => {
+    setAuditFilter(value)
+    setAuditLogs(null)
+    setAuditHasMore(false)
+    fetchAudit(value)
+      .then((rows) => { setAuditLogs(rows); setAuditHasMore(rows.length === AUDIT_PAGE) })
+      .catch((error) => setTokensMsg({ text: error.message, error: true }))
+  }
+
+  // 追加更早的一页（游标是当前最后一条的 id）
+  const loadMoreAudit = async () => {
+    if (!auditLogs?.length) return
+    setTokensBusy(true)
+    try {
+      const more = await fetchAudit(auditFilter, auditLogs[auditLogs.length - 1].id)
+      setAuditLogs((prev) => [...prev, ...more])
+      setAuditHasMore(more.length === AUDIT_PAGE)
+    } catch (error) {
+      setTokensMsg({ text: error.message, error: true })
+    } finally {
+      setTokensBusy(false)
+    }
+  }
 
   const createToken = async () => {
     setTokensBusy(true)
@@ -542,32 +576,48 @@ export default function Settings() {
             </p>}
             <div className="row">
               <h3 className="sub-heading">MCP 审计日志</h3>
+              <span className="grow" />
+              <Segmented label="按结果筛选审计记录" options={AUDIT_FILTERS} value={auditFilter}
+                disabled={tokensBusy} onChange={changeAuditFilter} />
               <button type="button" className="text-button" disabled={tokensBusy}
                 onClick={() => loadTokens().catch((error) => setTokensMsg({ text: error.message, error: true }))}>刷新</button>
             </div>
             <p className="muted">
-              记录每次调用的工具名、结果、来源 IP 与参数摘要，未授权尝试也在其中。
-              {isAdmin ? '管理员可见全部账户的记录与未授权尝试。' : ''}
+              记录本账户每次调用的工具、结果、来源与参数摘要，来源里注明所用的是哪个集成令牌或登录令牌。
+              {isAdmin ? ' 管理员还能看到所有未携带有效凭证的调用尝试；账户之间的正常调用互相不可见。' : ''}
             </p>
-            {auditLogs?.length > 0 && <div className="audit-scroll">
-              <table className="audit-table">
-                <thead>
-                  <tr><th>时间</th><th>工具</th><th>结果</th><th>来源</th><th>参数摘要</th></tr>
-                </thead>
-                <tbody>
-                  {auditLogs.map((log) => (
-                    <tr key={log.id}>
-                      <td>{log.created_at.slice(5, 16).replace('T', ' ')}</td>
-                      <td>{log.tool}</td>
-                      <td><span className={`badge ${log.status === 'ok' ? 'green' : 'red'}`}>{AUDIT_CN[log.status] || log.status}</span></td>
-                      <td>{log.client_ip}</td>
-                      <td className="audit-args">{log.args_summary}</td>
-                    </tr>
-                  ))}
-                </tbody>
-              </table>
-            </div>}
-            {auditLogs && !auditLogs.length && <p className="muted">还没有 MCP 调用记录。</p>}
+            {auditLogs?.length > 0 && <>
+              <div className="audit-scroll">
+                <table className="audit-table">
+                  <thead>
+                    <tr><th>时间</th><th>工具</th><th>结果</th><th>来源</th><th>参数摘要</th></tr>
+                  </thead>
+                  <tbody>
+                    {auditLogs.map((log) => (
+                      <tr key={log.id}>
+                        <td>{log.created_at.slice(5, 16).replace('T', ' ')}</td>
+                        <td>{log.tool}</td>
+                        <td><span className={`badge ${log.status === 'ok' ? 'green' : 'red'}`}>{AUDIT_CN[log.status] || log.status}</span></td>
+                        <td>
+                          {log.client_ip}
+                          {log.credential && <small className="audit-credential">{log.credential}</small>}
+                        </td>
+                        <td className="audit-args">{log.args_summary}</td>
+                      </tr>
+                    ))}
+                  </tbody>
+                </table>
+              </div>
+              <div className="row audit-foot">
+                <span className="muted">
+                  已显示 {auditLogs.length} 条{auditFilter === 'all' ? '' : `「${AUDIT_CN[auditFilter]}」`}记录
+                </span>
+                {auditHasMore && <button type="button" className="ghost" disabled={tokensBusy} onClick={loadMoreAudit}>加载更多</button>}
+              </div>
+            </>}
+            {auditLogs && !auditLogs.length && <p className="muted">
+              {auditFilter === 'all' ? '还没有 MCP 调用记录。' : `没有结果为「${AUDIT_CN[auditFilter]}」的调用记录。`}
+            </p>}
             <ConfirmModal open={revokeTarget !== null}
               title={revokeTarget ? (revokeTarget.revoked
                 ? `删除「${revokeTarget.name}」的令牌记录？`
