@@ -507,25 +507,27 @@ export default function Settings() {
               </div>
             </div>}
             <h3 className="sub-heading">已生成的令牌</h3>
-            {tokens?.map((item) => (
-              <div className="list-item" key={item.id}>
-                <div className="list-copy">
-                  <div className="row">
-                    <b>{item.name}</b>
-                    <span className="badge">{item.prefix}…</span>
-                    {item.revoked && <span className="badge red">已吊销</span>}
+            <div className="sub-panel">
+              {tokens?.map((item) => (
+                <div className="list-item" key={item.id}>
+                  <div className="list-copy">
+                    <div className="row">
+                      <b>{item.name}</b>
+                      <span className="badge">{item.prefix}…</span>
+                      {item.revoked && <span className="badge red">已吊销</span>}
+                    </div>
+                    <div className="muted">
+                      创建于 {item.created_at.slice(0, 19).replace('T', ' ')}
+                      {item.last_used_at ? ` · 最近使用 ${item.last_used_at.slice(0, 19).replace('T', ' ')}` : ' · 从未使用'}
+                    </div>
                   </div>
-                  <div className="muted">
-                    创建于 {item.created_at.slice(0, 19).replace('T', ' ')}
-                    {item.last_used_at ? ` · 最近使用 ${item.last_used_at.slice(0, 19).replace('T', ' ')}` : ' · 从未使用'}
-                  </div>
+                  {!item.revoked && <button type="button" className="text-button destructive"
+                    disabled={tokensBusy} onClick={() => setRevokeTarget(item)}>吊销</button>}
+                  {item.revoked && <button type="button" className="text-button destructive"
+                    disabled={tokensBusy} onClick={() => setRevokeTarget(item)}>删除</button>}
                 </div>
-                {!item.revoked && <button type="button" className="text-button destructive"
-                  disabled={tokensBusy} onClick={() => setRevokeTarget(item)}>吊销</button>}
-                {item.revoked && <button type="button" className="text-button destructive"
-                  disabled={tokensBusy} onClick={() => setRevokeTarget(item)}>删除</button>}
-              </div>
-            ))}
+              ))}
+            </div>
             {tokens && !tokens.length && <p className="muted">
               还没有集成令牌。MCP 也可以直接使用登录令牌（7 天有效），但为每个工具生成独立令牌更安全——可随时吊销。
             </p>}

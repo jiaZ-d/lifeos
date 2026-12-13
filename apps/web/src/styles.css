@@ -662,6 +662,7 @@ button.tl-chip.current, button.tl-chip.current:hover:not(:disabled) { background
 .audit-table th { color: var(--muted); font-weight: 600; border-top: 0; white-space: nowrap; }
 .audit-args { max-width: 380px; font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace; font-size: 12px; color: var(--muted); }
 /* 审计日志整宽排在令牌管理下方；行多时独立滚动，不撑长页面 */
+.sub-panel { padding: 2px 14px; border: 1px solid var(--border); border-radius: var(--radius-sm); background: var(--card); }
 .audit-scroll { max-height: 460px; overflow: auto; border: 1px solid var(--border); border-radius: var(--radius-sm); background: var(--card); }
 .audit-scroll .audit-table th { position: sticky; top: 0; z-index: 1; background: var(--card-soft); }
 
