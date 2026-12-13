@@ -113,7 +113,12 @@ export default function Settings() {
       const created = await api.post('/api/tokens', { name: tokenName.trim() || '未命名令牌' })
       setNewToken(created)
       setTokenName('')
-      await loadTokens()
+      // 本地立即插入，后台再对账；即使对账失败列表也已更新
+      setTokens((prev) => [{
+        id: created.id, name: created.name, prefix: created.prefix,
+        created_at: created.created_at, last_used_at: null, revoked: false,
+      }, ...(prev ?? [])])
+      try { await loadTokens() } catch { /* 已用本地状态展示 */ }
     } catch (error) {
       setTokensMsg({ text: error.message, error: true })
     } finally {
@@ -128,8 +133,11 @@ export default function Settings() {
     setTokensBusy(true)
     try {
       const result = await api.del(`/api/tokens/${target.id}`)
+      // 本地立即更新（吊销=标记已吊销，删除=移除记录），后台再对账
+      if (result?.deleted) setTokens((prev) => (prev ?? []).filter((item) => item.id !== target.id))
+      else setTokens((prev) => (prev ?? []).map((item) => item.id === target.id ? { ...item, revoked: true } : item))
       setNewToken(null)
-      await loadTokens()
+      try { await loadTokens() } catch { /* 已用本地状态展示 */ }
       setTokensMsg(result?.deleted
         ? { text: `已删除「${target.name}」的令牌记录，审计日志不受影响。` }
         : { text: `已吊销「${target.name}」，使用该令牌的客户端立即失效。` })
@@ -485,6 +493,7 @@ export default function Settings() {
 
           {tab === 'tokens' && <Section id="tokens" title="API 令牌与审计"
             desc="为 MCP 等外部工具生成集成令牌（明文只在生成时显示一次，服务端只存哈希）；MCP 的每次工具调用都会记录审计日志，未授权尝试也会被记录。">
+            <Notice notice={tokensMsg} />
             <div className="field-grid">
               <Field label="令牌名称" hint="用于区分用途，如 Claude Desktop、Cursor" className="wide">
                 <input value={tokenName} maxLength={64} placeholder="用途名称" autoComplete="off"
@@ -559,7 +568,6 @@ export default function Settings() {
               </table>
             </div>}
             {auditLogs && !auditLogs.length && <p className="muted">还没有 MCP 调用记录。</p>}
-            <Notice notice={tokensMsg} />
             <ConfirmModal open={revokeTarget !== null}
               title={revokeTarget ? (revokeTarget.revoked
                 ? `删除「${revokeTarget.name}」的令牌记录？`
