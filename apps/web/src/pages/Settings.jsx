@@ -127,10 +127,12 @@ export default function Settings() {
     if (!target) return
     setTokensBusy(true)
     try {
-      await api.del(`/api/tokens/${target.id}`)
+      const result = await api.del(`/api/tokens/${target.id}`)
       setNewToken(null)
       await loadTokens()
-      setTokensMsg({ text: `已吊销「${target.name}」，使用该令牌的客户端立即失效。` })
+      setTokensMsg(result?.deleted
+        ? { text: `已删除「${target.name}」的令牌记录，审计日志不受影响。` }
+        : { text: `已吊销「${target.name}」，使用该令牌的客户端立即失效。` })
     } catch (error) {
       setTokensMsg({ text: error.message, error: true })
     } finally {
@@ -521,6 +523,8 @@ export default function Settings() {
                   </div>
                   {!item.revoked && <button type="button" className="text-button destructive"
                     disabled={tokensBusy} onClick={() => setRevokeTarget(item)}>吊销</button>}
+                  {item.revoked && <button type="button" className="text-button destructive"
+                    disabled={tokensBusy} onClick={() => setRevokeTarget(item)}>删除</button>}
                 </div>
               ))}
             </>}
@@ -555,9 +559,14 @@ export default function Settings() {
             {auditLogs && !auditLogs.length && <p className="muted">还没有 MCP 调用记录。</p>}
             <Notice notice={tokensMsg} />
             <ConfirmModal open={revokeTarget !== null}
-              title={revokeTarget ? `吊销「${revokeTarget.name}」？` : ''}
-              body="吊销后使用该令牌的客户端将立即失去访问能力；使用登录令牌的会话不受影响。"
-              confirm="吊销" danger onConfirm={revokeToken} onCancel={() => setRevokeTarget(null)} />
+              title={revokeTarget ? (revokeTarget.revoked
+                ? `删除「${revokeTarget.name}」的令牌记录？`
+                : `吊销「${revokeTarget.name}」？`) : ''}
+              body={revokeTarget?.revoked
+                ? '从列表中移除这条已吊销令牌的记录；审计日志保留，不受影响。'
+                : '吊销后使用该令牌的客户端将立即失去访问能力；使用登录令牌的会话不受影响。'}
+              confirm={revokeTarget?.revoked ? '删除' : '吊销'} danger
+              onConfirm={revokeToken} onCancel={() => setRevokeTarget(null)} />
           </Section>}
 
           {tab === 'backup' && <Section id="backup" title="数据备份"

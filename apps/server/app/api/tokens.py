@@ -56,15 +56,19 @@ async def create_token(
 
 @router.delete("/{token_id}")
 async def revoke_token(token_id: int, user: User = Depends(get_current_user), db: AsyncSession = Depends(get_db)):
+    """未吊销的令牌：吊销（立即失效，记录保留）；已吊销的令牌：从列表删除记录。"""
     import datetime as dt
 
     row = await db.get(ApiToken, token_id)
     if row is None or row.user_id != user.id:
         raise HTTPException(status.HTTP_404_NOT_FOUND, "令牌不存在")
-    if row.revoked_at is None:
-        row.revoked_at = dt.datetime.now().astimezone()
+    if row.revoked_at is not None:
+        await db.delete(row)
         await db.commit()
-    return {"ok": True}
+        return {"ok": True, "deleted": True}
+    row.revoked_at = dt.datetime.now().astimezone()
+    await db.commit()
+    return {"ok": True, "deleted": False}
 
 
 @router.get("/audit")

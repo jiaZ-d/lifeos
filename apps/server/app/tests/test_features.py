@@ -468,3 +468,30 @@ async def test_api_tokens_and_audit(client):
     assert r.json() == []
     r = await client.delete(f"/api/tokens/{tokens[0]['id']}", headers=_auth(other["token"]))
     assert r.status_code == 404
+
+
+
+
+async def test_api_token_delete_after_revoke(client):
+    account = await _register(client)
+    headers = _auth(account["token"])
+
+    plain = (await client.post("/api/tokens", json={"name": "Cursor"}, headers=headers)).json()["token"]
+    tokens = (await client.get("/api/tokens", headers=headers)).json()
+    tid = tokens[0]["id"]
+
+    # 第一次 DELETE = 吊销（记录保留），第二次 = 删除记录
+    r = await client.delete(f"/api/tokens/{tid}", headers=headers)
+    assert r.json() == {"ok": True, "deleted": False}
+    r = await client.delete(f"/api/tokens/{tid}", headers=headers)
+    assert r.json() == {"ok": True, "deleted": True}
+    assert (await client.get("/api/tokens", headers=headers)).json() == []
+
+    # 记录删除后令牌同样失效（哈希已删），审计日志保留
+    r = await client.post("/mcp",
+                          json={"jsonrpc": "2.0", "id": 1, "method": "tools/call",
+                                "params": {"name": "list_goals", "arguments": {}}},
+                          headers={"Authorization": f"Bearer {plain}"})
+    assert r.json()["result"]["isError"] is True
+    audit = (await client.get("/api/tokens/audit", headers=headers)).json()
+    assert audit and audit[0]["status"] == "denied"
