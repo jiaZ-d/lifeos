@@ -167,6 +167,8 @@ async def health():
 
 
 # Serve built frontend (single-port mode)
+# 页面入口与 sw.js：可以缓存，但每次使用前必须向服务器重新验证
+REVALIDATE = {"Cache-Control": "no-cache"}
 if DIST_DIR.exists():
     app.mount("/assets", StaticFiles(directory=DIST_DIR / "assets"), name="assets")
 
@@ -177,8 +179,10 @@ if DIST_DIR.exists():
             return JSONResponse({"detail": "Not Found"}, status_code=404)
         target = DIST_DIR / full_path
         if full_path and target.is_file():
-            return FileResponse(target)
-        return FileResponse(DIST_DIR / "index.html")
+            # sw.js 每次都向服务器重新验证，浏览器才不会错过新版本
+            return FileResponse(target, headers=REVALIDATE if full_path == "sw.js" else None)
+        # 页面入口不带缓存头时浏览器会按启发式缓存，重新构建后可能继续打开旧页面
+        return FileResponse(DIST_DIR / "index.html", headers=REVALIDATE)
 
 
 if __name__ == "__main__":

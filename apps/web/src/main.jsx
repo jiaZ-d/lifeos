@@ -33,5 +33,17 @@ ReactDOM.createRoot(document.getElementById('root')).render(<RouterProvider rout
 
 // PWA：仅生产构建注册 Service Worker（开发环境不缓存，避免 HMR 混乱）
 if (import.meta.env.PROD && 'serviceWorker' in navigator) {
-  window.addEventListener('load', () => navigator.serviceWorker.register('/sw.js').catch(() => {}))
+  // 已有旧版 Service Worker 在接管时，新版本上线后自动刷新一次，
+  // 页面不会继续停留在旧缓存给出的数据上
+  let hadController = Boolean(navigator.serviceWorker.controller)
+  navigator.serviceWorker.addEventListener('controllerchange', () => {
+    if (!hadController) {
+      hadController = true
+      return
+    }
+    window.location.reload()
+  })
+  // updateViaCache: 'none'：检查 sw.js 更新时不经过浏览器缓存
+  window.addEventListener('load', () =>
+    navigator.serviceWorker.register('/sw.js', { updateViaCache: 'none' }).catch(() => {}))
 }
