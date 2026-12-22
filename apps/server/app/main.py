@@ -23,6 +23,7 @@ from .api import reviews as reviews_router
 from .api import timeline as timeline_router
 from .api import tokens as tokens_router
 from .api import mcp_server
+from .services.backup_auto import migrate_settings
 from .services.scheduler import daily_scheduler, due_jobs, run_daily_jobs
 
 DIST_DIR = Path(__file__).resolve().parent.parent.parent / "web" / "dist"
@@ -30,6 +31,7 @@ DIST_DIR = Path(__file__).resolve().parent.parent.parent / "web" / "dist"
 
 @asynccontextmanager
 async def lifespan(app: FastAPI):
+    migrate_settings()
     await init_db()
     scheduler = asyncio.create_task(daily_scheduler())
     try:
@@ -43,7 +45,7 @@ async def lifespan(app: FastAPI):
             await scheduler
 
 
-app = FastAPI(title="LifeOS", version="1.6.0", lifespan=lifespan)
+app = FastAPI(title="LifeOS", version="1.7.0", lifespan=lifespan)
 
 app.add_middleware(
     CORSMiddleware,
@@ -69,7 +71,7 @@ app.include_router(mcp_server.router)
 
 @app.get("/api/health")
 async def health():
-    return {"status": "ok", "app": "LifeOS", "version": "1.6.0"}
+    return {"status": "ok", "app": "LifeOS", "version": "1.7.0"}
 
 
 # Serve built frontend (single-port mode)

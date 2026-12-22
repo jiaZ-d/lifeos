@@ -51,7 +51,7 @@ def main():
                         client.headers["Authorization"] = f"Bearer {token}"
                         client.post("/api/goals", json={"title": "Restart goal"}).raise_for_status()
                         client.put("/api/llm/auto-review", json={"enabled": True}).raise_for_status()
-                        batch = client.post("/api/stats/backup-sync").raise_for_status().json()
+                        batch = client.post("/api/stats/backup-now").raise_for_status().json()
                         snapshot = root / "data/backups" / batch["files"][0]
                         saved_at = snapshot.stat().st_mtime_ns
                     else:

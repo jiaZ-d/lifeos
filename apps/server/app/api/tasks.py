@@ -14,7 +14,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from ..auth import get_current_user
 from ..db import get_db
 from ..services.progress import Progress, goal_list
-from ..services.planning import AUTO_PLAN_TIME, budget_summary, preview, rollover, run_auto_plan
+from ..services.planning import AUTO_PLAN_TIME, budget_summary, preview, recommended_load, rollover, run_auto_plan
 from ..models import (
     Action,
     ActionStatus,
@@ -420,8 +420,12 @@ async def update_action(
 ):
     a = await _owned(db, Action, action_id, user)
     changes = body.model_dump(exclude_unset=True)
+    if any(value is None for value in changes.values()):
+        raise HTTPException(422, "待办标题、时长和日期不能设为空值")
     if changes:
         a.auto_planned_on = None
+    if a.status == ActionStatus.open and changes.get("date", a.date) > a.date:
+        a.postpone_count += 1
     for k, v in changes.items():
         setattr(a, k, v)
     await db.commit()
@@ -618,6 +622,7 @@ async def today(
             "focus_minutes": focus,
         },
         "budget": budget_summary(user.daily_budget, active_actions),
+        "recommendation": await recommended_load(db, user.id, today_d),
         "auto_plan": auto_plan,
         "undoable_plan_ids": [a.id for a in active_actions if a.auto_planned_on == today_d
                               and a.status == ActionStatus.open and a.growth_earned_on is None],

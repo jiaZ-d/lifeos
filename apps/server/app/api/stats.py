@@ -11,6 +11,7 @@ from contextlib import asynccontextmanager
 
 from fastapi import APIRouter, Depends, File, HTTPException, UploadFile
 from fastapi.responses import FileResponse
+from pydantic import BaseModel, ConfigDict, StrictBool
 from sqlalchemy.exc import IntegrityError
 from starlette.concurrency import run_in_threadpool
 from sqlalchemy import case, func, select
@@ -196,23 +197,27 @@ BACKUP_DIR.mkdir(parents=True, exist_ok=True)
 
 @router.get("/backup-settings")
 async def get_backup_settings(admin: User = Depends(get_admin_user), db: AsyncSession = Depends(get_db)):
-    """自动备份与 WebDAV 同步设置（部署级配置，仅管理员）。"""
+    """本地自动备份设置（部署级配置，仅管理员）。"""
     from ..services import backup_auto
 
     return {
-        **backup_auto.public_settings(),
+        **backup_auto.load_settings(),
         "keep": backup_auto.KEEP,
         "recent": backup_auto.recent_backups(),
         "accounts": await backup_auto.account_files(db),
     }
 
 
+class BackupSettings(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    auto_enabled: StrictBool
+
+
 @router.put("/backup-settings")
-async def save_backup_settings(body: dict, admin: User = Depends(get_admin_user), db: AsyncSession = Depends(get_db)):
+async def save_backup_settings(body: BackupSettings, admin: User = Depends(get_admin_user), db: AsyncSession = Depends(get_db)):
     from ..services import backup_auto
 
-    allowed = {"auto_enabled", "webdav_enabled", "webdav_url", "webdav_username", "webdav_password"}
-    backup_auto.save_settings({k: v for k, v in body.items() if k in allowed})
+    backup_auto.save_settings(body.auto_enabled)
     return await get_backup_settings(admin, db)
 
 
@@ -226,9 +231,9 @@ async def verify_backup(user_id: int, admin: User = Depends(get_admin_user)):
         raise HTTPException(409, str(exc)) from exc
 
 
-@router.post("/backup-sync")
-async def run_backup_sync(admin: User = Depends(get_admin_user)):
-    """立即执行一次全部账户备份（含轮转），并按配置同步到 WebDAV。"""
+@router.post("/backup-now")
+async def run_local_backup(admin: User = Depends(get_admin_user)):
+    """立即在本机备份全部账户并轮转。"""
     from . import knowledge
     from ..services import backup_auto
 

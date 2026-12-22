@@ -1,7 +1,7 @@
 import React, { useState } from 'react'
 import { api } from '../api.js'
 
-export default function PlanBudget({ budget, busy, run }) {
+export default function PlanBudget({ budget, recommendation, busy, run }) {
   const [minutes, setMinutes] = useState(budget.limit ?? '')
   const [selection, setSelection] = useState(null)
   const [loading, setLoading] = useState(false)
@@ -39,6 +39,18 @@ export default function PlanBudget({ budget, busy, run }) {
       </span>}
     </summary>
     <div className="form-stack">
+      {recommendation && <div className="panel-soft">
+        {recommendation.count ? <>
+          <strong>建议每天安排 {recommendation.count} 项{recommendation.minutes ? ` · ${recommendation.minutes} 分钟` : ''}</strong>
+          <small className="muted">近 14 个完整自然日中有 {recommendation.days} 天完成了待办，按每天完成数的中位数建议，最多 5 项。
+            {recommendation.minutes ? `时长取 ${recommendation.timed_days} 天已完成待办的预计分钟数中位数。` : '有时长的完成日不足 3 天，暂不建议分钟数。'}</small>
+          {recommendation.minutes != null && limit !== recommendation.minutes &&
+            <button type="button" className="text-button" disabled={busy} onClick={() => {
+              setMinutes(recommendation.minutes)
+              setSelection(null)
+            }}>填入建议时长</button>}
+        </> : <small className="muted">近 14 天有 {recommendation.days} 天完成待办，满 3 天后会根据你的记录推荐每日任务量。</small>}
+      </div>}
       <form className="row" onSubmit={save}>
         <label>每天 <input type="number" aria-label="每日时间预算（分钟）" min="0" max="1440"
           placeholder="不限" value={minutes} onChange={e => { setMinutes(e.target.value); setSelection(null) }} /> 分钟</label>

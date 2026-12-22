@@ -753,7 +753,7 @@ async def test_backup_drill_detects_damage_and_keeps_last_success(acceptance_cli
     item = await post(client, admin, "/api/entries", json={"categories": ["study"], "title": "Keep"})
     await post(client, admin, f"/api/entries/{item['id']}/attachments",
                files={"file": ("sample.txt", b"content")})
-    result = await post(client, admin, "/api/stats/backup-sync")
+    result = await post(client, admin, "/api/stats/backup-now")
     assert len(result["files"]) == 2 and not result["errors"]
     path = backup_auto.backups_dir() / result["files"][0]
     data = path.read_bytes()
@@ -784,7 +784,7 @@ async def test_backup_drill_detects_damage_and_keeps_last_success(acceptance_cli
     def fail(*args):
         raise backup.BackupError("test failure")
     monkeypatch.setattr(drill, "verify", fail)
-    failed = await post(client, admin, "/api/stats/backup-sync")
+    failed = await post(client, admin, "/api/stats/backup-now")
     assert not failed["files"] and len(failed["errors"]) == 2
     assert path.read_bytes() == data
     assert not list(path.parent.glob(".drill-*")) and not list(path.parent.glob("*.candidate"))
@@ -905,3 +905,122 @@ async def test_drill_requires_local_note_images(acceptance_client):
     archive = (await post(client, auth, "/api/stats/export"))["file"]
     with pytest.raises(backup.BackupError, match="图片缺失"):
         await asyncio.to_thread(drill.verify, stats.BACKUP_DIR / archive, 1)
+
+
+async def test_load_recommendation_uses_only_previous_completion_days(acceptance_client):
+    client = acceptance_client
+    owner = await register(client, "typical-day")
+    other = await register(client, "separate-day")
+    today = dt.date.today()
+    assert (await get(client, owner, "/api/today"))["recommendation"]["count"] is None
+    async with database.SessionLocal() as db:
+        for ago, minutes in [(0, [240]), (1, [10, 20]), (4, [20]), (14, [90, 70, 60]), (15, [1])]:
+            for n in minutes:
+                day = today - dt.timedelta(days=ago)
+                db.add(Action(user_id=1, title="done", status="done", date=day,
+                              done_at=dt.datetime.combine(day, dt.time(15)), minutes=n))
+        await db.commit()
+    rec = (await get(client, owner, "/api/today"))["recommendation"]
+    assert rec == {"days": 3, "timed_days": 3, "minutes": 30, "count": 2}
+    assert (await get(client, other, "/api/today"))["recommendation"]["days"] == 0
+    assert (await get(client, owner, "/api/today"))["budget"]["limit"] is None
+
+
+async def test_next_week_is_local_editable_atomic_and_deduplicated(acceptance_client, monkeypatch):
+    client = acceptance_client
+    owner = await register(client, "next-week")
+    other = await register(client, "other-week")
+    async def no_model(*args, **kwargs):
+        pytest.fail("local preview and confirmation must not send anything to a model")
+    monkeypatch.setattr(llm, "_call_glm", no_model)
+    url = "/api/goals/next-week"
+    today = dt.date.today()
+    start = today + dt.timedelta(days=7 - today.weekday())
+    await client.put("/api/today/budget", headers=owner, json={"minutes": 30})
+    project = await post(client, owner, "/api/goals", json={"title": "Project"})
+    parent = await post(client, owner, "/api/tasks", json={
+        "goal_id": project["id"], "title": "Parent", "granularity": "year"})
+    leaf = await post(client, owner, "/api/tasks", json={
+        "parent_task_id": parent["id"], "title": "Leaf", "granularity": "week"})
+    await post(client, owner, "/api/goals", json={"title": "Read", "tracking": "habit", "target": 4})
+    paused = await post(client, owner, "/api/goals", json={"title": "Paused"})
+    await client.put(f"/api/goals/{paused['id']}", headers=owner, json={"status": "paused"})
+    await post(client, owner, "/api/actions", json={"title": "Existing", "minutes": 30, "date": str(start)})
+    view = await get(client, owner, url)
+    assert view["start"] == str(start) and len(view["days"]) == 7
+    assert len(view["existing"]) == 1
+    items = view["suggestions"]
+    assert len(items) == 2 and {a["task_id"] for a in items} == {None, leaf["id"]}
+    assert all(a["date"] > str(start) for a in items)
+    assert not (await get(client, other, url))["suggestions"]
+    body = {"start": view["start"], "items": items}
+    assert (await client.post(url, headers=other, json=body)).status_code == 409
+    for invalid in (str(start - dt.timedelta(days=1)), str(start + dt.timedelta(days=7)), str(start)):
+        request = {**body, "items": [items[0], {**items[1], "date": invalid}]}
+        assert (await client.post(url, headers=owner, json=request)).status_code == 409
+    assert (await client.post(url, headers=owner, json={**body, "items": [items[0]] * 2})).status_code == 409
+    assert (await client.post(url, headers=owner, json={**body, "start": str(today)})).status_code == 409
+    assert len(await get(client, owner, "/api/actions")) == 1
+    chosen = next(item for item in items if item["task_id"])
+    body["items"] = [{**chosen, "date": str(start + dt.timedelta(days=6)), "minutes": 12, "title": "Edited"}]
+    attempts = await asyncio.gather(*(client.post(url, headers=owner, json=body) for _ in range(2)))
+    assert sorted(r.status_code for r in attempts) == [200, 409]
+    after = await get(client, owner, url)
+    assert len(after["existing"]) == 2 and len(after["suggestions"]) == 1
+    assert after["existing"][-1]["title"] == "Edited" and after["existing"][-1]["minutes"] == 12
+    assert not (await get(client, owner, "/api/today/plan-preview"))["candidates"]
+    assert (await client.put("/api/today/budget", headers=owner, json={"minutes": 0})).is_success
+    assert not (await get(client, owner, url))["suggestions"]
+
+
+async def test_week_flags_stalls_and_repeated_rollovers(acceptance_client):
+    from app.models import GoalSnapshot
+    client = acceptance_client
+    owner = await register(client, "stalled")
+    today = dt.date.today()
+    progress = await post(client, owner, "/api/goals", json={"title": "Study"})
+    habit = await post(client, owner, "/api/goals", json={"title": "Move", "tracking": "habit", "target": 2})
+    sparse = await post(client, owner, "/api/goals", json={"title": "Sparse"})
+    task = await post(client, owner, "/api/tasks", json={
+        "goal_id": progress["id"], "title": "Review", "granularity": "week"})
+    async with database.SessionLocal() as db:
+        for goal in (progress, habit, sparse):
+            for n in range(1, 7 if goal == sparse else 8):
+                db.add(GoalSnapshot(user_id=1, goal_id=goal["id"], day=today - dt.timedelta(days=n),
+                                    plan={}, actual=0))
+        for times, status in [(1, "open"), (2, "open"), (3, "debt"), (2, "done")]:
+            db.add(Action(user_id=1, task_id=task["id"], title=f"Step {times}", status=status,
+                          date=today, postpone_count=times))
+        await db.commit()
+    risks = (await get(client, owner, "/api/goals/next-week"))["risks"]
+    assert len(risks) == 1 and risks[0]["goal_id"] == progress["id"]
+    assert not risks[0]["stalled"]  # A completed action changed actual progress.
+    assert [a["times"] for a in risks[0]["postponed"]] == [2, 3]
+    async with database.SessionLocal() as db:
+        await db.execute(update(Action).where(Action.status == "done").values(status="given_up"))
+        await db.commit()
+    risks = (await get(client, owner, "/api/goals/next-week"))["risks"]
+    assert len(risks) == 1 and risks[0]["stalled"]
+
+
+def test_next_week_calendar_boundary():
+    from app.services.weekly import next_monday
+    assert next_monday(dt.date(2026, 12, 28)) == dt.date(2027, 1, 4)
+    assert next_monday(dt.date(2027, 1, 3)) == dt.date(2027, 1, 4)
+
+
+async def test_postponing_twice_surfaces_small_step_without_losing_goal(acceptance_client):
+    client = acceptance_client
+    admin = await register(client, "small-step")
+    goal = await post(client, admin, "/api/goals", json={"title": "My project"})
+    item = await post(client, admin, "/api/actions", json={"goal_id": goal["id"], "title": "Long step"})
+    url = f"/api/actions/{item['id']}"
+    for days in (1, 1, 2, 0):
+        day = dt.date.today() + dt.timedelta(days=days)
+        assert (await client.put(url, headers=admin, json={"date": str(day)})).is_success
+    changed = (await client.put(url, headers=admin, json={"title": "Small step", "minutes": 10})).json()
+    assert changed["postpone_count"] == 2 and changed["goal_id"] == goal["id"]
+    plan = await get(client, admin, "/api/goals/next-week")
+    assert plan["risks"][0]["postponed"] == [{"title": "Small step", "times": 2}]
+    await post(client, admin, url + "/complete")
+    assert not (await get(client, admin, "/api/goals/next-week"))["risks"]

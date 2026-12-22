@@ -1,4 +1,4 @@
-"""Upgrade a real v1.5 database and import its archive using disposable source copies."""
+"""Upgrade v1.5 and v1.6 databases and import their archives using disposable source copies."""
 import asyncio
 import os
 from pathlib import Path
@@ -9,10 +9,10 @@ import tempfile
 import zipfile
 
 ROOT = Path(__file__).resolve().parents[3]
-BASELINE = "f476397fc67f5f2de6396461e5922b168d765379"
+BASELINES = {"v1.5": "f476397", "v1.6": "303204a"}
 
 
-async def exercise(root: Path, stage: str):
+async def exercise(root: Path, stage: str, version: str):
     import httpx
     sys.path.insert(0, str(root / stage / "apps/server"))
     from app.config import DATA_DIR
@@ -45,6 +45,14 @@ async def exercise(root: Path, stage: str):
             shutil.copyfile(DATA_DIR / "backups" / sync["files"][0], root / "old.db")
         else:
             await init_db()
+            from app.services import backup_auto
+            backup_auto.migrate_settings()
+            assert backup_auto.load_settings() == {"auto_enabled": False}
+            assert not (root / stage / "config/backup_sync.json").exists()
+            from sqlalchemy import text
+            async with engine.connect() as connection:
+                columns = (await connection.execute(text("PRAGMA table_info(backup_checkpoints)"))).all()
+                assert not {"pending_destination", "retry_at"}.intersection(c[1] for c in columns)
             await auth("auth/login", "owner")
             for mode in ("in-place", "archive"):
                 if mode == "archive":
@@ -59,20 +67,20 @@ async def exercise(root: Path, stage: str):
                 review = await call("POST", f"goals/{goals[0]['id']}/review")
                 assert review["decision"] == "accepted" and review["follow_up"]["pending"] == 1
                 if mode == "in-place":
-                    assert not (await call("POST", "stats/backup-sync"))["errors"]
+                    assert not (await call("POST", "stats/backup-now"))["errors"]
                     assert (await call("POST", "stats/backup-verify/1"))["ok"]
-                print("PASS v1.5", mode, "to current, goal, decision and budget")
+                print("PASS", version, mode, "to current, goal, decision and budget")
     await engine.dispose()
 
 
-def main():
+def main(version, baseline):
     scratch = ROOT / ".tmp-run"
     scratch.mkdir(exist_ok=True)
     env = {k: v for k, v in os.environ.items() if not k.upper().startswith(("LIFEOS_", "PYTHONPATH"))}
     with tempfile.TemporaryDirectory(dir=scratch) as temp:
         root = Path(temp).resolve()
         archive = root / "old.zip"
-        subprocess.run(["git", "archive", "-o", str(archive), BASELINE, "apps/server/app"], cwd=ROOT, check=True)
+        subprocess.run(["git", "archive", "-o", str(archive), baseline, "apps/server/app"], cwd=ROOT, check=True)
         with zipfile.ZipFile(archive) as bundle:
             bundle.extractall(root / "old")
         shutil.copytree(ROOT / "apps/server/app", root / "new/apps/server/app",
@@ -80,11 +88,15 @@ def main():
         for stage in ("old", "new"):
             if stage == "new":
                 shutil.copytree(root / "old/data", root / "new/data")
-            subprocess.run([sys.executable, __file__, str(root), stage], check=True, env=env, cwd=root)
+                config = root / "new/config"
+                config.mkdir()
+                (config / "backup_sync.json").write_text('{"auto_enabled":false,"webdav_enabled":true}')
+            subprocess.run([sys.executable, __file__, str(root), stage, version], check=True, env=env, cwd=root)
 
 
 if __name__ == "__main__":
     if len(sys.argv) == 1:
-        main()
+        for version, baseline in BASELINES.items():
+            main(version, baseline)
     else:
-        asyncio.run(exercise(Path(sys.argv[1]), sys.argv[2]))
+        asyncio.run(exercise(Path(sys.argv[1]), sys.argv[2], sys.argv[3]))

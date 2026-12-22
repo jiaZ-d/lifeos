@@ -64,8 +64,7 @@ export default function Settings() {
   const [backupBusy, setBackupBusy] = useState(false)
   const [backupNotice, setBackupNotice] = useState(null) // { text, error?, download? }
   const [restore, setRestore] = useState(null)
-  const [backupCfg, setBackupCfg] = useState(null) // 部署级自动备份/WebDAV 设置（管理员）
-  const [webdavPassword, setWebdavPassword] = useState('')
+  const [backupCfg, setBackupCfg] = useState(null)
   const [growthRevision, setGrowthRevision] = useState(0)
   const [confirm, setConfirm] = useState(null)
   // API 令牌与 MCP 审计（进入页签时加载）
@@ -281,19 +280,10 @@ export default function Settings() {
     }
   }
 
-  const saveBackupCfg = async (overrides = {}) => {
+  const saveBackupCfg = async (auto_enabled) => {
     setBackupBusy(true)
     try {
-      const saved = await api.put('/api/stats/backup-settings', {
-        auto_enabled: backupCfg.auto_enabled,
-        webdav_enabled: backupCfg.webdav_enabled,
-        webdav_url: backupCfg.webdav_url,
-        webdav_username: backupCfg.webdav_username,
-        ...(webdavPassword && { webdav_password: webdavPassword }),
-        ...overrides,
-      })
-      setBackupCfg(saved)
-      setWebdavPassword('')
+      setBackupCfg(await api.put('/api/stats/backup-settings', { auto_enabled }))
       setBackupNotice({ text: '备份设置已保存。' })
     } catch (error) {
       setBackupNotice({ text: error.message, error: true })
@@ -316,16 +306,14 @@ export default function Settings() {
     }
   }
 
-  const syncNow = async () => {
+  const backupNow = async () => {
     setBackupBusy(true)
     setBackupNotice(null)
     try {
-      const result = await api.post('/api/stats/backup-sync')
+      const result = await api.post('/api/stats/backup-now')
       const messages = [`已在本地备份 ${result.files.length} 个账户。`]
       if (result.errors?.length) messages.push(`另有 ${result.errors.length} 个账户备份失败，请检查附件与服务日志。`)
-      if (result.uploaded) messages.push(`已上传 ${result.uploaded} 份到 WebDAV。`)
-      if (result.error) messages.push(`部分备份未同步。${result.error}`)
-      setBackupNotice({ text: messages.join(' '), error: Boolean(result.error || result.errors?.length) })
+      setBackupNotice({ text: messages.join(' '), error: Boolean(result.errors?.length) })
       setBackupCfg(await api.get('/api/stats/backup-settings'))
     } catch (error) {
       setBackupNotice({ text: error.message, error: true })
@@ -464,7 +452,7 @@ export default function Settings() {
           {tab === 'ai' && <Section id="ai" title="AI 配置（默认智谱 GLM）">
             {isAdmin ? (
               <>
-                <p className="muted">端点为 OpenAI 兼容协议，可切换 DeepSeek 等其他服务；配置保存在本机 <code>config/llm_config.json</code>。建议先填 API Key，再点「刷新模型」获取该账号可用的模型。</p>
+                <p className="muted">如使用外部模型，调用时会向该端点发送相关输入。本机备份和下周计划不调用模型。配置保存在本机 <code>config/llm_config.json</code>。建议先填 API Key，再点「刷新模型」获取该账号可用的模型。</p>
                 <div className="field-grid">
                   <Field label="API Key" className="wide">
                     <div className="field-controls">
@@ -645,7 +633,7 @@ export default function Settings() {
           </Section>}
 
           {tab === 'backup' && <Section id="backup" title="数据备份"
-            desc="备份包含当前账户的记录、目标、待办、知识库、附件和设置。请妥善保存文件。">
+            desc="备份只保存在本机。文件包含当前账户的记录、目标、待办、知识库、附件和设置。">
             <div className="row">
               <button type="button" onClick={exportData} disabled={backupBusy}><Icon name="download" />下载备份</button>
               <button type="button" className="ghost" onClick={() => backupInput.current.click()} disabled={backupBusy}>选择备份文件</button>
@@ -674,14 +662,14 @@ export default function Settings() {
               <h3 className="sub-heading">自动备份</h3>
               <Check label="每天 02:30 自动备份全部账户（每个账户保留最近 14 份）"
                 checked={backupCfg.auto_enabled}
-                onChange={(e) => saveBackupCfg({ auto_enabled: e.target.checked })} />
-              <p className="muted">自动备份会先在临时库演练恢复，核对记录数、关联、附件和成长值。通过后才替换当天备份并同步。</p>
+                onChange={(e) => saveBackupCfg(e.target.checked)} />
+              <p className="muted">自动备份会先在临时库演练恢复，核对记录数、关联、附件和成长值。通过后才替换当天备份，文件只保存在运行服务的电脑上。</p>
               {backupCfg.recent.length > 0 && <p className="muted">
                 最近一次：{backupCfg.recent[0].file}（{backupCfg.recent[0].at.replace('T', ' ')}）
               </p>}
-              {backupCfg.accounts?.some(a => a.export_failed || a.sync_pending || a.verify_error) && <p role="status">
-                有账户备份或同步未完成。{backupCfg.auto_enabled
-                  ? '服务运行时会在当天重试失败项，WebDAV 重试间隔约 10 分钟。'
+              {backupCfg.accounts?.some(a => a.export_failed || a.verify_error) && <p role="status">
+                有账户的本地备份未完成。{backupCfg.auto_enabled
+                  ? '服务运行时会在当天重试失败的备份。'
                   : '请检查设置后手动重试。'}
               </p>}
               {backupCfg.accounts?.length > 0 && <details>
@@ -695,29 +683,10 @@ export default function Settings() {
                     : a.at && <small>尚未演练</small>}
                   {a.can_verify && <button type="button" className="ghost" disabled={backupBusy}
                     onClick={() => verifyBackup(a)}>重新演练</button>}
-                  {a.sync_pending && <span className="badge warn">待同步到 WebDAV</span>}
                 </div>)}
               </details>}
-              <h3 className="sub-heading">WebDAV 同步</h3>
-              <Check label="自动备份后同步到 WebDAV" checked={backupCfg.webdav_enabled}
-                onChange={(e) => saveBackupCfg({ webdav_enabled: e.target.checked })} />
-              <div className="field-grid">
-                <Field label="WebDAV 地址" hint="如 https://dav.example.com/lifeos/" className="wide">
-                  <input value={backupCfg.webdav_url} autoComplete="off"
-                    onChange={(e) => setBackupCfg({ ...backupCfg, webdav_url: e.target.value })} />
-                </Field>
-                <Field label="用户名">
-                  <input value={backupCfg.webdav_username} autoComplete="off"
-                    onChange={(e) => setBackupCfg({ ...backupCfg, webdav_username: e.target.value })} />
-                </Field>
-                <Field label="密码" hint={backupCfg.has_webdav_password ? '已保存，留空保持不变' : 'WebDAV 账户密码'}>
-                  <input type="password" autoComplete="new-password" value={webdavPassword}
-                    onChange={(e) => setWebdavPassword(e.target.value)} />
-                </Field>
-              </div>
               <div className="row">
-                <button type="button" onClick={() => saveBackupCfg()} disabled={backupBusy}>保存设置</button>
-                <button type="button" className="ghost" onClick={syncNow} disabled={backupBusy}>立即备份并同步</button>
+                <button type="button" className="ghost" onClick={backupNow} disabled={backupBusy}>立即备份到本机</button>
               </div>
             </>}
           </Section>}

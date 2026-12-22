@@ -1,19 +1,14 @@
-"""每日自动备份（保留最近 N 份）与可选的 WebDAV 同步。
-
-设置保存在 config/backup_sync.json（与 llm_config.json 同目录），属于部署级配置。
-"""
+"""Local daily account backups, isolated recovery checks and retention."""
 from __future__ import annotations
 
 import asyncio
 import datetime as dt
-import hashlib
 import json
 import logging
 import re
 import uuid
 from pathlib import Path
 
-import httpx
 from sqlalchemy import select
 
 from . import backup, drill
@@ -24,49 +19,46 @@ from ..config import CONFIG_DIR, settings
 
 log = logging.getLogger("lifeos.backup")
 
-SETTINGS_PATH = CONFIG_DIR / "backup_sync.json"
+SETTINGS_PATH = CONFIG_DIR / "backup.json"
 KEEP = 14  # 自动备份保留份数（按天轮转）
-DEFAULTS = {
-    "auto_enabled": True,
-    "webdav_enabled": False,
-    "webdav_url": "",
-    "webdav_username": "",
-    "webdav_password": "",
-}
 _batch_lock = asyncio.Lock()
-SYNC_RETRY = dt.timedelta(minutes=10)
+
+
+def _read_enabled(path: Path) -> bool:
+    data = json.loads(path.read_text(encoding="utf-8"))
+    if not isinstance(data, dict) or type(data.get("auto_enabled", True)) is not bool:
+        raise ValueError("invalid backup setting")
+    return data.get("auto_enabled", True)
 
 
 def load_settings() -> dict:
-    cfg = dict(DEFAULTS)
-    if SETTINGS_PATH.exists():
-        try:
-            cfg.update(json.loads(SETTINGS_PATH.read_text(encoding="utf-8")))
-        except (json.JSONDecodeError, OSError):
-            log.warning("backup_sync.json 无法解析，使用默认设置")
-    return cfg
+    if not SETTINGS_PATH.is_file():
+        return {"auto_enabled": True}
+    try:
+        return {"auto_enabled": _read_enabled(SETTINGS_PATH)}
+    except (OSError, ValueError):
+        log.warning("无法读取本机备份设置，使用默认设置")
+        return {"auto_enabled": True}
 
 
-def save_settings(changes: dict) -> dict:
-    cfg = load_settings()
-    for key, value in changes.items():
-        if key in DEFAULTS:
-            cfg[key] = value
-    CONFIG_DIR.mkdir(parents=True, exist_ok=True)
-    SETTINGS_PATH.write_text(json.dumps(cfg, ensure_ascii=False, indent=2), encoding="utf-8")
-    return cfg
+def save_settings(enabled: bool) -> None:
+    SETTINGS_PATH.parent.mkdir(parents=True, exist_ok=True)
+    temp = SETTINGS_PATH.with_suffix(".tmp")
+    temp.write_text(json.dumps({"auto_enabled": enabled}), encoding="utf-8")
+    temp.replace(SETTINGS_PATH)
 
 
-def public_settings() -> dict:
-    """对外暴露的设置（不回传密码本身）。"""
-    cfg = load_settings()
-    return {
-        "auto_enabled": cfg["auto_enabled"],
-        "webdav_enabled": cfg["webdav_enabled"],
-        "webdav_url": cfg["webdav_url"],
-        "webdav_username": cfg["webdav_username"],
-        "has_webdav_password": bool(cfg["webdav_password"]),
-    }
+def migrate_settings() -> None:
+    """Retain only the local enable flag from older installations."""
+    legacy = SETTINGS_PATH.with_name("backup_sync.json")
+    if not legacy.is_file():
+        return
+    try:
+        if not SETTINGS_PATH.exists():
+            save_settings(_read_enabled(legacy))
+        legacy.unlink()
+    except (OSError, ValueError):
+        log.warning("旧版备份配置未能清理，已禁用旧版配置读取")
 
 
 def backups_dir() -> Path:
@@ -106,14 +98,6 @@ def recent_backups(limit: int = 5) -> list[dict]:
             for p in files]
 
 
-def _destination(cfg):
-    if not (cfg["webdav_enabled"] and cfg["webdav_url"]):
-        return None
-    # Never send an earlier snapshot to a newly configured destination.
-    endpoint = [cfg["webdav_url"], cfg["webdav_username"]]
-    return hashlib.sha256(json.dumps(endpoint).encode()).hexdigest()
-
-
 def _unchanged(path: Path, state: BackupCheckpoint) -> bool:
     try:
         stat = path.stat()
@@ -133,7 +117,6 @@ async def account_files(db):
                 "at": dt.datetime.fromtimestamp(stat.st_mtime).isoformat(timespec="seconds"),
                 "bytes": stat.st_size,
             }
-    destination = _destination(load_settings())
     rows = await db.execute(select(User.id, User.username, BackupCheckpoint)
                             .outerjoin(BackupCheckpoint, BackupCheckpoint.user_id == User.id))
     accounts = []
@@ -150,7 +133,6 @@ async def account_files(db):
                     account["verify_error"] = "备份缺失或文件已变化，请重新演练"
         if state and state.day == dt.date.today():
             account["export_failed"] = state.size == 0
-            account["sync_pending"] = bool(destination and state.pending_destination == destination)
         accounts.append(account)
     return accounts
 
@@ -225,7 +207,7 @@ async def verify_checkpoint(uid: int) -> dict:
 
 
 async def run_nightly(knowledge_dir: Path, *, force: bool = False) -> dict:
-    """给所有账户做当日备份并按需同步到 WebDAV。返回给调度器/接口的结果。"""
+    """在本机为所有账户生成当日备份并执行恢复演练。"""
     async with _batch_lock:
         return await _run_batch(knowledge_dir, force)
 
@@ -235,12 +217,9 @@ async def _run_batch(knowledge_dir: Path, force: bool) -> dict:
     if not cfg["auto_enabled"] and not force:
         return {"skipped": True, "reason": "自动备份未启用"}
 
-    destination = _destination(cfg)
-
     today = dt.date.today()
     directory = backups_dir()
     exported, errors = [], []
-    pending = {}
     async with appdb.SessionLocal() as db:
         rows = (await db.execute(select(User.id, User.username, BackupCheckpoint)
             .outerjoin(BackupCheckpoint, BackupCheckpoint.user_id == User.id)
@@ -252,22 +231,16 @@ async def _run_batch(knowledge_dir: Path, force: bool) -> dict:
         try:
             if (not force and state and state.day == today and state.size > 0 and state.digest and not state.verify_error
                     and _unchanged(path, state)):
-                if (destination and state.pending_destination == destination
-                        and (not state.retry_at or state.retry_at <= dt.datetime.now())):
-                    pending[filename] = state
                 continue
 
             filename, fingerprint = await backup_user(uid, username, knowledge_dir)
             stat = (directory / filename).stat()
             state = BackupCheckpoint(user_id=uid, day=today, size=stat.st_size, modified_ns=stat.st_mtime_ns,
-                                     digest=fingerprint, verified_at=dt.datetime.now(), verify_error=None,
-                                     pending_destination=destination, retry_at=None)
+                                     digest=fingerprint, verified_at=dt.datetime.now(), verify_error=None)
             async with appdb.SessionLocal() as db:
                 await db.merge(state)
                 await db.commit()
             exported.append(filename)
-            if destination:
-                pending[filename] = state
         except Exception as exc:
             log.exception("auto backup failed for user %s", uid)
             errors.append(f"{username}: {_failure(exc)}")
@@ -275,55 +248,13 @@ async def _run_batch(knowledge_dir: Path, force: bool) -> dict:
                 try:
                     async with appdb.SessionLocal() as db:
                         await db.merge(BackupCheckpoint(user_id=uid, day=today, size=0,
-                                                       verify_error=_failure(exc), digest=None, verified_at=None,
-                                                       pending_destination=None, retry_at=None))
+                                                       verify_error=_failure(exc), digest=None, verified_at=None))
                         await db.commit()
                 except Exception:
                     log.exception("backup checkpoint failed for user %s", uid)
 
-    if not (exported or errors or pending):
-        return {"skipped": True, "reason": "暂无待备份或同步的账户"}
+    if not (exported or errors):
+        return {"skipped": True, "reason": "暂无待备份的账户"}
     if exported:
         rotate()
-    sync_result = {"uploaded": 0, "error": None}
-    if pending:
-        sync_result = await sync_webdav(pending, cfg)
-        succeeded = sync_result.pop("succeeded")
-        async with appdb.SessionLocal() as db:
-            for name, state in pending.items():
-                if name in succeeded:
-                    state.pending_destination = None
-                    state.retry_at = None
-                else:
-                    state.retry_at = dt.datetime.now() + SYNC_RETRY
-                await db.merge(state)
-            await db.commit()
-    return {"files": exported, "errors": errors, **sync_result}
-
-
-async def sync_webdav(filenames: dict[str, BackupCheckpoint], cfg: dict | None = None) -> dict:
-    """把备份目录里的指定文件上传到 WebDAV（PUT {url}/{filename}）。"""
-    cfg = cfg or load_settings()
-    base = cfg["webdav_url"].rstrip("/")
-    if not base:
-        return {"uploaded": 0, "error": "未配置 WebDAV 地址", "succeeded": set()}
-    auth = (cfg["webdav_username"], cfg["webdav_password"]) if cfg["webdav_username"] else None
-    succeeded, error = set(), None
-    async with httpx.AsyncClient(timeout=60, follow_redirects=True) as client:
-        for filename in filenames:
-            try:
-                data = await asyncio.to_thread((backups_dir() / filename).read_bytes)
-                if hashlib.sha256(data).hexdigest() != filenames[filename].digest:
-                    error = "备份文件校验失败，已停止上传该文件"
-                    filenames[filename].verify_error = error
-                    continue
-                response = await client.put(f"{base}/{filename}", content=data, auth=auth)
-                if response.status_code in (200, 201, 204):
-                    succeeded.add(filename)
-                else:
-                    error = f"WebDAV 返回 {response.status_code}"
-            except (OSError, httpx.HTTPError) as exc:
-                error = f"WebDAV 同步失败：{exc}"
-                if isinstance(exc, httpx.ConnectError):
-                    break
-    return {"uploaded": len(succeeded), "error": error, "succeeded": succeeded}
+    return {"files": exported, "errors": errors}

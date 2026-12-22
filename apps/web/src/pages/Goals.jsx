@@ -1,6 +1,7 @@
 import React, { useEffect, useState } from 'react'
 import { Link, useSearchParams } from 'react-router-dom'
 import { api } from '../api.js'
+import WeeklyPlan from '../components/WeeklyPlan.jsx'
 import GoalReview, { gapText } from '../components/GoalReview.jsx'
 import { Page } from '../components/Page.jsx'
 import { ConfirmModal, MenuItem, MoreMenu } from '../components/Modal.jsx'
@@ -249,7 +250,7 @@ export default function Goals() {
         <EmptyState title="还没有目标">创建第一个目标，就可以为它安排今日待办。</EmptyState>
       </div>}
 
-      {goals.length > 0 && <WeeklyReview goals={goals} week={week} onSelect={id => {
+      {goals.length > 0 && <WeeklyReview reload={load} goals={goals} week={week} onSelect={id => {
         setReviewId(id)
         scrollToGoal(id)
       }} />}
@@ -346,14 +347,17 @@ export default function Goals() {
 }
 
 
-function WeeklyReview({ goals, week, onSelect }) {
+function WeeklyReview({ goals, week, onSelect, reload }) {
+  const [opened, setOpened] = useState(false)
   if (!week) return <p className="muted">暂时无法读取近 7 天的复盘记录。</p>
   const counts = Object.values(week)
   const sum = key => counts.reduce((total, item) => total + item[key], 0)
   const active = goals.filter(g => g.status === 'active')
   const gaps = active.filter(g => g.gap < 0)
   const sorted = [...active].sort((a, b) => (a.gap ?? 0) - (b.gap ?? 0))
-  return <details className="card review-week">
+  return <details className="card review-week" onToggle={event => {
+    if (event.target === event.currentTarget && event.currentTarget.open) setOpened(true)
+  }}>
     <summary>近 7 天回顾 · {gaps.length} 个目标落后 · 已采纳 {sum('accepted')} 项，完成 {sum('done')} 项</summary>
     <p className="muted">按当前偏差排序，变化量与 7 天前的实际进度比较。已忽略 {sum('ignored')} 项建议。</p>
     {sorted.map(g => {
@@ -370,5 +374,6 @@ function WeeklyReview({ goals, week, onSelect }) {
         {stalled && <span className="badge warn">7 天无变化</span>}
       </div>
     })}
+    {opened && <WeeklyPlan week={week} reload={reload} onSelect={onSelect} />}
   </details>
 }

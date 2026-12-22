@@ -11,7 +11,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from ..auth import get_current_user
 from ..db import get_db
 from ..models import Action, GoalSnapshot, User
-from ..services import llm, reviews
+from ..services import llm, reviews, weekly
 from ..services.progress import goal_list
 
 router = APIRouter(prefix="/api/goals", tags=["goal-review"])
@@ -47,6 +47,33 @@ async def review_week(user: User = Depends(get_current_user), db: AsyncSession =
     return summary
 
 
+class WeekItem(BaseModel):
+    goal_id: int
+    task_id: int | None = None
+    date: dt.date
+    title: str = Field(min_length=1, max_length=256, pattern=r"\S")
+    minutes: int = Field(ge=1, le=240, strict=True)
+
+
+class WeekSelection(BaseModel):
+    start: dt.date
+    items: list[WeekItem] = Field(min_length=1, max_length=35)
+
+
+@router.get("/next-week")
+async def next_week(user: User = Depends(get_current_user), db: AsyncSession = Depends(get_db)):
+    return await weekly.preview(db, user.id, dt.date.today())
+
+
+@router.post("/next-week")
+async def confirm_week(body: WeekSelection, user: User = Depends(get_current_user),
+                       db: AsyncSession = Depends(get_db)):
+    try:
+        return await weekly.confirm(db, user.id, dt.date.today(), body.start, body.items)
+    except weekly.PlanConflict as exc:
+        raise HTTPException(409, str(exc)) from exc
+
+
 @router.post("/{goal_id}/review")
 async def review(goal_id: int, ai: bool = False, user: User = Depends(get_current_user),
                  db: AsyncSession = Depends(get_db)):
@@ -64,8 +91,7 @@ async def review(goal_id: int, ai: bool = False, user: User = Depends(get_curren
                 "action_status": status.value if status else None} for row, status, _ in rows]
     previous = [r for r in history if r["day"] < day.isoformat()]
     week = [r for r in previous if r["day"] >= (day - dt.timedelta(days=7)).isoformat()]
-    stagnant = (goal["tracking"] != "habit" and goal["progress"] < 1 and len(week) == 7
-                and all(r["actual"] == round(goal["progress"] * 100, 1) for r in week))
+    stagnant = reviews.stalled(goal, [r["actual"] for r in week])
     decision = history[-1]["decision"] if history and history[-1]["day"] == day.isoformat() else None
     suggestion = reviews.local_step(goal)
     source = "local"

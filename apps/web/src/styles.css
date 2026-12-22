@@ -945,3 +945,22 @@ button.kb-note-open:hover:not(:disabled) { background: var(--card-soft); }
 .plan-budget .form-stack { padding-top: 10px; }
 .plan-budget input { width: 90px; }
 .plan-budget .grow { overflow-wrap: anywhere; }
+
+.week-plan { padding-top: 16px; border-top: 1px solid var(--border); min-width: 0; overflow-wrap: anywhere; }
+.week-days { display: grid; grid-template-columns: repeat(auto-fit, minmax(98px, 1fr)); gap: 6px; }
+.week-days > div { display: grid; gap: 4px; padding: 10px; border-radius: var(--radius-sm); background: var(--card-soft); font-variant-numeric: tabular-nums; }
+.week-days .is-over { outline: 2px solid currentColor; }
+.week-days small, .week-existing { font-size: var(--text-sm); color: var(--muted); }
+.week-existing { max-height: 160px; overflow: auto; }
+.week-risk { border-left: 3px solid var(--primary); padding-left: 12px; font-size: var(--text-sm); }
+.week-risk button { margin-right: 8px; }
+.week-item { display: grid; grid-template-columns: minmax(0, 1fr) auto auto; gap: 8px; align-items: center; }
+.week-item > input, .week-item > select { min-width: 0; width: 100%; }
+.week-item input[type=number] { width: 78px; }
+.week-choice { display: flex; align-items: center; gap: 8px; grid-column: 1 / -1; flex-wrap: wrap; }
+@media (max-width: 680px) {
+  .week-item { grid-template-columns: minmax(0, 1fr) auto; }
+  .week-item > input { grid-column: 1 / -1; }
+  .week-days { grid-template-columns: repeat(3, minmax(0, 1fr)); }
+  .week-days > div { padding: 7px; }
+}

@@ -3,7 +3,7 @@ import { Link } from 'react-router-dom'
 import { api } from '../api.js'
 import PlanBudget from '../components/PlanBudget.jsx'
 import { Page } from '../components/Page.jsx'
-import { ConfirmModal } from '../components/Modal.jsx'
+import { ConfirmModal, PromptModal } from '../components/Modal.jsx'
 import { Icon } from '../components/Icon.jsx'
 import { Markdown } from '../components/Markdown.jsx'
 import { Stat } from '../components/Stat.jsx'
@@ -29,6 +29,8 @@ export default function Today() {
   const planIds = data?.undoable_plan_ids ?? data?.auto_plan?.created ?? []
   const [onboardingOpen, setOnboardingOpen] = useState(true)
   const [confirm, setConfirm] = useState(null) // { kind: 'delete' | 'giveup' | 'batch-debt', item? }
+  const [adjusting, setAdjusting] = useState(null)
+  const adjust = item => setAdjusting({ ...item, minutes: Math.min(item.minutes || 15, 15) })
   const [selectedDebts, setSelectedDebts] = useState([])
   const [notificationsEnabled, setNotificationsEnabled] = useState(
     () => 'Notification' in window && Notification.permission === 'granted',
@@ -218,7 +220,7 @@ export default function Today() {
             <button type="button" className="ghost" disabled={busy} onClick={autoPlanNow}>从任务生成</button>
           </div>
           {data.budget && <PlanBudget key={JSON.stringify([data.date, data.budget, actions.map(a => a.id)])}
-            budget={data.budget} busy={busy} run={run} />}
+            budget={data.budget} recommendation={data.recommendation} busy={busy} run={run} />}
           <form className="action-form" onSubmit={add}>
             <input aria-label="待办名称" placeholder="接下来要做什么？（支持“明天 45分钟 每天”）" maxLength={256} value={title}
               onChange={(event) => setTitle(event.target.value)} />
@@ -241,11 +243,15 @@ export default function Today() {
                   onChange={() => run(() => api.post(`/api/actions/${action.id}/${action.status === 'done' ? 'reopen' : 'complete'}`))} />
                 <span className="action-copy">
                   <span className="title">{action.title}</span>
+                  {action.postpone_count >= 2 && action.status === 'open' &&
+                    <small className="muted">已顺延 {action.postpone_count} 次，建议先做最小的一步</small>}
                   {(action.goal_title || planIds.includes(action.id)) && <span className="muted">
                     {[planIds.includes(action.id) && '自动排程', action.goal_title].filter(Boolean).join(' · ')}
                   </span>}
                 </span>
               </label>
+              {action.postpone_count >= 2 && action.status === 'open' &&
+                <button type="button" className="text-button" onClick={() => adjust(action)} disabled={busy}>调整这一步</button>}
               {action.review_goal_id && <Link className="badge" to={`/goals?review=${action.review_goal_id}`}>来自复盘</Link>}
               {action.recurrence && <span className="badge flame" title="完成后自动生成下一次"><Icon name="undo" size={12} />{RECURRENCE_CN[action.recurrence]}</span>}
               {index === firstOpenIndex && <span className="badge primary">下一步</span>}
@@ -316,6 +322,7 @@ export default function Today() {
               <div className="row">
                 <button type="button" className="text-button" disabled={busy}
                   onClick={() => run(() => api.post(`/api/actions/${debt.id}/debt/do`))}>今天做</button>
+                <button type="button" className="text-button" disabled={busy} onClick={() => adjust(debt)}>调整这一步</button>
                 <button type="button" className="text-button destructive" disabled={busy}
                   onClick={() => setConfirm({ kind: 'giveup', item: debt })}>放弃</button>
               </div>
@@ -324,6 +331,26 @@ export default function Today() {
         </div>
       </div>
 
+      {adjusting && <PromptModal open title="调整这一步" confirm="保存调整"
+        description="把待办改成一次能完成的小步骤。保存后保留目标关联和顺延记录。"
+        onClose={() => setAdjusting(null)}
+        onSubmit={async () => {
+          if (!adjusting.title.trim()) throw new Error('请填写下一步')
+          await api.put('/api/actions/' + adjusting.id, {
+            title: adjusting.title.trim(), minutes: Number(adjusting.minutes),
+          })
+          setAdjusting(null)
+          await load()
+        }}>
+        <label className="field">下一步
+          <input required maxLength={256} value={adjusting.title}
+            onChange={e => setAdjusting({ ...adjusting, title: e.target.value })} />
+        </label>
+        <label className="field">预计分钟数
+          <input required type="number" min="1" max="240" value={adjusting.minutes}
+            onChange={e => setAdjusting({ ...adjusting, minutes: e.target.value })} />
+        </label>
+      </PromptModal>}
       <ConfirmModal open={Boolean(confirm)} title={
         confirm?.kind === 'batch-debt' ? '删除所选欠账？'
           : giveup ? '放弃这条欠账？' : '删除这条待办？'

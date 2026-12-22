@@ -23,7 +23,6 @@ ROOT = Path(__file__).resolve().parents[3]
 @contextmanager
 def local_services():
     requests = []
-    uploads = {}
 
     class Handler(BaseHTTPRequestHandler):
         def log_message(self, *args):
@@ -42,16 +41,11 @@ def local_services():
             self.end_headers()
             self.wfile.write(reply)
 
-        def do_PUT(self):
-            uploads[self.path] = self.rfile.read(int(self.headers["Content-Length"]))
-            self.send_response(201)
-            self.end_headers()
-
     with ThreadingHTTPServer(("127.0.0.1", 0), Handler) as server:
         worker = threading.Thread(target=server.serve_forever, daemon=True)
         worker.start()
         try:
-            yield f"http://127.0.0.1:{server.server_port}/v1", requests, uploads
+            yield f"http://127.0.0.1:{server.server_port}/v1", requests
         finally:
             server.shutdown()
             worker.join()
@@ -117,7 +111,7 @@ async def exercise(client):
                 "custom": sum(b["key"].startswith("custom-") for b in badges)}
 
     result = {}
-    await register("owner")
+    owner = await register("owner")
     day = dt.date.today()
     goal = await call("POST", "goals", json={"title": "Read", "deadline": day.isoformat()})
     parent = None
@@ -159,7 +153,7 @@ async def exercise(client):
     local = await call("POST", "timeline/reports/generate", json=report_body)
     result["offline_report"] = {"degraded": local["degraded"],
                                 "stored_as_ai": (await call("GET", report_path))["ai_generated"]}
-    with local_services() as (url, requests, _):
+    with local_services() as (url, requests):
         await call("PUT", "llm/config", json={"api_key": "fixture", "base_url": url, "model": "fixture"})
         await call("PUT", "llm/auto-review", json={"enabled": True})
         now = dt.datetime.combine(day, dt.time(23, 0))
@@ -189,16 +183,13 @@ async def exercise(client):
     before = await growth_state()
     name = (await call("POST", "stats/export"))["file"]
     package = (await client.get("/api/stats/backups/" + name)).raise_for_status().content
-    await register("restored")
+    restored = await register("restored")
     await call("POST", "stats/import?conflict=restore", files={"file": (name, package, "application/octet-stream")})
     result["growth_restore"] = {"before": before, "after": await growth_state()}
-    with local_services() as (url, _, uploads):
-        backup_auto.save_settings({"webdav_enabled": True, "webdav_url": url})
-        synced = await backup_auto.run_nightly(KNOWLEDGE_DIR, force=True)
-        result["local_dav"] = {"uploaded": synced["uploaded"], "matching_files": sum(
-            uploads.get("/v1/" + f) == (backup_auto.backups_dir() / f).read_bytes() for f in synced["files"]
-        )}
-        backup_auto.save_settings({"webdav_enabled": False})
+    verified = await backup_auto.run_nightly(KNOWLEDGE_DIR, force=True)
+    result["local_backup"] = {"files": len(verified["files"]), "verified": sum([
+        (await backup_auto.verify_checkpoint(uid))["ok"] for uid in (owner, restored)
+    ])}
     uid = await register("benchmark")
     async with SessionLocal() as db:
         db.add_all(User(username=f"fixture{i}", password_hash="disabled") for i in range(12))
@@ -296,7 +287,7 @@ def check_results(data):
         "monthly_scope": scope["excluded_absent"] and scope["eligible"] == 1 and scope["count_sent"] == "记录数:1",
         "thinking_off": data["thinking_off"] == {"ai_generated": True, "new_calls": 1},
         "growth_restore": growth["before"] == growth["after"],
-        "local_dav": data["local_dav"] == {"uploaded": 2, "matching_files": 2},
+        "local_backup": data["local_backup"] == {"files": 2, "verified": 2},
         "nightly": not backup["errors"] and backup["present"] == backup["reported"] == backup["accounts"],
     }
 

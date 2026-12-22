@@ -94,3 +94,10 @@ def follow_up(rows, today):
         outcomes.append(item)
     return {"items": outcomes, "pending": pending, "completed": completed,
             "rate": round(100 * completed / len(outcomes), 1) if outcomes else None}
+
+
+def stalled(goal, observations):
+    """Missing days and habit resets are not evidence of inactivity."""
+    return (goal["tracking"] != "habit" and goal["status"] == "active"
+            and goal["progress"] < 1 and len(observations) == 7
+            and all(n == round(goal["progress"] * 100, 1) for n in observations))

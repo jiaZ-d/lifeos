@@ -293,7 +293,8 @@ def run_flow(page: Page, base: str, root: Path):
     print('PASS MCP token create, call, revoke and audit')
 
     btn('数据备份').click()
-    btn('立即备份并同步').click()
+    expect(page.get_by_text('WebDAV', exact=False)).to_have_count(0)
+    btn('立即备份到本机').click()
     page.get_by_text('已在本地备份', exact=False).wait_for()
     page.locator('summary', has_text='各账户最近备份').click()
     page.get_by_text('演练通过 ·', exact=False).first.wait_for()
@@ -385,6 +386,44 @@ def run_flow(page: Page, base: str, root: Path):
     page.get_by_text('剩余预算不足。', exact=False).wait_for()
     expect(page.locator('.action-item')).to_have_count(1)
     print('PASS mobile budget, plan preview and time limit')
+    expect(page.locator('.plan-budget')).to_contain_text('满 3 天')
+    page.set_viewport_size({"width": 1280, "height": 850})
+    nav('目标')
+    page.locator('.review-week summary').click()
+    btn('生成下周计划').click()
+    page.set_viewport_size({"width": 390, "height": 820})
+    expect(page.get_by_label('写作计划的待办')).to_have_value('推进：校对')
+    page.get_by_label('写作计划的分钟数').fill('60')
+    expect(btn('确认加入下周 · 1 项')).to_be_disabled()
+    expect(page.locator('.week-plan')).to_contain_text('超出预算 15 分钟')
+    page.get_by_label('写作计划的待办').fill('校对文章末段')
+    page.get_by_label('写作计划的日期').select_option(index=4)
+    page.get_by_label('写作计划的分钟数').fill('20')
+    assert page.evaluate("document.documentElement.scrollWidth <= window.innerWidth + 1")
+    btn('确认加入下周 · 1 项').click()
+    expect(page.locator('.week-existing')).to_contain_text('校对文章末段')
+    page.reload()
+    page.locator('.review-week summary').click()
+    expect(page.locator('.week-existing')).to_contain_text('校对文章末段')
+    expect(btn('生成下周计划')).to_have_count(0)
+    print('PASS mobile next week preview, budget refusal, edited confirmation and persistence')
+    today = page.request.get(base + "/api/today", headers=headers).json()["date"]
+    action = page.request.post(base + "/api/actions", headers=headers, data={
+        "title": "多次顺延", "minutes": 45, "goal_id": goal["id"],
+    }).json()
+    for delta in (1, 2, 0):
+        day = dt.date.fromisoformat(today) + dt.timedelta(days=delta)
+        response = page.request.put(base + "/api/actions/" + str(action["id"]), headers=headers,
+                                    data={"date": day.isoformat()})
+        assert response.ok
+    page.goto(base)
+    btn('调整这一步').click()
+    dialog = page.get_by_role('dialog')
+    dialog.get_by_label('下一步', exact=True).fill('只写开头')
+    expect(dialog.get_by_label('预计分钟数')).to_have_value('15')
+    btn('保存调整').click()
+    expect(page.locator('.action-item', has_text='只写开头')).to_contain_text('已顺延 2 次')
+    print('PASS resize repeatedly postponed action')
 
     assert not errors, errors
 

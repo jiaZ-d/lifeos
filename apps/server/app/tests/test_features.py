@@ -25,7 +25,7 @@ async def client(monkeypatch):
 
     backup_dir = test_dir / "backups"
     backup_dir.mkdir(parents=True, exist_ok=True)
-    monkeypatch.setattr(backup_auto, "SETTINGS_PATH", test_dir / "backup_sync.json")
+    monkeypatch.setattr(backup_auto, "SETTINGS_PATH", test_dir / "backup.json")
     monkeypatch.setattr(backup_auto, "backups_dir", lambda: backup_dir)
     import app.db as appdb
     from sqlalchemy.ext.asyncio import async_sessionmaker, create_async_engine
@@ -169,65 +169,50 @@ async def test_achievements_endpoint_derives_progress(client):
     assert badges["projection_1"]["achieved"] is False
 
 
-# ---------- 自动备份 + WebDAV 设置 ----------
+# ---------- 本机备份 ----------
 
 
-async def test_backup_settings_admin_only_and_sync(client, monkeypatch):
-    owner = await _register(client)
-    await _register(client, "bob")
-    headers = _auth(owner["token"])
-
-    r = await client.get("/api/stats/backup-settings", headers=headers)
-    assert r.status_code == 200, r.text
-    body = r.json()
-    assert body["auto_enabled"] is True and body["webdav_enabled"] is False
-    assert body["has_webdav_password"] is False and "secret" not in json.dumps(body)
-
-    r = await client.put("/api/stats/backup-settings", json={
-        "webdav_enabled": True, "webdav_url": "https://dav.example.com/lifeos",
-        "webdav_username": "demo", "webdav_password": "secret",
-    }, headers=headers)
-    assert r.status_code == 200
-    body = r.json()
-    assert body["webdav_enabled"] is True and body["has_webdav_password"] is True
-    assert "secret" not in json.dumps(body)
-
-    # No external requests. Verify the partial-success case through the actual sync code.
-    import httpx
+async def test_local_backup_ignores_retired_destinations(client, monkeypatch):
+    import socket
     from app.services import backup_auto
     from app.api import knowledge
 
-    attempts = []
-
-    async def put(_client, url, **kwargs):
-        attempts.append(url)
-        return httpx.Response(503 if len(attempts) == 1 else 201)
-
-    monkeypatch.setattr(httpx.AsyncClient, "put", put)
-
-    r = await client.post("/api/stats/backup-sync", headers=headers)
-    assert r.status_code == 200, r.text
-    body = r.json()
-    assert body["files"], body
-    assert any(name.startswith("auto-user1-") for name in body["files"])
-
-    assert body["uploaded"] == 1 and "503" in body["error"]
-    assert len(attempts) == 2
+    admin = _auth((await _register(client))["token"])
+    member = _auth((await _register(client, "bob"))["token"])
+    legacy = backup_auto.SETTINGS_PATH.with_name("backup_sync.json")
+    legacy.write_text(json.dumps({"auto_enabled": False, "webdav_enabled": True,
+                                  "webdav_password": "old-secret", "webdav_url": "https://invalid.example"}))
+    backup_auto.migrate_settings()
+    assert not legacy.exists()
+    assert json.loads(backup_auto.SETTINGS_PATH.read_text()) == {"auto_enabled": False}
+    url = "/api/stats/backup-settings"
+    assert (await client.get(url, headers=member)).status_code == 403
+    assert (await client.post("/api/stats/backup-now", headers=member)).status_code == 403
+    assert (await client.post("/api/stats/backup-sync", headers=admin)).status_code == 404
+    assert (await client.put(url, headers=admin, json={"auto_enabled": True, "webdav_enabled": True})).status_code == 422
     assert (await backup_auto.run_nightly(knowledge.KNOWLEDGE_DIR))["skipped"]
-    import app.db as appdb
-    from app.models import BackupCheckpoint
-    from sqlalchemy import update
 
-    async with appdb.SessionLocal() as db:
-        await db.execute(update(BackupCheckpoint).values(retry_at=None))
-        await db.commit()
-    result = await backup_auto.run_nightly(knowledge.KNOWLEDGE_DIR)
-    assert result["files"] == [] and result["uploaded"] == 1 and not result["error"]
-    assert len(attempts) == 3 and attempts[2] == attempts[0]
+    connect = socket.socket.connect
 
-    # 最近备份列表里能看到
-    r = await client.get("/api/stats/backup-settings", headers=headers)
-    assert any(item["file"] in body["files"] for item in r.json()["recent"])
+    def reject_network(*args):
+        pytest.fail("Backup must never contact an external host")
+
+    def loopback_only(sock, address):
+        # Windows asyncio creates a loopback socket pair inside the recovery worker.
+        if address[0] not in ("127.0.0.1", "::1"):
+            reject_network()
+        return connect(sock, address)
+
+    monkeypatch.setattr(socket.socket, "connect", loopback_only)
+    monkeypatch.setattr(socket, "getaddrinfo", reject_network)
+    result = (await client.put(url, headers=admin, json={"auto_enabled": True})).raise_for_status().json()
+    assert set(result) == {"auto_enabled", "accounts", "keep", "recent"}
+    assert len((await backup_auto.run_nightly(knowledge.KNOWLEDGE_DIR))["files"]) == 2
+    assert (await backup_auto.run_nightly(knowledge.KNOWLEDGE_DIR))["skipped"]
+    body = (await client.post("/api/stats/backup-now", headers=admin)).raise_for_status().json()
+    assert set(body) == {"files", "errors"} and not body["errors"] and len(body["files"]) == 2
+    assert all((backup_auto.backups_dir() / name).is_file() for name in body["files"])
+    assert (await client.post("/api/stats/backup-verify/1", headers=admin)).json()["ok"]
 
 
 # ---------- MCP Server ----------

@@ -5,7 +5,7 @@
    接口（/api/、/mcp）的响应绝不能进这里的缓存：缓存按 URL 取值、不区分登录账户，
    既会让数据落后一次请求，也可能把上一个账户的响应交给下一个账户。
    所以这里用白名单而不是排除列表——新增静态目录要显式加进来。 */
-const CACHE = 'lifeos-static-v4'
+const CACHE = 'lifeos-static-v5'
 // 构建产物（带内容哈希）与笔记编辑器的静态文件；接口全部在 /api 与 /mcp 下，不会落在这些前缀里
 const STATIC_PREFIXES = ['/assets/', '/vditor/']
 

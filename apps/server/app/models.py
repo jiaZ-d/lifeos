@@ -48,12 +48,10 @@ class BackupCheckpoint(Base):
     user_id: Mapped[int] = mapped_column(ForeignKey("users.id", ondelete="CASCADE"), primary_key=True)
     day: Mapped[dt.date] = mapped_column(Date)
     size: Mapped[int] = mapped_column(Integer)
-    pending_destination: Mapped[str | None] = mapped_column(String(64))
     modified_ns: Mapped[int | None] = mapped_column(Integer)
     digest: Mapped[str | None] = mapped_column(String(64))
     verified_at: Mapped[dt.datetime | None] = mapped_column(DateTime)
     verify_error: Mapped[str | None] = mapped_column(String(128))
-    retry_at: Mapped[dt.datetime | None] = mapped_column(DateTime)
 
 
 class UserKeys(Base):

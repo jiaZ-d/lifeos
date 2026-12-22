@@ -60,6 +60,11 @@ async def init_db() -> None:
             for name, declaration in fields.items():
                 if not _has_column(existing, name):
                     await conn.execute(text(f"ALTER TABLE {table} ADD COLUMN {name} {declaration}"))
+        checkpoint_columns = (await conn.execute(text("PRAGMA table_info(backup_checkpoints)"))).fetchall()
+        for obsolete in ("pending_destination", "retry_at"):
+            if _has_column(checkpoint_columns, obsolete):
+                await conn.execute(text(f"ALTER TABLE backup_checkpoints DROP COLUMN {obsolete}"))
+
         await conn.execute(text("CREATE UNIQUE INDEX IF NOT EXISTS ix_entry_request ON entries(user_id, request_id)"))
 
         user_cols = (await conn.execute(text("PRAGMA table_info(users)"))).fetchall()
@@ -70,6 +75,10 @@ async def init_db() -> None:
         if cols and not _has_column(cols, "suggestions_json"):
             await conn.execute(text("ALTER TABLE projections ADD COLUMN suggestions_json JSON"))
         action_cols = (await conn.execute(text("PRAGMA table_info(actions)"))).fetchall()
+        if _has_column(action_cols, "user_id") and _has_column(action_cols, "done_at"):
+            await conn.execute(text(
+                "CREATE INDEX IF NOT EXISTS ix_actions_user_done ON actions(user_id, done_at)"
+            ))
         if not _has_column(action_cols, "goal_id"):
             await conn.execute(text("ALTER TABLE actions ADD COLUMN goal_id INTEGER REFERENCES goals(id)"))
         if not _has_column(action_cols, "growth_earned_on"):

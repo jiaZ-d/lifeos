@@ -4,9 +4,10 @@ from __future__ import annotations
 import asyncio
 import datetime as dt
 import math
+from statistics import median
 from weakref import WeakValueDictionary
 
-from sqlalchemy import select, update
+from sqlalchemy import func, select, update
 from sqlalchemy.dialects.sqlite import insert as sqlite_insert
 from sqlalchemy.ext.asyncio import AsyncSession
 
@@ -61,6 +62,21 @@ async def run_auto_plan(db: AsyncSession, user: User, manual: bool = False, day:
         return await _plan_actions(db, user, manual, day or dt.date.today())
 
 
+async def recommended_load(db: AsyncSession, user_id: int, today: dt.date) -> dict:
+    """Typical productive day, using local completion dates, never future bookings."""
+    day = func.date(Action.done_at)
+    rows = (await db.execute(select(day, func.count(), func.sum(Action.minutes)).where(
+        Action.user_id == user_id, Action.status == ActionStatus.done,
+        Action.done_at >= today - dt.timedelta(days=14), Action.done_at < today,
+    ).group_by(day))).all()
+    timed = [minutes for _, _, minutes in rows if minutes > 0]
+    return {
+        "days": len(rows), "timed_days": len(timed),
+        "count": min(5, math.floor(median([n for _, n, _ in rows]))) if len(rows) >= 3 else None,
+        "minutes": min(1440, round(median(timed))) if len(timed) >= 3 else None,
+    }
+
+
 def budget_summary(limit, actions):
     active = [a for a in actions if a.status in (ActionStatus.open, ActionStatus.done)]
     used = sum(a.minutes for a in active)
@@ -68,37 +84,47 @@ def budget_summary(limit, actions):
             "untimed": sum(a.minutes == 0 for a in active)}
 
 
-def _slot(task):
+def session_minutes(task):
     # Estimate a single work session, not the duration of the whole project.
     hours = task.estimate_hours
     return max(1, math.ceil(hours * 60)) if hours and 0 < hours < 0.5 else 30
+
+
+TASK_RANK = {Granularity.week: 0, Granularity.month: 1, Granularity.year: 2}
+
+
+def ranked_tasks(plan, goals):
+    return sorted(plan.actionable_tasks(goals), key=lambda t: (
+        TASK_RANK[t.granularity], plan.task(t)[1] != TaskStatus.doing,
+        t.due_date.date() if t.due_date else dt.date.max, t.priority, t.id,
+    ))
 
 
 async def preview(db: AsyncSession, user_id: int, day: dt.date) -> dict:
     actions = (await db.execute(select(Action.task_id, Action.minutes, Action.status).where(
         Action.user_id == user_id, Action.date == day))).all()
     existing = {a.task_id for a in actions if a.task_id is not None}
+    # Respect future bookings, including manually confirmed weekly plans.
+    reserved = set(await db.scalars(select(Action.task_id).where(
+        Action.user_id == user_id, Action.date > day, Action.task_id.is_not(None),
+        Action.status == ActionStatus.open)))
     limit = await db.scalar(select(User.daily_budget).where(User.id == user_id))
     budget = budget_summary(limit, actions)
     remaining = budget["remaining"]
     plan = await Progress.load(db, user_id)
     goals = {g["id"]: g for g in await plan.goals(db, user_id, day)}
-    rank = {Granularity.week: 0, Granularity.month: 1, Granularity.year: 2}
-    candidates = sorted(plan.actionable_tasks(goals), key=lambda t: (
-        rank[t.granularity], plan.task(t)[1] != TaskStatus.doing,
-        t.due_date.date() if t.due_date else dt.date.max, t.priority, t.id,
-    ))
+    candidates = ranked_tasks(plan, goals)
     selected, skipped = [], 0
     for t in candidates:
-        if t.id in existing:
+        if t.id in existing or t.id in reserved:
             continue
-        minutes = _slot(t)
+        minutes = session_minutes(t)
         if remaining is not None:
             if minutes > remaining:
                 skipped += 1
                 continue
             remaining -= minutes
-        reasons = [("周任务", "月任务", "年任务")[rank[t.granularity]]]
+        reasons = [("周任务", "月任务", "年任务")[TASK_RANK[t.granularity]]]
         if plan.task(t)[1] == TaskStatus.doing:
             reasons.append("进行中")
         if t.due_date:
