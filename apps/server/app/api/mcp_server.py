@@ -23,7 +23,7 @@ from ..models import Action, ActionStatus, ApiToken, McpAuditLog, User
 router = APIRouter()
 
 PROTOCOL_VERSION = "2025-06-18"
-SERVER_INFO = {"name": "LifeOS", "version": "1.0.0"}
+SERVER_INFO = {"name": "LifeOS", "version": "1.5.0"}
 
 UNAUTH_MESSAGE = "未授权：请在 MCP 客户端配置 LifeOS 的登录令牌（Bearer token）"
 
@@ -171,9 +171,9 @@ async def _write_audit(
 async def _run_tool(name: str, args: dict[str, Any], user: User) -> Any:
     # 延迟引用 appdb：测试夹具会重绑 SessionLocal，模块级导入会绑死旧引擎
     from .. import db as appdb
-    from ..api import entries as entries_router
-    from ..api import knowledge as knowledge_router
-    from ..api import tasks as tasks_router
+    from . import entries as entries_router
+    from . import knowledge as knowledge_router
+    from . import tasks as tasks_router
 
     async with appdb.SessionLocal() as db:
         if name == "list_today_todos":
@@ -228,7 +228,7 @@ async def _run_tool(name: str, args: dict[str, Any], user: User) -> Any:
             return {"id": entry.id, "title": entry.title}
 
         if name == "search_records":
-            from ..api.entries import SearchIn  # SearchIn 定义在路由模块里，不是 schemas
+            from .entries import SearchIn  # SearchIn 定义在路由模块里，不是 schemas
 
             result = await entries_router.search_entries(
                 SearchIn(q=str(args["query"])[:120]), user=user, db=db,

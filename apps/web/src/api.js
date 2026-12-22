@@ -23,16 +23,20 @@ export function getToken() {
 
 async function request(method, url, body, isForm = false) {
   const headers = {}
-  if (token) headers.Authorization = `Bearer ${token}`
+  const requestToken = token
+  if (requestToken) headers.Authorization = `Bearer ${requestToken}`
   if (body && !isForm) headers['Content-Type'] = 'application/json'
   const res = await fetch(url, {
     method,
     headers,
     body: body ? (isForm ? body : JSON.stringify(body)) : undefined,
   })
-  if (res.status === 401 && !url.includes('/auth/')) {
-    setToken('')
-    window.location.href = '/login'
+  // PIN 校验也可能返回 401，只有登录凭证失效才清除会话。
+  if (res.status === 401 && (url === '/api/auth/me' || res.headers.get('WWW-Authenticate') === 'Bearer')) {
+    if (requestToken && requestToken === token && localStorage.getItem('lifeos_token') === requestToken) {
+      setToken('')
+      window.location.replace('/login')
+    }
     throw new Error('未登录')
   }
   if (!res.ok) {
@@ -43,7 +47,7 @@ async function request(method, url, body, isForm = false) {
         ? data.detail.map((item) => item.msg).join('；')
         : data.detail || msg
     } catch {}
-    throw new Error(msg)
+    throw new Error(msg === 'Wrong PIN' ? 'PIN 不正确，请重试。' : msg)
   }
   return res.json()
 }

@@ -2,7 +2,7 @@ import React, { useEffect, useState } from 'react'
 import { Link, NavLink, Outlet, useNavigate } from 'react-router-dom'
 import { api, getToken, setToken } from './api.js'
 import { Icon } from './components/Icon.jsx'
-import { Loading } from './components/Feedback.jsx'
+import { Loading, Notice } from './components/Feedback.jsx'
 import { CommandPalette } from './components/CommandPalette.jsx'
 
 const NAV = [
@@ -15,7 +15,8 @@ export default function App() {
   const navigate = useNavigate()
   const [account, setAccount] = useState(null)
   const [menuOpen, setMenuOpen] = useState(false)
-  const [checking, setChecking] = useState(true)
+  const [checkFailed, setCheckFailed] = useState(false)
+  const [retry, setRetry] = useState(0)
   const [paletteOpen, setPaletteOpen] = useState(false)
   // 主题：默认跟随系统，切换后记住选择并通知图表重绘
   const [theme, setTheme] = useState(() => {
@@ -36,13 +37,15 @@ export default function App() {
       return undefined
     }
     let active = true
+    setCheckFailed(false)
     api.get('/api/auth/me').then((profile) => {
       if (!active) return
       setAccount(profile)
-      setChecking(false)
-    }).catch(() => {})
+    }).catch(() => {
+      if (active) setCheckFailed(true)
+    })
     return () => { active = false }
-  }, [navigate])
+  }, [navigate, retry])
 
   useEffect(() => {
     const onKey = (event) => {
@@ -97,7 +100,11 @@ export default function App() {
         </div>
       </aside>
       <main className="main" id="main-content" tabIndex={-1}>
-        {checking ? <Loading label="正在加载…" /> : <Outlet />}
+        {checkFailed ? (
+          <Notice notice={{ error: true, text: '无法加载账户信息，请检查服务连接。' }}>
+            <button type="button" className="text-button" onClick={() => setRetry((n) => n + 1)}>重试</button>
+          </Notice>
+        ) : account ? <Outlet context={account} /> : <Loading />}
       </main>
       <CommandPalette open={paletteOpen} onClose={() => setPaletteOpen(false)} />
     </div>

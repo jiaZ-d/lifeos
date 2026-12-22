@@ -1,8 +1,6 @@
 """LifeOS FastAPI entry point."""
 import asyncio
 import contextlib
-import datetime as dt
-import logging
 from contextlib import asynccontextmanager
 from pathlib import Path
 
@@ -11,10 +9,7 @@ from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import JSONResponse
 from fastapi.staticfiles import StaticFiles
 from fastapi.responses import FileResponse
-from sqlalchemy import delete as sa_delete
-from sqlalchemy import select
 
-from .config import settings
 from .db import init_db
 from .api import auth as auth_router
 from .api import entries as entries_router
@@ -24,103 +19,13 @@ from .api import llm as llm_router
 from .api import projections as projections_router
 from .api import stats as stats_router
 from .api import tasks as tasks_router
+from .api import reviews as reviews_router
 from .api import timeline as timeline_router
 from .api import tokens as tokens_router
-from .models import User
-from .services import mcp_server
-
-log = logging.getLogger("lifeos.scheduler")
+from .api import mcp_server
+from .services.scheduler import daily_scheduler, due_jobs, run_daily_jobs
 
 DIST_DIR = Path(__file__).resolve().parent.parent.parent / "web" / "dist"
-
-
-def due_jobs(now: dt.datetime) -> list[str]:
-    """Pure helper (P1-6): which daily jobs should run at `now`."""
-    jobs = []
-    if now.hour == 1 and now.minute == 0:
-        jobs.append("prev_summary")
-    if now.hour == 2 and now.minute == 0:
-        jobs.append("auto_plan")
-    if now.hour == 2 and now.minute == 30:
-        jobs.append("auto_backup")
-    if now.hour == settings.daily_summary_hour and now.minute == settings.daily_summary_minute:
-        jobs.append("today_summary")
-    return jobs
-
-
-async def run_daily_jobs(now: dt.datetime, *, catch_up: bool = False) -> dict:
-    from . import db as appdb
-    from .api.llm import ensure_daily_summary
-    from .models import LLMCache
-
-    jobs = due_jobs(now)
-    if catch_up:
-        jobs = []
-        if now.time() >= dt.time(1):
-            jobs.append("prev_summary")
-        if now.time() >= dt.time(2):
-            jobs.append("auto_plan")
-        if now.time() >= dt.time(2, 30):
-            jobs.append("auto_backup")
-        if now.time() >= dt.time(settings.daily_summary_hour, settings.daily_summary_minute):
-            jobs.append("today_summary")
-    if not jobs:
-        return {}
-
-    ran = {}
-    if "auto_backup" in jobs:
-        # 部署级任务：一次跑完所有账户并轮转；run_nightly 内部有当日防重
-        try:
-            from .api.knowledge import KNOWLEDGE_DIR
-            from .services import backup_auto
-
-            result = await backup_auto.run_nightly(KNOWLEDGE_DIR)
-            if result and not result.get("skipped"):
-                ran["auto_backup"] = result
-        except Exception:
-            log.exception("auto backup failed")
-        jobs = [job for job in jobs if job != "auto_backup"]
-        if not jobs:
-            return ran
-
-    async with appdb.SessionLocal() as db:
-        user_ids = (await db.scalars(select(User.id))).all()
-    for user_id in user_ids:
-        for job in jobs:
-            async with appdb.SessionLocal() as db:
-                try:
-                    user = await db.get(User, user_id)
-                    if user is None:
-                        continue
-                    if job == "auto_plan":
-                        result = await tasks_router.run_auto_plan(db, user, day=now.date())
-                        changed = result["created"]
-                    else:
-                        day = now.date() - dt.timedelta(days=job == "prev_summary")
-                        result = await ensure_daily_summary(db, user, day, automatic=True, require_activity=catch_up)
-                        changed = result["regenerated"]
-                    if changed:
-                        ran.setdefault(job, []).append(user_id)
-                except Exception:
-                    log.exception("daily job %s failed for user %s", job, user_id)
-    if not catch_up or now.minute == 0:
-        async with appdb.SessionLocal() as db:
-            await db.execute(sa_delete(LLMCache).where(
-                LLMCache.created_at < now.astimezone(dt.timezone.utc) - dt.timedelta(hours=settings.llm_cache_hours)
-            ))
-            await db.commit()
-    return ran
-
-
-async def daily_scheduler():
-    while True:
-        try:
-            ran = await run_daily_jobs(dt.datetime.now(), catch_up=True)
-            if ran:
-                log.info("daily jobs: %s", ran)
-        except Exception:
-            log.exception("scheduler tick failed")
-        await asyncio.sleep(60)
 
 
 @asynccontextmanager
@@ -138,7 +43,7 @@ async def lifespan(app: FastAPI):
             await scheduler
 
 
-app = FastAPI(title="LifeOS", version="1.0.0", lifespan=lifespan)
+app = FastAPI(title="LifeOS", version="1.5.0", lifespan=lifespan)
 
 app.add_middleware(
     CORSMiddleware,
@@ -152,6 +57,7 @@ app.include_router(auth_router.router)
 app.include_router(entries_router.router)
 app.include_router(growth_router.router)
 app.include_router(tasks_router.router)
+app.include_router(reviews_router.router)
 app.include_router(llm_router.router)
 app.include_router(projections_router.router)
 app.include_router(stats_router.router)
@@ -163,7 +69,7 @@ app.include_router(mcp_server.router)
 
 @app.get("/api/health")
 async def health():
-    return {"status": "ok", "app": "LifeOS", "version": "1.0.0"}
+    return {"status": "ok", "app": "LifeOS", "version": "1.5.0"}
 
 
 # Serve built frontend (single-port mode)

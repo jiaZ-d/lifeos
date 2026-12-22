@@ -33,10 +33,22 @@ class User(Base):
     id: Mapped[int] = mapped_column(primary_key=True)
     username: Mapped[str] = mapped_column(String(64), unique=True, index=True)
     password_hash: Mapped[str] = mapped_column(String(256))
+    auto_ai_review: Mapped[bool] = mapped_column(Boolean, default=False, server_default="0")
     is_admin: Mapped[bool] = mapped_column(Boolean, default=False)  # N2
     created_at: Mapped[dt.datetime] = mapped_column(DateTime(timezone=True), default=utcnow)
 
     keys: Mapped["UserKeys | None"] = relationship(back_populates="user", uselist=False)
+
+
+class BackupCheckpoint(Base):
+    """Deployment state only. Never include this table in a portable backup."""
+    __tablename__ = "backup_checkpoints"
+
+    user_id: Mapped[int] = mapped_column(ForeignKey("users.id", ondelete="CASCADE"), primary_key=True)
+    day: Mapped[dt.date] = mapped_column(Date)
+    size: Mapped[int] = mapped_column(Integer)
+    pending_destination: Mapped[str | None] = mapped_column(String(64))
+    retry_at: Mapped[dt.datetime | None] = mapped_column(DateTime)
 
 
 class UserKeys(Base):
@@ -92,6 +104,7 @@ class Entry(Base):
     tags: Mapped[list | None] = mapped_column(JSON, nullable=True)
     attachments: Mapped[list | None] = mapped_column(JSON, nullable=True)  # relative paths
     is_private: Mapped[bool] = mapped_column(Boolean, default=False)
+    request_id: Mapped[str | None] = mapped_column(String(64), nullable=True)
     encrypted_blob: Mapped[str | None] = mapped_column(Text, nullable=True)  # AES-GCM payload
     extra_json: Mapped[dict | None] = mapped_column(JSON, nullable=True)
     ai_allowed: Mapped[bool] = mapped_column(Boolean, default=True)        # per-entry AI opt-in
@@ -130,6 +143,10 @@ class Goal(Base):
     description: Mapped[str | None] = mapped_column(Text, nullable=True)
     category: Mapped[str | None] = mapped_column(String(64), nullable=True)
     dimension: Mapped[str | None] = mapped_column(String(32), nullable=True)  # health/finance/...
+    tracking: Mapped[str] = mapped_column(String(16), default="plan", server_default="plan")
+    target: Mapped[float | None] = mapped_column(Float)
+    current_value: Mapped[float] = mapped_column(Float, default=0, server_default="0")
+    unit: Mapped[str | None] = mapped_column(String(16))
     deadline: Mapped[dt.date | None] = mapped_column(DateTime(timezone=True), nullable=True)
     status: Mapped[GoalStatus] = mapped_column(Enum(GoalStatus), default=GoalStatus.active)
     created_at: Mapped[dt.datetime] = mapped_column(DateTime(timezone=True), default=utcnow)
@@ -200,6 +217,7 @@ class Action(Base):
     date: Mapped[dt.date] = mapped_column(Date, index=True)
     status: Mapped[ActionStatus] = mapped_column(Enum(ActionStatus), default=ActionStatus.open)
     done_at: Mapped[dt.datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
+    auto_planned_on: Mapped[dt.date | None] = mapped_column(Date)
     growth_earned_on: Mapped[dt.date | None] = mapped_column(Date, nullable=True)
     postpone_count: Mapped[int] = mapped_column(Integer, default=0)
     recurrence: Mapped[str | None] = mapped_column(String(16), nullable=True)  # daily/weekly/monthly
@@ -209,6 +227,24 @@ class Action(Base):
     )
 
     task: Mapped[Task | None] = relationship(back_populates="actions")
+
+
+class GoalSnapshot(Base):
+    """One observation and one review decision per goal per local day."""
+    __tablename__ = "goal_snapshots"
+    __table_args__ = (Index("ix_goal_day", "user_id", "goal_id", "day", unique=True),)
+
+    id: Mapped[int] = mapped_column(primary_key=True)
+    user_id: Mapped[int] = mapped_column(ForeignKey("users.id"))
+    goal_id: Mapped[int] = mapped_column(ForeignKey("goals.id", ondelete="CASCADE"))
+    day: Mapped[dt.date] = mapped_column(Date)
+    actual: Mapped[float] = mapped_column(Float)
+    expected: Mapped[float | None] = mapped_column(Float)
+    plan: Mapped[dict] = mapped_column(JSON)
+    scheduled: Mapped[bool] = mapped_column(Boolean, default=False, server_default="0")
+    suggestion: Mapped[str | None] = mapped_column(String(256))
+    decision: Mapped[str | None] = mapped_column(String(16))
+    action_id: Mapped[int | None] = mapped_column(ForeignKey("actions.id", ondelete="SET NULL"))
 
 
 class Reward(Base):
@@ -284,6 +320,7 @@ class Report(Base):
     period_type: Mapped[str] = mapped_column(String(10))   # week | month | year
     period_key: Mapped[str] = mapped_column(String(16))    # e.g. 2026-W42 / 2026-10 / 2026
     content_md: Mapped[str] = mapped_column(Text)          # user-editable markdown
+    source: Mapped[str | None] = mapped_column(String(16))
     ai_generated: Mapped[bool] = mapped_column(Boolean, default=True)  # False after manual edit
     created_at: Mapped[dt.datetime] = mapped_column(DateTime(timezone=True), default=utcnow)
     updated_at: Mapped[dt.datetime] = mapped_column(
@@ -355,6 +392,7 @@ class DailySummary(Base):
     user_id: Mapped[int] = mapped_column(ForeignKey("users.id"), index=True)
     summary_date: Mapped[dt.date] = mapped_column(Date)
     content_md: Mapped[str] = mapped_column(Text)
+    source: Mapped[str | None] = mapped_column(String(16))
     ai_generated: Mapped[bool] = mapped_column(Boolean, default=True)
     created_at: Mapped[dt.datetime] = mapped_column(DateTime(timezone=True), default=utcnow)
     updated_at: Mapped[dt.datetime] = mapped_column(

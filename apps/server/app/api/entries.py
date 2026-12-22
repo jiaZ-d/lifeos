@@ -8,15 +8,15 @@ from pathlib import Path
 
 from fastapi import APIRouter, Depends, File, Form, HTTPException, Query, Response, UploadFile, status
 from pydantic import BaseModel, Field
-from sqlalchemy import select, text
-from sqlalchemy.exc import OperationalError
+from sqlalchemy import select, text, update
+from sqlalchemy.exc import IntegrityError, OperationalError
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from .. import schemas
 from ..auth import get_current_user
 from ..db import get_db
 from ..models import Entry, EntryCategory, PrivacySetting, User
-from ..services import crypto
+from ..services import crypto, entry_index
 
 router = APIRouter(prefix="/api/entries", tags=["entries"])
 
@@ -45,31 +45,6 @@ def _to_out(e: Entry) -> schemas.EntryOut:
     )
 
 
-async def _ensure_fts(db: AsyncSession) -> None:
-    await db.execute(
-        text(
-            "CREATE VIRTUAL TABLE IF NOT EXISTS entries_fts USING fts5("
-            "title, content, tags, tokenize='trigram')"
-        )
-    )
-
-
-async def _fts_upsert(db: AsyncSession, entry_id: int, e: Entry) -> None:
-    """Only non-private entries enter the index (design P1-2)."""
-    await _ensure_fts(db)
-    await db.execute(text("DELETE FROM entries_fts WHERE rowid = :i"), {"i": entry_id})
-    if not e.is_private:
-        await db.execute(
-            text("INSERT INTO entries_fts(rowid, title, content, tags) VALUES (:i, :t, :c, :g)"),
-            {
-                "i": entry_id,
-                "t": e.title or "",
-                "c": e.content or "",
-                "g": " ".join(e.tags or []),
-            },
-        )
-
-
 @router.post("", response_model=schemas.EntryOut)
 async def create_entry(
     body: schemas.EntryIn,
@@ -88,9 +63,9 @@ async def create_entry(
         ).mappings().first()
         if keys is None:
             raise HTTPException(status.HTTP_400_BAD_REQUEST, "Set up PIN first (POST /api/auth/pin/setup)")
-        dek = crypto.unwrap_dek(keys["wrapped_dek"], body.pin, keys["kek_salt"])
         if not crypto.verify_pin(body.pin, keys["pin_verify_salt"], keys["pin_verify_hash"]):
             raise HTTPException(status.HTTP_401_UNAUTHORIZED, "Wrong PIN")
+        dek = crypto.unwrap_dek(keys["wrapped_dek"], body.pin, keys["kek_salt"])
 
     payload = {
         "title": body.title,
@@ -99,13 +74,14 @@ async def create_entry(
         "tags": body.tags,
         "extra_json": body.extra_json,
     }
+    submitted = payload
     encrypted_blob = None
     if body.is_private:
         encrypted_blob = crypto.encrypt_payload(dek, json.dumps(payload, ensure_ascii=False).encode())
         payload = {k: None for k in PRIVATE_NULLABLE}
 
     e = Entry(
-        user_id=user.id,
+        user_id=user.id, request_id=body.request_id,
         categories=body.categories,
         primary_category=cats[0],
         is_private=body.is_private,
@@ -115,8 +91,23 @@ async def create_entry(
         **payload,
     )
     db.add(e)
-    await db.flush()
-    await _fts_upsert(db, e.id, e)
+    try:
+        await db.flush()
+    except IntegrityError:
+        await db.rollback()
+        if not body.request_id:
+            raise
+        await db.refresh(user)
+        original = await db.scalar(select(Entry).where(
+            Entry.user_id == user.id, Entry.request_id == body.request_id))
+        if original is None or original.is_private != body.is_private:
+            raise HTTPException(409, "请求标识冲突，请核对记录")
+        prior = (json.loads(crypto.decrypt_payload(dek, original.encrypted_blob)) if body.is_private
+                 else {k: getattr(original, k) for k in submitted})
+        if prior != submitted or original.categories != body.categories or original.ai_allowed != body.ai_allowed:
+            raise HTTPException(409, "上次提交的内容已保存且与当前表单不同，请到列表核对后再编辑")
+        return _to_out(original)
+    await entry_index.upsert(db, e.id, e)
     await db.commit()
     await db.refresh(e)
     return _to_out(e)
@@ -163,7 +154,7 @@ async def search_entries(
     which requires the PIN; otherwise they are skipped. The PIN travels in the
     request body so it never reaches URLs or access logs."""
     q, pin = body.q.strip(), body.pin
-    await _ensure_fts(db)
+    await entry_index.ensure(db)
     ids: list[int] = []
     if len(q) >= 3:
         # a quoted phrase keeps "-", ":" and friends from being read as FTS5 operators
@@ -261,6 +252,7 @@ async def upload_attachment(
     entry_id: int,
     file: UploadFile = File(...),
     pin: str | None = Form(default=None),
+    upload_id: str | None = Form(default=None, pattern=r"^[a-f0-9]{32}$"),
     user: User = Depends(get_current_user),
     db: AsyncSession = Depends(get_db),
 ):
@@ -277,7 +269,8 @@ async def upload_attachment(
         raise HTTPException(status.HTTP_404_NOT_FOUND, "Entry not found")
 
     raw = await file.read()
-    stored_name = f"{_uuid.uuid4().hex}_{file.filename}"
+    prefix = upload_id or _uuid.uuid4().hex
+    stored_name = f"{prefix}_{file.filename}"
     rel_dir = Path(cfg.files_dir) / str(user.id) / str(entry_id)
     rel_dir.mkdir(parents=True, exist_ok=True)
     out_path = rel_dir / stored_name
@@ -289,9 +282,16 @@ async def upload_attachment(
         if keys is None or not crypto.verify_pin(pin or "", keys["pin_verify_salt"], keys["pin_verify_hash"]):
             raise HTTPException(status.HTTP_401_UNAUTHORIZED, "Wrong PIN")
         dek = crypto.unwrap_dek(keys["wrapped_dek"], pin, keys["kek_salt"])
-        out_path.write_bytes(_encrypt_bytes(dek, raw))
-    else:
-        out_path.write_bytes(raw)
+        raw = _encrypt_bytes(dek, raw)
+    # Lock only after reading the upload. Recheck the attachment list inside the write transaction.
+    await db.execute(text("UPDATE entries SET id=id WHERE id=:id AND user_id=:uid"),
+                     {"id": entry_id, "uid": user.id})
+    await db.refresh(e)
+    if upload_id:
+        prior = next((rel for rel in e.attachments or [] if Path(rel).name.startswith(prefix + "_")), None)
+        if prior:
+            return {"ok": True, "path": prior, "name": file.filename}
+    out_path.write_bytes(raw)
 
     rel = f"{user.id}/{entry_id}/{stored_name}"
     e.attachments = list(e.attachments or []) + [rel]
@@ -432,7 +432,7 @@ async def update_entry(
     if e is None:
         raise HTTPException(status.HTTP_404_NOT_FOUND, "Entry not found")
 
-    updates = body.model_dump(exclude_unset=True, exclude={"pin"})
+    updates = body.model_dump(exclude_unset=True, exclude={"pin", "expected_updated_at"})
     if e.is_private:
         if not pin:
             raise HTTPException(status.HTTP_400_BAD_REQUEST, "pin required for private entry")
@@ -446,13 +446,17 @@ async def update_entry(
         for k in PRIVATE_NULLABLE:
             if k in updates:
                 data[k] = updates.pop(k)
-        e.encrypted_blob = crypto.encrypt_payload(dek, json.dumps(data, ensure_ascii=False).encode())
-    for k, v in updates.items():
-        setattr(e, k, v)
+        updates["encrypted_blob"] = crypto.encrypt_payload(dek, json.dumps(data, ensure_ascii=False).encode())
     if body.categories:
-        e.primary_category = EntryCategory(body.categories[0])
-    await db.flush()
-    await _fts_upsert(db, e.id, e)
+        updates["primary_category"] = EntryCategory(body.categories[0])
+    stmt = update(Entry).where(
+        Entry.id == entry_id, Entry.user_id == user.id,
+        Entry.updated_at == (body.expected_updated_at or e.updated_at),
+    ).values(**updates).execution_options(synchronize_session=False)
+    if not (await db.execute(stmt)).rowcount:
+        raise HTTPException(409, "记录已有新版本。请保留当前修改，刷新后核对再编辑。")
+    await db.refresh(e)
+    await entry_index.upsert(db, e.id, e)
     await db.commit()
     await db.refresh(e)
     return _to_out(e)
@@ -469,7 +473,7 @@ async def delete_entry(
     ).scalar_one_or_none()
     if e is None:
         raise HTTPException(status.HTTP_404_NOT_FOUND, "Entry not found")
-    await _ensure_fts(db)
+    await entry_index.ensure(db)
     await db.execute(text("DELETE FROM entries_fts WHERE rowid = :i"), {"i": entry_id})
     await db.delete(e)
     await db.commit()

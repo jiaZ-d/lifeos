@@ -307,10 +307,11 @@ export default function Settings() {
     setBackupNotice(null)
     try {
       const result = await api.post('/api/stats/backup-sync')
-      const uploaded = result.uploaded
-        ? `，已上传 ${result.uploaded} 份到 WebDAV`
-        : (result.error ? `；WebDAV 同步失败：${result.error}` : '')
-      setBackupNotice({ text: `已备份 ${result.files.length} 个账户${uploaded}。`, error: Boolean(result.error) })
+      const messages = [`已在本地备份 ${result.files.length} 个账户。`]
+      if (result.errors?.length) messages.push(`另有 ${result.errors.length} 个账户备份失败，请检查附件与服务日志。`)
+      if (result.uploaded) messages.push(`已上传 ${result.uploaded} 份到 WebDAV。`)
+      if (result.error) messages.push(`部分备份未同步。${result.error}`)
+      setBackupNotice({ text: messages.join(' '), error: Boolean(result.error || result.errors?.length) })
       setBackupCfg(await api.get('/api/stats/backup-settings'))
     } catch (error) {
       setBackupNotice({ text: error.message, error: true })
@@ -638,6 +639,12 @@ export default function Settings() {
             </div>
             {restore && <div className="panel-soft">
               <b>{restore.file.name}</b>
+              {restore.preview.version === 1 && restore.preview.missing?.length > 0 &&
+                <p role="alert">旧版备份未包含完整的奖励、兑换、自定义成就或目标历史。恢复后可用余额可能偏高，请保留原实例。</p>}
+              {restore.preview.version >= 2 && <p className="muted">
+                {restore.preview.counts.rewards} 项奖励 · {restore.preview.counts.reward_redemptions} 次兑换 ·
+                {restore.preview.counts.custom_achievements} 项自定义成就 · {restore.preview.counts.goal_snapshots} 条目标快照
+              </p>}
               <p className="muted">{restore.preview.version
                 ? `${restore.preview.counts.entries || 0} 条记录 · ${restore.preview.counts.goals || 0} 个目标 · ${restore.preview.counts.knowledge_notes || 0} 篇笔记。请在新账户完整恢复，原 PIN 仍可解锁私密记录。`
                 : '这是旧版备份。可导入公开记录，已有记录会跳过。'}</p>
@@ -651,12 +658,27 @@ export default function Settings() {
             </Notice>
             {isAdmin && backupCfg && <>
               <h3 className="sub-heading">自动备份</h3>
-              <Check label="每天 02:30 自动备份全部账户（保留最近 14 份）"
+              <Check label="每天 02:30 自动备份全部账户（每个账户保留最近 14 份）"
                 checked={backupCfg.auto_enabled}
                 onChange={(e) => saveBackupCfg({ auto_enabled: e.target.checked })} />
               {backupCfg.recent.length > 0 && <p className="muted">
                 最近一次：{backupCfg.recent[0].file}（{backupCfg.recent[0].at.replace('T', ' ')}）
               </p>}
+              {backupCfg.accounts?.some(a => a.export_failed || a.sync_pending) && <p role="status">
+                有账户备份或同步未完成。{backupCfg.auto_enabled
+                  ? '服务运行时会在当天重试失败项，WebDAV 重试间隔约 10 分钟。'
+                  : '请检查设置后手动重试。'}
+              </p>}
+              {backupCfg.accounts?.length > 0 && <details>
+                <summary>各账户最近备份 · {backupCfg.accounts.filter(a => a.at).length} / {backupCfg.accounts.length} 个账户有备份</summary>
+                {backupCfg.accounts.map(a => <div key={a.user_id} className="row">
+                  <strong>{a.username}</strong>
+                  {a.at ? <small>{a.at.replace('T', ' ')} · {Math.ceil(a.bytes / 1024)} KB</small>
+                    : <span className="badge warn">尚无备份</span>}
+                  {a.export_failed && <span className="badge warn">本次备份失败</span>}
+                  {a.sync_pending && <span className="badge warn">待同步到 WebDAV</span>}
+                </div>)}
+              </details>}
               <h3 className="sub-heading">WebDAV 同步</h3>
               <Check label="自动备份后同步到 WebDAV" checked={backupCfg.webdav_enabled}
                 onChange={(e) => saveBackupCfg({ webdav_enabled: e.target.checked })} />

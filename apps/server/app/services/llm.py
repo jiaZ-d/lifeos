@@ -100,7 +100,7 @@ async def _call_glm(messages: list[dict], force_json: bool) -> str:
     # off -> thinking.type=disabled;low/medium/high -> reasoning_effort
     thinking = cfg.get("thinking") or "default"
     if thinking == "off":
-        kwargs["thinking"] = {"type": "disabled"}
+        kwargs["extra_body"] = {"thinking": {"type": "disabled"}}
     elif thinking in ("low", "medium", "high"):
         kwargs["reasoning_effort"] = thinking
     if force_json:
@@ -282,6 +282,7 @@ async def generate_daily_summary(
     system = (
         "你是个人助理。基于用户当天的记录和待办完成情况写一段 100-200 字的今日小结,"
         "Markdown 格式:先总结已完成的待办(✓ 项),再概括当天记录要点,语气温和具体。"
+        "如有目标进度数据，针对最紧迫的偏差提出明天可执行的一步，不臆测原因。"
         '只输出 JSON:{"summary": str}——summary 键之外不得添加任何其他键,不要输出日期、统计等额外字段。'
     )
     try:

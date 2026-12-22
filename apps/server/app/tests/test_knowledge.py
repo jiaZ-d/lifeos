@@ -74,6 +74,18 @@ async def test_knowledge_crud_flow(client):
     assert upd.status_code == 200
     assert (await client.get(f"/api/knowledge/notes/{n['id']}", headers=h)).json()["title"] == "改名"
 
+    # A second editor still has the version from before the rename.
+    stale = await client.put(f"/api/knowledge/notes/{n['id']}", headers=h, json={
+        "title": "旧窗口", "expected_updated_at": got.json()["updated_at"],
+    })
+    assert stale.status_code == 409
+    current = (await client.get(f"/api/knowledge/notes/{n['id']}", headers=h)).json()
+    assert current["title"] == "改名"
+    saved = await client.put(f"/api/knowledge/notes/{n['id']}", headers=h, json={
+        "content_md": "新版", "expected_updated_at": current["updated_at"],
+    })
+    assert saved.status_code == 200 and saved.json()["updated_at"] != current["updated_at"]
+
     # cascade 1: delete the DOMAIN while folder+note still inside (FK-safe order)
     assert (await client.delete(f"/api/knowledge/domains/{d['id']}", headers=h)).status_code == 200
     assert (await client.get(f"/api/knowledge/notes/{n['id']}", headers=h)).status_code == 404
@@ -236,9 +248,11 @@ async def test_knowledge_image_upload_and_access(client):
         files={"file": ("c.png", png, "image/png")},
     )
     url3 = up3.json()["url"]
-    own = await client.get(url3, cookies={"lifeos_token": tok3})
+    client.cookies.set("lifeos_token", tok3)
+    own = await client.get(url3)
     assert own.status_code == 200 and own.content == png  # 本人 cookie 可取
-    assert (await client.get(url, cookies={"lifeos_token": tok3})).status_code == 403  # 他人图片仍拒绝
+    assert (await client.get(url)).status_code == 403  # 他人图片仍拒绝
+    client.cookies.delete("lifeos_token")
     assert (await client.get(url3)).status_code == 401  # 无任何凭据
 
 

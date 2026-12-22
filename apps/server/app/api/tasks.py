@@ -1,26 +1,26 @@
 """Goals / multi-granularity tasks / actions / board / today+debt (M2)."""
 from __future__ import annotations
 
-import asyncio
 import datetime as dt
+import logging
 from typing import Literal
-from weakref import WeakValueDictionary
 
 from fastapi import APIRouter, Depends, HTTPException, Query, status
 from pydantic import BaseModel, Field
 from sqlalchemy import delete as sa_delete
 from sqlalchemy import func, select, update
-from sqlalchemy.dialects.sqlite import insert as sqlite_insert
 from sqlalchemy.ext.asyncio import AsyncSession
-from sqlalchemy.orm import selectinload
 
 from ..auth import get_current_user
 from ..db import get_db
+from ..services.progress import Progress, goal_list
+from ..services.planning import AUTO_PLAN_TIME, rollover, run_auto_plan
 from ..models import (
     Action,
     ActionStatus,
     Goal,
     GoalStatus,
+    GoalSnapshot,
     Granularity,
     Task,
     TaskStatus,
@@ -30,10 +30,6 @@ from ..models import (
 
 router = APIRouter(prefix="/api", tags=["goals-tasks-actions"])
 
-POSTPONE_LIMIT = 3  # design P0-6
-_plan_locks: WeakValueDictionary[int, asyncio.Lock] = WeakValueDictionary()
-
-
 # ---------- schemas ----------
 
 class GoalIn(BaseModel):
@@ -42,6 +38,9 @@ class GoalIn(BaseModel):
     category: str | None = None
     dimension: str | None = None
     deadline: dt.date | None = None
+    tracking: Literal["plan", "habit", "numeric"] = "plan"
+    target: float | None = Field(default=None, gt=0, le=1e12)
+    unit: str | None = Field(default=None, max_length=16)
 
 
 class GoalUpdateIn(BaseModel):
@@ -51,6 +50,7 @@ class GoalUpdateIn(BaseModel):
     dimension: str | None = None
     deadline: dt.date | None = None
     status: GoalStatus | None = None
+    current_value: float = Field(default=0, ge=0, le=1e12)
 
 
 class TaskIn(BaseModel):
@@ -116,92 +116,16 @@ async def _owned(db: AsyncSession, model, id_: int, user: User):
     return obj
 
 
-async def _rollover(db: AsyncSession, user: User) -> int:
-    """Lazy rollover (P0-6): yesterday-and-older open actions -> +1 day;
-    postpone_count >= 3 -> debt. Returns moved count."""
-    today = dt.date.today()
-    moved = 0
-    overdue = (
-        await db.execute(
-            select(Action).where(
-                Action.user_id == user.id,
-                Action.status.in_([ActionStatus.open, ActionStatus.debt]),
-                Action.date < today,
-            )
-        )
-    ).scalars().all()
-    for a in overdue:
-        if a.status == ActionStatus.debt:
-            continue
-        a.postpone_count += 1
-        a.date = today
-        if a.postpone_count >= POSTPONE_LIMIT:
-            a.status = ActionStatus.debt
-        moved += 1
-    if moved:
-        await db.commit()
-    return moved
-
-
 # ---------- goals ----------
-
-def _goal_deadline(goal: Goal) -> str | None:
-    """The column is a DateTime, but a deadline is a date: never leak `T00:00:00`."""
-    if goal.deadline is None:
-        return None
-    value = goal.deadline.date() if isinstance(goal.deadline, dt.datetime) else goal.deadline
-    return value.isoformat()
-
-
-def _direct_progress(actions: list[Action]) -> float:
-    return round(sum(a.status == ActionStatus.done for a in actions) / len(actions), 3) if actions else 0.0
-
-
-def _direct_steps(actions: list[Action]) -> dict[str, int]:
-    """Steps done / planned for a goal that has no task tree (given-up steps don't count)."""
-    return {"direct_done": sum(a.status == ActionStatus.done for a in actions), "direct_total": len(actions)}
-
-def _goal_progress(
-    db: AsyncSession,
-    goal: Goal,
-    tasks_by_goal: dict[int, list[Task]],
-    actions_by_task: dict[int | None, list[Action]] | None = None,
-) -> float:
-    """Read-only computed progress (P1-1): leaf task completion rate; a leaf
-    with no sub-tasks counts its own actions completion (fallback task status)."""
-    tasks = tasks_by_goal.get(goal.id, [])
-    by_parent: dict[int | None, list[Task]] = {}
-    for t in tasks:
-        by_parent.setdefault(t.parent_task_id, []).append(t)
-    actions_by_task = actions_by_task or {}
-
-    def rate(parent_id: int | None) -> float:
-        kids = by_parent.get(parent_id, [])
-        if not kids:
-            return 0.0
-        vals = []
-        for k in kids:
-            if k.status == TaskStatus.done:
-                vals.append(1.0)
-                continue
-            sub = rate(k.id)
-            if sub > 0.0:
-                vals.append(sub)
-                continue
-            acts = actions_by_task.get(k.id, [])
-            if acts:
-                vals.append(sum(1 for a in acts if a.status == ActionStatus.done) / len(acts))
-            else:
-                vals.append(0.0)
-        return sum(vals) / len(vals)
-
-    return round(rate(None), 3)
-
 
 @router.post("/goals")
 async def create_goal(
     body: GoalIn, user: User = Depends(get_current_user), db: AsyncSession = Depends(get_db)
 ):
+    if body.tracking != "plan" and body.target is None:
+        raise HTTPException(422, "请填写目标值")
+    if body.tracking == "habit" and (body.target > 7 or not body.target.is_integer()):
+        raise HTTPException(422, "每周目标为 1 到 7 天")
     g = Goal(user_id=user.id, **body.model_dump())
     db.add(g)
     await db.commit()
@@ -211,42 +135,7 @@ async def create_goal(
 
 @router.get("/goals")
 async def list_goals(user: User = Depends(get_current_user), db: AsyncSession = Depends(get_db)):
-    goals = (
-        await db.execute(select(Goal).where(Goal.user_id == user.id).order_by(Goal.created_at.desc()))
-    ).scalars().all()
-    tasks = (
-        await db.execute(select(Task).where(Task.user_id == user.id))
-    ).scalars().all()
-    actions = (
-        await db.execute(select(Action).where(Action.user_id == user.id))
-    ).scalars().all()
-    by_goal: dict[int, list[Task]] = {}
-    acts_by_task: dict[int | None, list[Action]] = {}
-    for t in tasks:
-        if t.goal_id:
-            by_goal.setdefault(t.goal_id, []).append(t)
-    for a in actions:
-        acts_by_task.setdefault(a.task_id, []).append(a)
-    direct_by_goal = {}
-    for action in actions:
-        if action.goal_id and action.status != ActionStatus.given_up:
-            direct_by_goal.setdefault(action.goal_id, []).append(action)
-    return [
-        {
-            "id": g.id,
-            "title": g.title,
-            "description": g.description,
-            "category": g.category,
-            "dimension": g.dimension,
-            "deadline": _goal_deadline(g),
-            "status": g.status.value,
-            "progress": _goal_progress(db, g, by_goal, acts_by_task) if by_goal.get(g.id)
-                        else _direct_progress(direct_by_goal.get(g.id, [])),
-            "task_count": len(by_goal.get(g.id, [])),
-            **_direct_steps(direct_by_goal.get(g.id, [])),
-        }
-        for g in goals
-    ]
+    return await goal_list(db, user.id)
 
 
 @router.put("/goals/{goal_id}")
@@ -257,7 +146,9 @@ async def update_goal(
     db: AsyncSession = Depends(get_db),
 ):
     g = await _owned(db, Goal, goal_id, user)
-    for k, v in body.model_dump(exclude_unset=True, mode="json").items():
+    if "current_value" in body.model_fields_set and g.tracking != "numeric":
+        raise HTTPException(422, "仅数值目标可手动更新进度")
+    for k, v in body.model_dump(exclude_unset=True).items():
         setattr(g, k, v)
     await db.commit()
     return {"ok": True}
@@ -268,8 +159,13 @@ async def delete_goal(
     goal_id: int, user: User = Depends(get_current_user), db: AsyncSession = Depends(get_db)
 ):
     g = await _owned(db, Goal, goal_id, user)
+    await db.execute(sa_delete(GoalSnapshot).where(GoalSnapshot.goal_id == g.id))
+    task_ids = select(Task.id).where(Task.user_id == user.id, Task.goal_id == g.id)
+    await db.execute(update(Action).where(Action.user_id == user.id, Action.task_id.in_(task_ids))
+                     .values(task_id=None))
     await db.execute(update(Action).where(Action.goal_id == g.id, Action.user_id == user.id)
                      .values(goal_id=None))
+    await db.execute(sa_delete(Task).where(Task.user_id == user.id, Task.goal_id == g.id))
     await db.delete(g)
     await db.commit()
     return {"ok": True}
@@ -289,13 +185,15 @@ async def create_task(
         order_rank = {Granularity.year: 0, Granularity.month: 1, Granularity.week: 2}
         if order_rank[body.granularity] <= order_rank[parent.granularity]:
             raise HTTPException(status.HTTP_400_BAD_REQUEST, "Child granularity must be finer than parent")
+        if goal_id is not None and goal_id != parent.goal_id:
+            raise HTTPException(422, "子任务必须与父任务属于同一目标")
         if goal_id is None:
             goal_id = parent.goal_id  # inherit goal from parent chain
     t = Task(user_id=user.id, goal_id=goal_id, **{k: v for k, v in body.model_dump().items() if k != "goal_id"})
     db.add(t)
     await db.commit()
     await db.refresh(t)
-    return {"id": t.id, **body.model_dump(mode="json"), "status": t.status.value}
+    return {"id": t.id, **body.model_dump(mode="json"), "goal_id": t.goal_id, "status": t.status.value}
 
 
 @router.get("/tasks")
@@ -305,26 +203,9 @@ async def list_tasks(
     user: User = Depends(get_current_user),
     db: AsyncSession = Depends(get_db),
 ):
-    q = select(Task).where(Task.user_id == user.id)
-    if goal_id:
-        q = q.where(Task.goal_id == goal_id)
-    if granularity:
-        q = q.where(Task.granularity == granularity)
-    q = q.order_by(Task.priority, Task.order)
-    tasks = (await db.execute(q)).scalars().all()
-    actions = (
-        await db.execute(select(Action).where(Action.user_id == user.id))
-    ).scalars().all()
-    acts_by_task: dict[int | None, list[Action]] = {}
-    for a in actions:
-        acts_by_task.setdefault(a.task_id, []).append(a)
-
-    def task_progress(t: Task) -> float:
-        kids = acts_by_task.get(t.id, [])
-        if not kids:
-            return 1.0 if t.status == TaskStatus.done else 0.0
-        return round(sum(1 for a in kids if a.status == ActionStatus.done) / len(kids), 3)
-
+    plan = await Progress.load(db, user.id)
+    tasks = [t for t in plan.tasks.values() if (not goal_id or t.goal_id == goal_id)
+             and (not granularity or t.granularity == granularity)]
     return [
         {
             "id": t.id,
@@ -337,7 +218,7 @@ async def list_tasks(
             "due_date": t.due_date.isoformat() if t.due_date else None,
             "status": t.status.value,
             "order": t.order,
-            "progress": task_progress(t),
+            "progress": round(plan.task(t)[0], 3),
         }
         for t in tasks
     ]
@@ -365,7 +246,13 @@ async def delete_task(
     task_id: int, user: User = Depends(get_current_user), db: AsyncSession = Depends(get_db)
 ):
     t = await _owned(db, Task, task_id, user)
-    await db.delete(t)
+    ids = {t.id}
+    while children := set((await db.scalars(select(Task.id).where(
+        Task.user_id == user.id, Task.parent_task_id.in_(ids), Task.id.not_in(ids)
+    ))).all()):
+        ids.update(children)
+    await db.execute(update(Action).where(Action.user_id == user.id, Action.task_id.in_(ids)).values(task_id=None))
+    await db.execute(sa_delete(Task).where(Task.id.in_(ids)))
     await db.commit()
     return {"ok": True}
 
@@ -512,7 +399,7 @@ async def list_actions(
     user: User = Depends(get_current_user),
     db: AsyncSession = Depends(get_db),
 ):
-    await _rollover(db, user)  # lazy rollover on read (P0-6)
+    await rollover(db, user)  # lazy rollover on read (P0-6)
     q = select(Action).where(Action.user_id == user.id)
     if date:
         q = q.where(Action.date == date)
@@ -532,7 +419,10 @@ async def update_action(
     db: AsyncSession = Depends(get_db),
 ):
     a = await _owned(db, Action, action_id, user)
-    for k, v in body.model_dump(exclude_unset=True).items():
+    changes = body.model_dump(exclude_unset=True)
+    if changes:
+        a.auto_planned_on = None
+    for k, v in changes.items():
         setattr(a, k, v)
     await db.commit()
     await db.refresh(a)
@@ -629,6 +519,7 @@ async def reopen_action(
     """Undo completion: revert status, no history log (v1 simplification, P0-3)."""
     a = await _owned(db, Action, action_id, user)
     a.status = ActionStatus.open
+    a.auto_planned_on = None
     a.done_at = None
     await db.commit()
     await db.refresh(a)
@@ -666,36 +557,23 @@ async def today(
     """Today view: today's open actions + debts + summary counters.
     Lazy catch-up: if the 02:00 auto-plan hasn't run today and it's past 02:00,
     run it on first open (design: daily 02:00 auto split)."""
-    from ..models import AutoPlanLog
-
     today_d = dt.date.today()
-    logged = (
-        await db.execute(
-            select(AutoPlanLog).where(
-                AutoPlanLog.user_id == user.id, AutoPlanLog.plan_date == today_d
-            )
-        )
-    ).scalar_one_or_none()
     auto_plan = None
-    if logged is None and dt.datetime.now().hour >= 2:
-        has_tasks = (
-            await db.execute(
-                select(Task.id).where(Task.user_id == user.id, Task.status != TaskStatus.done).limit(1)
-            )
-        ).scalar_one_or_none()
-        if has_tasks:
-            try:
-                planned = await run_auto_plan(db, user, manual=False)
-                # surface what the system added on its own so the UI can explain and undo it
-                if planned.get("created"):
-                    auto_plan = {
-                        "created": [item["id"] for item in planned["created"]],
-                        "degraded": bool(planned.get("degraded")),
-                    }
-            except Exception:
-                await db.rollback()
-                await db.refresh(user)
-    await _rollover(db, user)
+    planned = None
+    if dt.datetime.now().time() >= AUTO_PLAN_TIME:
+        try:
+            planned = await run_auto_plan(db, user, day=today_d)
+            if planned["created"]:
+                auto_plan = {
+                    "created": [item["id"] for item in planned["created"]],
+                    "degraded": planned["degraded"],
+                }
+        except Exception:
+            logging.getLogger(__name__).exception("Failed to catch up today's plan")
+            await db.rollback()
+            await db.refresh(user)
+    if planned is None or planned.get("already_ran"):
+        await rollover(db, user, today_d)
     actions = (
         await db.execute(
             select(Action).where(
@@ -711,13 +589,24 @@ async def today(
     done = [a for a in actions if a.status == ActionStatus.done]
     focus = sum(a.minutes for a in done)
     active_actions = [a for a in actions if a.status in (ActionStatus.open, ActionStatus.done)]
-    linked = {a.goal_id for a in [*active_actions, *debts] if a.goal_id is not None}
+    visible = active_actions + list(debts)
+    task_ids = {a.task_id for a in visible if a.task_id is not None}
+    task_goals = dict((await db.execute(select(Task.id, Task.goal_id).where(
+        Task.user_id == user.id, Task.id.in_(task_ids)
+    ))).all()) if task_ids else {}
+    linked = {a.goal_id or task_goals.get(a.task_id) for a in visible} - {None}
     titles = dict((await db.execute(select(Goal.id, Goal.title).where(
         Goal.user_id == user.id, Goal.id.in_(linked)
     ))).all()) if linked else {}
 
+    review_goals = dict((await db.execute(select(GoalSnapshot.action_id, GoalSnapshot.goal_id).where(
+        GoalSnapshot.user_id == user.id, GoalSnapshot.action_id.in_([a.id for a in active_actions])
+    ))).all())
+
     def display_action(a):
-        return {**_action_out(a).model_dump(mode="json"), "goal_title": titles.get(a.goal_id)}
+        return {**_action_out(a).model_dump(mode="json"),
+                "goal_title": titles.get(a.goal_id or task_goals.get(a.task_id)),
+                "review_goal_id": review_goals.get(a.id)}
 
     return {
         "date": today_d.isoformat(),
@@ -729,6 +618,8 @@ async def today(
             "focus_minutes": focus,
         },
         "auto_plan": auto_plan,
+        "undoable_plan_ids": [a.id for a in active_actions if a.auto_planned_on == today_d
+                              and a.status == ActionStatus.open and a.growth_earned_on is None],
     }
 
 
@@ -751,6 +642,7 @@ async def undo_auto_plan(
         removed = await db.execute(
             sa_delete(Action).where(
                 Action.id.in_(body.action_ids),
+                Action.auto_planned_on == dt.date.today(),
                 Action.user_id == user.id,
                 Action.status == ActionStatus.open,
                 Action.date == dt.date.today(),
@@ -771,110 +663,6 @@ async def auto_plan_today(
     return result
 
 
-async def run_auto_plan(db: AsyncSession, user: User, manual: bool = False, day: dt.date | None = None) -> dict:
-    """Serialize on-demand and automatic planning for the same account."""
-    lock = _plan_locks.setdefault(user.id, asyncio.Lock())
-    async with lock:
-        return await _plan_actions(db, user, manual, day or dt.date.today())
-
-
-async def _plan_actions(db: AsyncSession, user: User, manual: bool, today: dt.date) -> dict:
-    from ..models import AutoPlanLog
-    from ..services import llm as llm_svc
-
-    if not manual:
-        logged = (
-            await db.execute(
-                select(AutoPlanLog).where(
-                    AutoPlanLog.user_id == user.id, AutoPlanLog.plan_date == today
-                )
-            )
-        ).scalar_one_or_none()
-        if logged:
-            return {"created": [], "skipped_existing": 0, "degraded": False, "already_ran": True}
-
-    await _rollover(db, user)
-
-    tasks = (
-        await db.execute(
-            select(Task).where(
-                Task.user_id == user.id,
-                Task.status != TaskStatus.done,
-            )
-        )
-    ).scalars().all()
-    existing = (
-        await db.execute(
-            select(Action).where(Action.user_id == user.id, Action.date == today)
-        )
-    ).scalars().all()
-    tasks_with_action_today = {a.task_id for a in existing if a.task_id is not None}
-
-    # preference: week -> month -> year, doing before backlog, nearer due first
-    rank = {Granularity.week: 0, Granularity.month: 1, Granularity.year: 2}
-    candidates = sorted(
-        [t for t in tasks if t.id not in tasks_with_action_today],
-        key=lambda t: (
-            rank[t.granularity],
-            0 if t.status == TaskStatus.doing else 1,
-            t.due_date.date() if t.due_date else dt.date.max,
-        ),
-    )[:5]
-
-    if not tasks and not manual:
-        return {"created": [], "skipped_existing": 0, "degraded": False}
-
-    created = []
-    degraded = False
-    for t in candidates:
-        acts = []
-        if manual:
-            try:
-                acts = await llm_svc.generate_actions(db, t.title, None)
-            except llm_svc.LLMUnavailable:
-                degraded = True
-        else:
-            degraded = True
-        first = acts[0] if acts and isinstance(acts[0], dict) else {}
-        duration = first.get("minutes")
-        a = Action(
-            user_id=user.id, task_id=t.id,
-            title=str(first.get("title") or f"推进：{t.title}")[:256],
-            minutes=duration if isinstance(duration, int) and 0 <= duration <= 240 else 30,
-            date=today, status=ActionStatus.open,
-        )
-        created.append(a)
-    if not manual:
-        claimed = await db.execute(sqlite_insert(AutoPlanLog).values(
-            user_id=user.id, plan_date=today, created_count=len(created)
-        ).on_conflict_do_nothing(index_elements=["user_id", "plan_date"]))
-        if not claimed.rowcount:
-            return {"created": [], "skipped_existing": 0, "degraded": False, "already_ran": True}
-    db.add_all(created)
-    if created or not manual:
-        await db.commit()
-    return {
-        "created": [
-            {"id": a.id, "title": a.title, "minutes": a.minutes, "task_id": a.task_id}
-            for a in created
-        ],
-        "skipped_existing": len(tasks_with_action_today),
-        "degraded": degraded,
-    }
-
-
-def _derive_status(own: TaskStatus, children_status: list[TaskStatus]) -> TaskStatus:
-    """Parent status derived from children (需求): all done -> done;
-    any doing/done -> doing; else backlog."""
-    if not children_status:
-        return own
-    if all(s == TaskStatus.done for s in children_status):
-        return TaskStatus.done
-    if any(s in (TaskStatus.doing, TaskStatus.done) for s in children_status):
-        return TaskStatus.doing
-    return TaskStatus.backlog
-
-
 @router.get("/board")
 async def board(
     dimension: str = Query(default="week", pattern="^(goal|sub|month|week)$"),
@@ -884,109 +672,28 @@ async def board(
 ):
     """Kanban by dimension: 目标 / 子目标 / 月度进度规划 / 周任务.
     Upper-layer statuses are derived from lower layers (需求)."""
-    from ..models import Goal as GoalModel, GoalStatus
-
-    all_tasks = (
-        await db.execute(select(Task).where(Task.user_id == user.id))
-    ).scalars().all()
-    actions = (
-        await db.execute(select(Action).where(Action.user_id == user.id))
-    ).scalars().all()
-    acts_by_task: dict[int | None, list[Action]] = {}
-    for a in actions:
-        acts_by_task.setdefault(a.task_id, []).append(a)
-    tasks_by_id = {t.id: t for t in all_tasks}
-    children: dict[int | None, list[Task]] = {}
-    for t in all_tasks:
-        children.setdefault(t.parent_task_id, []).append(t)
-
-    def eff_status(t: Task) -> TaskStatus:
-        kids = children.get(t.id, [])
-        if kids:
-            return _derive_status(t.status, [eff_status(k) for k in kids])
-        if t.status == TaskStatus.done:
-            return TaskStatus.done  # manual completion wins
-        # leaf: derive from its actions (待办完成情况)
-        acts = acts_by_task.get(t.id, [])
-        if acts:
-            done = sum(1 for a in acts if a.status == ActionStatus.done)
-            if done == len(acts):
-                return TaskStatus.done
-            if done > 0:
-                return TaskStatus.doing
-        return t.status
-
-    def card(t: Task, derived: bool) -> dict:
-        kids = acts_by_task.get(t.id, [])
-        prog = (
-            round(sum(1 for a in kids if a.status == ActionStatus.done) / len(kids), 3)
-            if kids
-            else (1.0 if t.status == TaskStatus.done else 0.0)
-        )
-        parent = tasks_by_id.get(t.parent_task_id)
-        return {
-            "id": t.id,
-            "title": t.title,
-            "goal_id": t.goal_id,
-            "parent_title": parent.title if parent else None,
-            "priority": t.priority,
-            "due_date": t.due_date.isoformat() if t.due_date else None,
-            "progress": prog,
-            "derived": derived,
-        }
-
-    if dimension == "goal":
-        # finished goals stay visible in the "done" column; paused/abandoned ones leave the board
-        goals = (
-            await db.execute(
-                select(GoalModel).where(
-                    GoalModel.user_id == user.id,
-                    GoalModel.status.in_([GoalStatus.active, GoalStatus.done]),
-                )
-            )
-        ).scalars().all()
-        by_goal: dict[int | None, list[Task]] = {}
-        for t in all_tasks:
-            if t.granularity == Granularity.year and not t.parent_task_id:
-                by_goal.setdefault(t.goal_id, []).append(t)
-
-        def goal_eff(g: GoalModel) -> TaskStatus:
-            subs = by_goal.get(g.id, [])
-            if not subs:
-                progress = _direct_progress(direct_actions(g.id))
-                if progress:
-                    return TaskStatus.done if progress == 1 else TaskStatus.doing
-            return _derive_status(
-                TaskStatus.done if g.status == GoalStatus.done else TaskStatus.backlog,
-                [eff_status(s) for s in subs],
-            )
-
-        columns: dict[str, list] = {"backlog": [], "doing": [], "done": []}
-        col_of = {TaskStatus.backlog: "backlog", TaskStatus.doing: "doing", TaskStatus.done: "done"}
-        def direct_actions(goal_id):
-            return [a for a in actions if a.goal_id == goal_id and a.status != ActionStatus.given_up]
-
-        for g in goals:
-            # a goal the user finished by hand is done, whatever its children say
-            st = TaskStatus.done if g.status == GoalStatus.done else goal_eff(g)
-            columns[col_of[st]].append({
-                "id": g.id, "title": g.title, "goal_id": g.id,
-                "priority": 2, "due_date": _goal_deadline(g),
-                "progress": _goal_progress(db, g, by_goal, acts_by_task) if by_goal.get(g.id)
-                            else _direct_progress(direct_actions(g.id)), "derived": True,
-            })
-        return {"dimension": "goal", "columns": columns}
-
-    gran = {"sub": Granularity.year, "month": Granularity.month, "week": Granularity.week}[dimension]
-    q = select(Task).where(Task.user_id == user.id, Task.granularity == gran)
-    if goal_id:
-        q = q.where(Task.goal_id == goal_id)
-    q = q.order_by(Task.priority, Task.order)
-    items = (await db.execute(q)).scalars().all()
-
+    plan = await Progress.load(db, user.id)
     columns = {"backlog": [], "doing": [], "done": []}
-    for t in items:
-        st = eff_status(t)
-        has_children = bool(children.get(t.id))
-        columns[st.value].append({**card(t, has_children), "derived_status": st.value if has_children else None})
+    if dimension == "goal":
+        for g in await plan.goals(db, user.id, dt.date.today()):
+            if g["status"] not in ("active", "done") or (goal_id and g["id"] != goal_id):
+                continue
+            columns[g["column"]].append({
+                "id": g["id"], "title": g["title"], "goal_id": g["id"],
+                "priority": 2, "due_date": g["deadline"], "progress": g["progress"], "derived": True,
+            })
+    else:
+        gran = {"sub": Granularity.year, "month": Granularity.month, "week": Granularity.week}[dimension]
+        for task in plan.tasks.values():
+            if task.granularity != gran or (goal_id and task.goal_id != goal_id):
+                continue
+            rate, state = plan.task(task)
+            derived = bool(plan.children[task.id])
+            parent = plan.tasks.get(task.parent_task_id)
+            columns[state.value].append({
+                "id": task.id, "title": task.title, "goal_id": task.goal_id,
+                "parent_title": parent.title if parent else None, "priority": task.priority,
+                "due_date": task.due_date.isoformat() if task.due_date else None,
+                "progress": round(rate, 3), "derived": derived, "derived_status": state.value if derived else None,
+            })
     return {"dimension": dimension, "columns": columns}

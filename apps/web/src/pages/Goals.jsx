@@ -1,6 +1,7 @@
 import React, { useEffect, useState } from 'react'
-import { Link } from 'react-router-dom'
+import { Link, useSearchParams } from 'react-router-dom'
 import { api } from '../api.js'
+import GoalReview, { gapText } from '../components/GoalReview.jsx'
 import { Page } from '../components/Page.jsx'
 import { ConfirmModal, MenuItem, MoreMenu } from '../components/Modal.jsx'
 import { Icon } from '../components/Icon.jsx'
@@ -9,6 +10,7 @@ import { Disclosure } from '../components/Disclosure.jsx'
 import { EmptyState, Loading, Notice } from '../components/Feedback.jsx'
 import { DIMENSION_CN, MINUTES_OPTIONS, deadlineHint, formatDate } from '../lib/format.js'
 
+const EMPTY_GOAL = { title: '', dimension: 'growth', deadline: '', tracking: 'plan', target: '', unit: '' }
 const STATUS_BADGE = (status) => status === 'done' ? 'green' : status === 'doing' ? 'warn' : ''
 const STATUS_LABEL = { backlog: '待办', doing: '进行中', done: '完成' }
 
@@ -16,7 +18,7 @@ export default function Goals() {
   const [goals, setGoals] = useState([])
   const [tasks, setTasks] = useState([])
   const [loading, setLoading] = useState(true)
-  const [goalForm, setGoalForm] = useState({ title: '', dimension: 'growth', deadline: '' })
+  const [goalForm, setGoalForm] = useState(EMPTY_GOAL)
   const [notice, setNotice] = useState(null) // { text, error? }
   const [genMsg, setGenMsg] = useState({})
   const [generating, setGenerating] = useState(null) // goal whose plan is being generated
@@ -24,13 +26,23 @@ export default function Goals() {
   const [addingAction, setAddingAction] = useState(false)
   const [addedGoal, setAddedGoal] = useState(null)
   const [busy, setBusy] = useState(null)
+  const [params] = useSearchParams()
+  const [reviewId, setReviewId] = useState(() => Number(params.get('review')) || null)
+  const [week, setWeek] = useState(null)
+  const scrollToGoal = id => document.getElementById('goal-' + id)?.scrollIntoView({ block: 'center' })
+  useEffect(() => {
+    if (!loading && reviewId) scrollToGoal(reviewId)
+  }, [loading, reviewId])
   const [open, setOpen] = useState({})
   const [confirm, setConfirm] = useState(null) // { title, body, action }
   const toggle = (k) => setOpen((o) => ({ ...o, [k]: !o[k] }))
   const isOpen = (k) => !!open[k]
 
   const load = async () => {
-    const [goalList, taskList] = await Promise.all([api.get('/api/goals'), api.get('/api/tasks')])
+    const [goalList, taskList, overview] = await Promise.all([
+      api.get('/api/goals'), api.get('/api/tasks'), api.get('/api/goals/review-week').catch(() => null),
+    ])
+    setWeek(overview)
     setGoals(goalList)
     setTasks(taskList)
   }
@@ -55,10 +67,12 @@ export default function Goals() {
     if (!goalForm.title.trim()) return
     run(async () => {
       const goal = await api.post('/api/goals', {
-        ...goalForm, title: goalForm.title.trim(), deadline: goalForm.deadline || null,
+        ...goalForm, target: goalForm.tracking === 'plan' ? null : Number(goalForm.target),
+        unit: goalForm.tracking === 'numeric' ? goalForm.unit.trim() : null, title: goalForm.title.trim(), deadline: goalForm.deadline || null,
       })
-      setGoalForm({ title: '', dimension: 'growth', deadline: '' })
-      setNextAction({ id: goal.id, title: '', minutes: 0 })
+      setGoalForm(EMPTY_GOAL)
+      if (goalForm.tracking === 'numeric') setReviewId(goal.id)
+      else setNextAction({ id: goal.id, title: '', minutes: 0 })
     })
   }
 
@@ -70,6 +84,7 @@ export default function Goals() {
       await api.post('/api/actions', {
         goal_id: nextAction.id, title: nextAction.title.trim(), minutes: nextAction.minutes,
       })
+      await load()
       setAddedGoal(nextAction.id)
       setNextAction(null)
     } catch (error) {
@@ -209,6 +224,19 @@ export default function Goals() {
           onChange={(e) => setGoalForm({ ...goalForm, dimension: e.target.value })}>
           {Object.entries(DIMENSION_CN).map(([d, label]) => <option key={d} value={d}>{label}</option>)}
         </select>
+        <select aria-label="进度计算方式" value={goalForm.tracking}
+          onChange={e => setGoalForm({ ...goalForm, tracking: e.target.value, target: '', unit: '' })}>
+          <option value="plan">任务与里程碑</option>
+          <option value="habit">每周习惯</option>
+          <option value="numeric">累计数值</option>
+        </select>
+        {goalForm.tracking !== 'plan' && <input type="number" required aria-label="目标值"
+          placeholder={goalForm.tracking === 'habit' ? '每周几天（1–7）' : '目标数值'}
+          min={goalForm.tracking === 'habit' ? 1 : 0.000001}
+          step={goalForm.tracking === 'habit' ? 1 : 'any'} max={goalForm.tracking === 'habit' ? 7 : 1e12}
+          value={goalForm.target} onChange={e => setGoalForm({ ...goalForm, target: e.target.value })} />}
+        {goalForm.tracking === 'numeric' && <input aria-label="目标单位" placeholder="单位，如公里"
+          maxLength={16} value={goalForm.unit} onChange={e => setGoalForm({ ...goalForm, unit: e.target.value })} />}
         <DateInput aria-label="截止日期（可空）" className="date-input" value={goalForm.deadline}
           onChange={(e) => setGoalForm({ ...goalForm, deadline: e.target.value })} />
         <button disabled={loading}>添加目标</button>
@@ -221,6 +249,10 @@ export default function Goals() {
         <EmptyState title="还没有目标">创建第一个目标，就可以为它安排今日待办。</EmptyState>
       </div>}
 
+      {goals.length > 0 && <WeeklyReview goals={goals} week={week} onSelect={id => {
+        setReviewId(id)
+        scrollToGoal(id)
+      }} />}
       <div className="card goal-board">
       {goals.map((g) => {
         const gKey = `g-${g.id}`
@@ -230,7 +262,7 @@ export default function Goals() {
         const percent = Math.round((g.status === 'done' ? 1 : g.progress) * 100)
         const overdue = hint?.startsWith('已过期')
         return (
-          <div className="goal-row" key={g.id}>
+          <div className="goal-row" key={g.id} id={`goal-${g.id}`}>
             <div className="goal-head">
               <Disclosure className="goal-toggle" open={isOpen(gKey)} onToggle={() => toggle(gKey)}>
                 <span className="goal-title">{g.title}</span>
@@ -238,10 +270,16 @@ export default function Goals() {
                 {/* 有树的目标用第二行的进度条表达进度，徽标只在没有树时给步数 */}
                 {g.status === 'done'
                   ? <span className="badge green">已完成</span>
-                  : years.length === 0 && <span className="badge">已完成 {g.direct_done ?? 0} / {g.direct_total ?? 0} 步</span>}
+                  : g.tracking === 'habit' ? <span className="badge">本周 {g.current_value} / {g.target} 天</span>
+                  : g.tracking === 'numeric' ? <span className="badge">{g.current_value} / {g.target} {g.unit}</span>
+                  : !g.task_count && <span className="badge">已完成 {g.direct_done ?? 0} / {g.direct_total ?? 0} 步</span>}
               </Disclosure>
               {/* 已完成的目标不再提供「加到今日 / 拆解计划」，只保留重新打开和删除 */}
               <div className="goal-actions">
+                <button type="button" className="text-button" aria-expanded={reviewId === g.id}
+                  onClick={() => setReviewId(reviewId === g.id ? null : g.id)}>
+                  {reviewId === g.id ? '收起复盘' : '进度复盘'}
+                </button>
                 {g.status !== 'done' && <>
                   <button type="button" className="text-button" onClick={() => setNextAction({ id: g.id, title: '', minutes: 0 })}>加到今日</button>
                   <button type="button" className="text-button" disabled={generating === g.id} onClick={() => genYearTasks(g.id)}>
@@ -256,15 +294,19 @@ export default function Goals() {
                 </MoreMenu>
               </div>
             </div>
-            {(g.deadline || years.length > 0) && <div className="goal-sub">
+            <div className="goal-sub">
+              {g.status === 'active' && g.gap != null && <span className={g.gap < 0 ? 'badge warn' : 'muted'}>
+                {gapText(g.gap)}
+              </span>}
               {g.deadline && <span className={`goal-when muted ${overdue ? 'overdue' : ''}`}>
                 截止 {formatDate(g.deadline)}{hint && ` · ${hint}`}
               </span>}
-              {years.length > 0 && <div className="goal-progress">
+              <div className="goal-progress">
                 <div className="progress" role="img" aria-label={`进度 ${percent}%`}><div style={{ width: `${percent}%` }} /></div>
                 <span className="muted goal-percent">{percent}%</span>
-              </div>}
-            </div>}
+              </div>
+            </div>
+            {reviewId === g.id && <GoalReview goal={g} reload={load} />}
             {nextAction?.id === g.id && <form className="action-form panel-soft" onSubmit={addNextAction}>
               <input autoFocus aria-label="第一步待办" placeholder="写下一个今天可完成的行动"
                 maxLength={256} value={nextAction.title}
@@ -301,4 +343,32 @@ export default function Goals() {
       </Page>
     </div>
   )
+}
+
+
+function WeeklyReview({ goals, week, onSelect }) {
+  if (!week) return <p className="muted">暂时无法读取近 7 天的复盘记录。</p>
+  const counts = Object.values(week)
+  const sum = key => counts.reduce((total, item) => total + item[key], 0)
+  const active = goals.filter(g => g.status === 'active')
+  const gaps = active.filter(g => g.gap < 0)
+  const sorted = [...active].sort((a, b) => (a.gap ?? 0) - (b.gap ?? 0))
+  return <details className="card review-week">
+    <summary>近 7 天回顾 · {gaps.length} 个目标落后 · 已采纳 {sum('accepted')} 项，完成 {sum('done')} 项</summary>
+    <p className="muted">按当前偏差排序，变化量与 7 天前的实际进度比较。已忽略 {sum('ignored')} 项建议。</p>
+    {sorted.map(g => {
+      const past = week[g.id]
+      const actual = Math.round(g.progress * 1000) / 10
+      const change = past?.baseline == null ? null : Math.round((actual - past.baseline) * 10) / 10
+      const stalled = g.tracking !== 'habit' && actual < 100 && past?.observations.length === 7 &&
+        past.observations.every(x => x === actual)
+      return <div className="row" key={g.id}>
+        <button className="text-button" onClick={() => onSelect(g.id)}>{g.title}</button>
+        <span>{actual}%</span>
+        <span className={g.gap < 0 ? 'badge warn' : 'muted'}>{gapText(g.gap)}</span>
+        <small>{change == null ? '缺少上周同日快照' : `较上周 ${change > 0 ? '+' : ''}${change} 个百分点`}</small>
+        {stalled && <span className="badge warn">7 天无变化</span>}
+      </div>
+    })}
+  </details>
 }

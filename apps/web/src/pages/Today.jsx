@@ -18,11 +18,14 @@ export default function Today() {
   const [title, setTitle] = useState('')
   const [minutes, setMinutes] = useState(0)
   const [recurrence, setRecurrence] = useState('')
+  const [autoReview, setAutoReview] = useState(false)
+  const [summarySource, setSummarySource] = useState(null)
   const [summary, setSummary] = useState('')
   const [notice, setNotice] = useState(null) // { text, error? }
   const [busy, setBusy] = useState(false)
   const [loadError, setLoadError] = useState('')
-  const [autoPlan, setAutoPlan] = useState(null) // { ids, degraded }
+  const [dismissedPlanDay, setDismissedPlanDay] = useState(null)
+  const planIds = data?.undoable_plan_ids ?? data?.auto_plan?.created ?? []
   const [onboardingOpen, setOnboardingOpen] = useState(true)
   const [confirm, setConfirm] = useState(null) // { kind: 'delete' | 'giveup' | 'batch-debt', item? }
   const [selectedDebts, setSelectedDebts] = useState([])
@@ -37,11 +40,10 @@ export default function Today() {
       api.get('/api/growth').catch(() => null),
     ])
     setData(today)
+    setAutoReview(saved.auto_ai_review)
+    setSummarySource(saved.source)
     setSummary(saved.exists ? saved.summary : '')
     setGrowth(level)
-    if (today.auto_plan?.created?.length) {
-      setAutoPlan({ ids: today.auto_plan.created, degraded: today.auto_plan.degraded })
-    }
   }
 
   const initialLoad = () => {
@@ -110,8 +112,8 @@ export default function Today() {
   })
 
   const undoAutoPlan = () => run(async () => {
-    await api.post('/api/today/auto-plan/undo', { action_ids: autoPlan.ids })
-    setAutoPlan(null)
+    const result = await api.post('/api/today/auto-plan/undo', { action_ids: planIds })
+    return result.removed ? `已撤销 ${result.removed} 条自动排程待办。` : '待办已变更，没有可撤销的排程。'
   })
 
   const askNotify = async () => {
@@ -197,14 +199,14 @@ export default function Today() {
         </div>}
       </section>
 
-      {autoPlan && (
+      {planIds.length > 0 && dismissedPlanDay !== data.date && (
         <Callout tone="warn" icon="sparkle" actions={<>
           <button type="button" disabled={busy} onClick={undoAutoPlan}><Icon name="undo" />撤销</button>
-          <button type="button" className="icon-button" aria-label="知道了" onClick={() => setAutoPlan(null)}>
+          <button type="button" className="icon-button" aria-label="知道了" onClick={() => setDismissedPlanDay(data.date)}>
             <Icon name="close" />
           </button>
         </>}>
-          自动排程从未完成的任务里加入了 {autoPlan.ids.length} 条待办{autoPlan.degraded ? '（本地模板）' : ''}，它们按任务层级自动挑选。
+          今日有 {planIds.length} 条自动排程待办可撤销。系统优先安排未完成的周任务，撤销会保留你改过或完成过的待办。
         </Callout>
       )}
 
@@ -236,9 +238,12 @@ export default function Today() {
                   onChange={() => run(() => api.post(`/api/actions/${action.id}/${action.status === 'done' ? 'reopen' : 'complete'}`))} />
                 <span className="action-copy">
                   <span className="title">{action.title}</span>
-                  {action.goal_title && <span className="muted">{action.goal_title}</span>}
+                  {(action.goal_title || planIds.includes(action.id)) && <span className="muted">
+                    {[planIds.includes(action.id) && '自动排程', action.goal_title].filter(Boolean).join(' · ')}
+                  </span>}
                 </span>
               </label>
+              {action.review_goal_id && <Link className="badge" to={`/goals?review=${action.review_goal_id}`}>来自复盘</Link>}
               {action.recurrence && <span className="badge flame" title="完成后自动生成下一次"><Icon name="undo" size={12} />{RECURRENCE_CN[action.recurrence]}</span>}
               {index === firstOpenIndex && <span className="badge primary">下一步</span>}
               {action.minutes > 0 && <span className="muted">{action.minutes} 分钟</span>}
@@ -257,15 +262,32 @@ export default function Today() {
         <div className="today-aside stack">
           <section className="card">
             <div className="section-heading">
-              <h2>今日小结</h2>
+              <h2>今日小结 {summary && <span className="badge">
+                {({ ai: 'AI 生成', edited: '已编辑', local: '本地生成' })[summarySource] || '历史版本'}
+              </span>}</h2>
               <button type="button" className="ghost" disabled={busy}
                 onClick={() => run(() => api.post('/api/llm/daily-summary', { force_refresh: true }))}>
                 <Icon name="sparkle" />AI 生成
               </button>
             </div>
+            <Check label="每日自动 AI 复盘" checked={autoReview} disabled={busy}
+              onChange={(event) => {
+                const enabled = event.target.checked
+                setAutoReview(enabled)
+                run(async () => {
+                  try {
+                    await api.put('/api/llm/auto-review', { enabled })
+                  } catch (error) {
+                    setAutoReview(!enabled)
+                    throw error
+                  }
+                })
+              }} />
+            <p className="muted">启用后会向配置的模型发送允许 AI 使用的记录、待办及重点目标进度。模型不可用时使用本地小结。</p>
+            <Link to="/goals">查看目标偏差与行动建议 →</Link>
             {summary
               ? <Markdown content={summaryBody(summary)} />
-              : <p className="muted">每日 21:30 根据当天活动在本地生成。</p>}
+              : <p className="muted">每日 21:30 {autoReview ? '自动复盘' : '在本地生成小结'}，已有小结会保留。</p>}
           </section>
           {debts.length > 0 && <section className="card">
             <div className="section-heading">

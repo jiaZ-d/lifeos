@@ -6,13 +6,13 @@ import datetime as dt
 from fastapi import APIRouter, Depends, HTTPException, status
 from pydantic import BaseModel, Field
 from sqlalchemy import select
-from sqlalchemy.dialects.sqlite import insert as sqlite_insert
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from ..auth import get_admin_user, get_current_user
 from ..db import get_db
-from ..models import Action, ActionStatus, Entry, Goal, Granularity, Task, User
+from ..models import Goal, Granularity, Task, User
 from ..services import llm, scope
+from ..services.summaries import build_daily_summary_text, ensure_daily_summary
 
 router = APIRouter(prefix="/api/llm", tags=["llm"])
 
@@ -91,88 +91,17 @@ class SummaryIn(BaseModel):
     force_refresh: bool = False
 
 
-async def build_daily_summary_text(
-    db: AsyncSession, user: User, day: dt.date, *, automatic: bool = False,
-) -> tuple[str, dict]:
-    entries = (
-        await db.execute(
-            select(Entry).where(
-                Entry.user_id == user.id,
-                Entry.is_private.is_(False),
-                Entry.created_at >= dt.datetime.combine(day, dt.time.min).astimezone(),
-                Entry.created_at < dt.datetime.combine(day + dt.timedelta(days=1), dt.time.min).astimezone(),
-            )
-        )
-    ).scalars().all()
-    if not automatic:
-        entries = await scope.filter_ai_entries(db, user.id, entries)
-    lines = [
-        f"[{e.primary_category.value}] {(e.title or e.content or '')[:100]}"
-        for e in entries
-    ]
-    # 关联今日待办完成情况(需求:小结须包含已完成的待办)
-    actions = (
-        await db.execute(
-            select(Action).where(Action.user_id == user.id, Action.date == day, Action.status != "given_up")
-        )
-    ).scalars().all()
-    done_actions = [a for a in actions if a.status.value == "done"]
-    debt_actions = [a for a in actions if a.status.value == "debt"]
-    action_lines = [f"✓ {a.title}" for a in done_actions]
-    action_lines += [f"○ {a.title}(未完成)" for a in actions if a.status.value == "open"]
-    todo_text = (
-        f"今日待办({len(done_actions)}/{len(actions)} 已完成):\n"
-        + ("\n".join(action_lines) if action_lines else "(今天没有安排待办)")
-    )
-    if debt_actions:
-        todo_text += f"\n欠账 {len(debt_actions)} 项:" + "、".join(a.title for a in debt_actions[:5])
-    text = f"{day.isoformat()} 的记录:\n" + ("\n".join(lines) if lines else "(今天还没有可总结的记录)") + f"\n\n{todo_text}"
-    meta = {
-        "todos": {"total": len(actions), "done": len(done_actions), "debt": len(debt_actions)},
-        "entry_count": len(lines),
-        # structured facts for the local (no-model) digest
-        "done_titles": [a.title for a in done_actions],
-        "open_count": sum(a.status == ActionStatus.open for a in actions),
-        "debt_count": len(debt_actions),
-        "entries": [[e.primary_category.value, (e.title or e.content or "")[:40]] for e in entries],
-    }
-    return text, meta
+class ReviewPreference(BaseModel):
+    enabled: bool
 
 
-async def ensure_daily_summary(
-    db: AsyncSession, user: User, day: dt.date, force: bool = False, *,
-    automatic: bool = False, require_activity: bool = False,
-) -> dict:
-    from ..models import DailySummary
-
-    query = select(DailySummary).where(DailySummary.user_id == user.id, DailySummary.summary_date == day)
-    stored = await db.scalar(query)
-    if stored is not None and not force:
-        return {"date": day.isoformat(), "summary": stored.content_md,
-                "ai_generated": stored.ai_generated, "regenerated": False}
-    text, meta = await build_daily_summary_text(db, user, day, automatic=automatic)
-    if require_activity and not (meta["entry_count"] or meta["todos"]["total"]):
-        return {"regenerated": False}
-
-    if automatic:
-        summary = llm.local_daily_summary(meta)
-        ai_generated = False
-    else:
-        summary, ai_generated = await llm.generate_daily_summary(db, text, meta)
-    values = dict(content_md=summary, ai_generated=ai_generated)
-    insert = sqlite_insert(DailySummary).values(user_id=user.id, summary_date=day, **values)
-    columns = ["user_id", "summary_date"]
-    stmt = (
-        insert.on_conflict_do_update(index_elements=columns, set_={**values, "updated_at": dt.datetime.now().astimezone()})
-        if force else insert.on_conflict_do_nothing(index_elements=columns)
-    )
-    result = await db.execute(stmt)
+@router.put("/auto-review")
+async def set_auto_review(
+    body: ReviewPreference, user: User = Depends(get_current_user), db: AsyncSession = Depends(get_db)
+):
+    user.auto_ai_review = body.enabled
     await db.commit()
-    if not result.rowcount:
-        stored = await db.scalar(query)
-        summary, ai_generated = stored.content_md, stored.ai_generated
-    return {"date": day.isoformat(), "summary": summary, "ai_generated": ai_generated,
-            "regenerated": bool(result.rowcount), **meta}
+    return {"enabled": body.enabled}
 
 
 @router.post("/daily-summary")
@@ -209,8 +138,8 @@ async def get_daily_summary(
         )
     ).scalar_one_or_none()
     if stored is None:
-        return {"exists": False, "summary": "", "ai_generated": True}
-    return {"exists": True, "summary": stored.content_md, "ai_generated": stored.ai_generated}
+        return {"auto_ai_review": user.auto_ai_review, "exists": False, "summary": "", "ai_generated": True}
+    return {"auto_ai_review": user.auto_ai_review, "source": stored.source, "exists": True, "summary": stored.content_md, "ai_generated": stored.ai_generated}
 
 
 @router.put("/daily-summary/{day}")
@@ -234,6 +163,7 @@ async def edit_daily_summary(
     else:
         stored.content_md = body.content_md
         stored.ai_generated = False
+    stored.source = "edited"
     await db.commit()
     return {"ok": True, "ai_generated": stored.ai_generated}
 
@@ -330,7 +260,7 @@ async def set_config(body: LLMConfigIn, admin: User = Depends(get_admin_user)):
     if body.thinking is not None:
         if body.thinking not in THINKING_LEVELS:
             raise HTTPException(
-                status.HTTP_422_UNPROCESSABLE_ENTITY, "thinking must be default|off|low|medium|high"
+                422, "thinking must be default|off|low|medium|high"
             )
         cfg["thinking"] = body.thinking
     save_llm_config(cfg)

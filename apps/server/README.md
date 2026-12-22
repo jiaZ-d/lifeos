@@ -48,6 +48,20 @@ try {
 
 ### 浏览器验收
 
+已安装 Chrome 且后端虚拟环境可用时，可以从仓库根目录执行自动验收。首次运行需安装 Python 版 Playwright。脚本使用独立的 Chrome 会话、随机回环端口和 `.tmp-run` 下的临时目录，退出时自动清理。运行前请移除当前终端中的 `LIFEOS_*` 环境变量。
+
+```powershell
+$python = Join-Path (Get-Location) 'apps\server\.venv\Scripts\python.exe'
+uv pip install --python $python playwright
+npm --prefix apps/web run build
+if ($LASTEXITCODE -ne 0) { throw '前端构建失败' }
+& $python apps/server/scripts/browser_e2e.py
+```
+
+脚本验证目标到今日待办、看板和时间轴、私密记录编辑、手机宽度下的统计图、知识库、MCP 令牌与审计、跨账户备份恢复、缓存与重新登录。未来推演使用本地模板，额外注入一组雷达图数据验证渲染。脚本还会模拟一次账户接口暂时不可用，验证重试。
+
+手动验收可按以下步骤准备隔离环境。
+
 1. 另建 `.tmp-run\ui-<运行编号>`，沿用 `apps/server` 和 `apps/web/dist` 的布局，放入当前后端源码与前端构建产物。沿用上面的环境变量检查，使用隔离目录生成的数据和密钥。
 2. 在隔离根目录的 `config/server.json` 设置 `host` 为 `127.0.0.1`、`port` 为一个空闲端口，例如 `18766`。从隔离的 `apps/server` 目录执行 `python -m app.main`，可使用仓库虚拟环境中 Python 的绝对路径。正式库 `data/lifeos.db`、正式附件和真实模型配置均留在原位置。
 3. 注册测试账号前，确认浏览器访问的是测试端口、`/api/health` 正常，并检查隔离根目录下生成了 `data/lifeos.db`。浏览器自动化使用独立会话，生成的截图和备份样本存入本轮隔离目录。
@@ -55,3 +69,16 @@ try {
 ### 记录与清理
 
 记录本轮的测试目录、测试端口、通过或跳过的用例及验收限制。完成后先停止本轮启动的服务、关闭测试浏览器会话，再核对测试目录的绝对路径。验收材料需要保留时，将其留在本轮目录并记录保留范围。无需保留时，仅清理该轮专用目录及本轮创建的其他临时路径，范围包括测试库、SQLite 的 WAL/SHM 文件、附件、备份样本和浏览器测试资料。项目根目录的 `data/`、`config/` 以及其他轮次的资料应排除在清理范围外。
+
+## v1.5 专项回归
+
+按上面的隔离策略运行全量 pytest 和浏览器验收。构建前端且 Chrome 与 Playwright 可用时，在仓库根目录额外运行下列命令。验收只使用临时数据，模型与 WebDAV 专项通过回环地址模拟。
+
+```powershell
+$python = Join-Path (Get-Location) 'apps/server/.venv/Scripts/python.exe'
+& $python apps/server/scripts/capability_audit.py --strict
+& $python apps/server/scripts/capability_audit.py --browser --strict
+& $python apps/server/scripts/restart_smoke.py
+```
+
+严格模式有不达标项时退出码为 1。性能数字是同机样本，未作为硬性门槛。服务启动时使用内联迁移，新建 goal_snapshots，并为目标、记录、日小结和周期报告补齐字段。版本 2 的账户备份包含快照、奖励、兑换和自定义成就。版本 1 的包按原内容恢复并在预览中列出缺失表。

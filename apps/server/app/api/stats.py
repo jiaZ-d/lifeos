@@ -13,16 +13,15 @@ from fastapi import APIRouter, Depends, File, HTTPException, UploadFile
 from fastapi.responses import FileResponse
 from sqlalchemy.exc import IntegrityError
 from starlette.concurrency import run_in_threadpool
-from sqlalchemy import select
+from sqlalchemy import case, func, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from ..auth import get_admin_user, get_current_user, get_current_user_or_cookie
 from ..config import DATA_DIR
 from ..db import get_db
 from ..models import Action, ActionStatus, Entry, EntryCategory, User
-from ..services import backup, llm
+from ..services import backup, entry_index, llm
 from . import knowledge
-from .entries import _fts_upsert
 
 router = APIRouter(prefix="/api/stats", tags=["stats"])
 
@@ -88,24 +87,21 @@ async def heatmap(
 ):
     """GitHub-style heatmap: date -> (actions done, entries count). Local dates."""
     y = year or dt.date.today().year
-    actions = (
-        await db.execute(select(Action).where(Action.user_id == user.id))
-    ).scalars().all()
-    entries = (
-        await db.execute(select(Entry).where(Entry.user_id == user.id, Entry.is_private == False))  # noqa: E712
-    ).scalars().all()
-    acts_by_date: dict[str, int] = defaultdict(int)
-    entries_by_date: dict[str, int] = defaultdict(int)
-    for a in actions:
-        if a.status == ActionStatus.done and a.done_at and a.done_at.year == y:
-            acts_by_date[a.done_at.date().isoformat()] += 1
-    for e in entries:
-        if e.created_at.year == y:
-            entries_by_date[e.created_at.date().isoformat()] += 1
+    if not 1 <= y <= 9998:
+        raise HTTPException(422, "年份无效")
+    start, end = dt.datetime(y, 1, 1), dt.datetime(y + 1, 1, 1)
+
+    async def counts(column, *filters):
+        day = func.substr(column, 1, 10)
+        rows = await db.execute(select(day, func.count()).where(
+            column >= start, column < end, *filters
+        ).group_by(day))
+        return dict(rows.all())
+
     return {
         "year": y,
-        "actions": acts_by_date,
-        "entries": entries_by_date,
+        "actions": await counts(Action.done_at, Action.user_id == user.id, Action.status == ActionStatus.done),
+        "entries": await counts(Entry.created_at, Entry.user_id == user.id, Entry.is_private.is_(False)),
     }
 
 
@@ -117,21 +113,17 @@ async def trend(
 ):
     """Per-day action completion (需求 #2): for each of the last N days,
     how many actions were scheduled and how many were completed."""
-    actions = (
-        await db.execute(select(Action).where(Action.user_id == user.id))
-    ).scalars().all()
     today = dt.date.today()
     cutoff = today - dt.timedelta(days=days - 1)
     by_date: dict[str, dict] = {}
     for i in range(days):
         d = (cutoff + dt.timedelta(days=i)).isoformat()
         by_date[d] = {"planned": 0, "done": 0}
-    for a in actions:
-        d = a.date.isoformat()
-        if d in by_date:
-            by_date[d]["planned"] += 1
-            if a.status == ActionStatus.done:
-                by_date[d]["done"] += 1
+    rows = await db.execute(select(
+        Action.date, func.count(), func.sum(case((Action.status == ActionStatus.done, 1), else_=0))
+    ).where(Action.user_id == user.id, Action.date.between(cutoff, today)).group_by(Action.date))
+    for day, planned, done in rows:
+        by_date[day.isoformat()] = {"planned": planned, "done": done}
     series = [
         {
             "date": d,
@@ -158,16 +150,12 @@ async def procrastination(
     user: User = Depends(get_current_user), db: AsyncSession = Depends(get_db)
 ):
     """Debt / given-up / average postponement (P0-6 supporting stat)."""
-    actions = (
-        await db.execute(select(Action).where(Action.user_id == user.id))
-    ).scalars().all()
-    return {
-        "debt": sum(1 for a in actions if a.status == ActionStatus.debt),
-        "given_up": sum(1 for a in actions if a.status == ActionStatus.given_up),
-        "avg_postpone_count": (
-            round(sum(a.postpone_count for a in actions) / len(actions), 2) if actions else 0
-        ),
-    }
+    debt, given_up, average = (await db.execute(select(
+        func.count().filter(Action.status == ActionStatus.debt),
+        func.count().filter(Action.status == ActionStatus.given_up),
+        func.avg(Action.postpone_count),
+    ).where(Action.user_id == user.id))).one()
+    return {"debt": debt, "given_up": given_up, "avg_postpone_count": round(average or 0, 2)}
 
 
 @router.get("/weekly-report")
@@ -207,7 +195,7 @@ BACKUP_DIR.mkdir(parents=True, exist_ok=True)
 
 
 @router.get("/backup-settings")
-async def get_backup_settings(admin: User = Depends(get_admin_user)):
+async def get_backup_settings(admin: User = Depends(get_admin_user), db: AsyncSession = Depends(get_db)):
     """自动备份与 WebDAV 同步设置（部署级配置，仅管理员）。"""
     from ..services import backup_auto
 
@@ -215,16 +203,17 @@ async def get_backup_settings(admin: User = Depends(get_admin_user)):
         **backup_auto.public_settings(),
         "keep": backup_auto.KEEP,
         "recent": backup_auto.recent_backups(),
+        "accounts": await backup_auto.account_files(db),
     }
 
 
 @router.put("/backup-settings")
-async def save_backup_settings(body: dict, admin: User = Depends(get_admin_user)):
+async def save_backup_settings(body: dict, admin: User = Depends(get_admin_user), db: AsyncSession = Depends(get_db)):
     from ..services import backup_auto
 
     allowed = {"auto_enabled", "webdav_enabled", "webdav_url", "webdav_username", "webdav_password"}
     backup_auto.save_settings({k: v for k, v in body.items() if k in allowed})
-    return await get_backup_settings(admin)
+    return await get_backup_settings(admin, db)
 
 
 @router.post("/backup-sync")
@@ -323,7 +312,7 @@ async def import_backup(
                           attachments=[], **values)
             db.add(entry)
             await db.flush()
-            await _fts_upsert(db, entry.id, entry)
+            await entry_index.upsert(db, entry.id, entry)
             imported += 1
         await db.commit()
         return {"ok": True, "imported": imported, "skipped": skipped, "conflict": conflict}

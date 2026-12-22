@@ -43,6 +43,25 @@ async def init_db() -> None:
         def _has_column(columns: list, name: str) -> bool:
             return any(c[1] == name for c in columns)
 
+        additions = {
+            "actions": {"auto_planned_on": "DATE"},
+            "goal_snapshots": {"scheduled": "BOOLEAN NOT NULL DEFAULT 0"},
+            "goals": {"tracking": "VARCHAR(16) NOT NULL DEFAULT 'plan'", "target": "FLOAT",
+                      "current_value": "FLOAT NOT NULL DEFAULT 0", "unit": "VARCHAR(16)"},
+            "reports": {"source": "VARCHAR(16)"},
+            "daily_summaries": {"source": "VARCHAR(16)"},
+            "entries": {"request_id": "VARCHAR(64)"},
+        }
+        for table, fields in additions.items():
+            existing = (await conn.execute(text(f"PRAGMA table_info({table})"))).fetchall()
+            for name, declaration in fields.items():
+                if not _has_column(existing, name):
+                    await conn.execute(text(f"ALTER TABLE {table} ADD COLUMN {name} {declaration}"))
+        await conn.execute(text("CREATE UNIQUE INDEX IF NOT EXISTS ix_entry_request ON entries(user_id, request_id)"))
+
+        user_cols = (await conn.execute(text("PRAGMA table_info(users)"))).fetchall()
+        if not _has_column(user_cols, "auto_ai_review"):
+            await conn.execute(text("ALTER TABLE users ADD COLUMN auto_ai_review BOOLEAN NOT NULL DEFAULT 0"))
         res = await conn.execute(text("PRAGMA table_info(projections)"))
         cols = res.fetchall()
         if cols and not _has_column(cols, "suggestions_json"):

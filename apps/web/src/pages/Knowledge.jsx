@@ -1,5 +1,7 @@
-import React, { useEffect, useRef, useState } from 'react'
-import { useBlocker } from 'react-router-dom'
+import React, { useEffect, useLayoutEffect, useRef, useState } from 'react'
+import DraftShelf from '../components/DraftShelf.jsx'
+import { draftKey, readDraft, writeDraft } from '../lib/drafts.js'
+import { useBlocker, useOutletContext } from 'react-router-dom'
 import KnowledgeEditor, { KnowledgeArticle } from '../components/KnowledgeEditor.jsx'
 import { Page } from '../components/Page.jsx'
 import { Icon } from '../components/Icon.jsx'
@@ -122,7 +124,15 @@ export default function Knowledge() {
   const [scope, setScope] = useState('recent')
   const [query, setQuery] = useState('')
   const [search, setSearch] = useState(null)
-  const [workspace, setWorkspace] = useState({ tabs: [], activeKey: null })
+  const storageKey = draftKey(useOutletContext(), 'knowledge')
+  const [draftSaved, setDraftSaved] = useState(true)
+  const [workspace, setWorkspace] = useState(() => {
+    const saved = readDraft(storageKey, null)
+    const tabs = Array.isArray(saved?.tabs) ? saved.tabs.filter((tab) =>
+      typeof tab?.draft?.title === 'string' && typeof tab.draft.content_md === 'string' &&
+      Number.isInteger(tab.draft.folder_id) && /^(draft|note)-\d+$/.test(tab.key)) : []
+    return { tabs, activeKey: tabs.find(t => t.key === saved?.activeKey)?.key ?? tabs[0]?.key ?? null }
+  })
   const { tabs, activeKey } = workspace
   const activeTab = tabs.find((tab) => tab.key === activeKey)
   const { note = null, draft = null, mode = 'edit' } = activeTab || {}
@@ -134,7 +144,7 @@ export default function Knowledge() {
   const [collectionsOpen, setCollectionsOpen] = useState(false)
   const [collapsedDomains, setCollapsedDomains] = useState({})
   const [collectionActions, setCollectionActions] = useState(null)
-  const tabSequence = useRef(0)
+  const tabSequence = useRef(Math.max(0, ...tabs.map(tab => Number(tab.key.split('-')[1]))))
   const editorValue = useRef(null)
 
   const folders = (tree || []).flatMap((domain) =>
@@ -158,7 +168,20 @@ export default function Knowledge() {
     : hasChanges(activeTab)
   const tabIsDirty = (tab) => tab?.key === activeKey ? hasChanges(tab, liveContent()) : hasChanges(tab)
   const blocker = useBlocker(({ nextLocation }) =>
-    (busy || tabs.some(tabIsDirty)) && nextLocation.pathname !== '/login')
+    (busy || (!draftSaved && tabs.some(tabIsDirty))) && nextLocation.pathname !== '/login')
+
+  useLayoutEffect(() => {
+    const persist = (items) => {
+      const changed = items.filter(tab => hasChanges(tab))
+      return writeDraft(storageKey, changed.length ? { tabs: changed, activeKey } : null)
+    }
+    setDraftSaved(persist(tabs))
+    const flush = () => {
+      if (draft) persist(captureActive(tabs, liveContent()))
+    }
+    window.addEventListener('pagehide', flush)
+    return () => window.removeEventListener('pagehide', flush)
+  }, [storageKey, tabs, activeKey])
 
   const updateTab = (key, update) => setWorkspace((current) => ({
     ...current, tabs: current.tabs.map((tab) => tab.key === key ? update(tab) : tab),
@@ -192,13 +215,13 @@ export default function Knowledge() {
   useEffect(() => {
     if (!tabs.some((tab) => tab.draft)) return undefined
     const beforeUnload = (event) => {
-      if (!busy && !tabs.some(tabIsDirty)) return
+      if (!busy && (draftSaved || !tabs.some(tabIsDirty))) return
       event.preventDefault()
       event.returnValue = ''
     }
     window.addEventListener('beforeunload', beforeUnload)
     return () => window.removeEventListener('beforeunload', beforeUnload)
-  }, [tabs, activeKey, busy])
+  }, [tabs, activeKey, busy, draftSaved])
 
   useEffect(() => {
     if (blocker.state !== 'blocked') return
@@ -341,11 +364,14 @@ export default function Knowledge() {
       confirm: '移动',
       action: async (target) => {
         const folderId = Number(target)
-        await api.put(`${ROOT}/notes/${item.id}`, { folder_id: folderId })
+        const opened = tabs.find(tab => tab.note?.id === item.id)
+        const result = await api.put(`${ROOT}/notes/${item.id}`, {
+          folder_id: folderId, expected_updated_at: opened?.note.updated_at ?? item.updated_at,
+        })
         setWorkspace((current) => ({
           ...current,
           tabs: current.tabs.map((tab) => tab.note?.id === item.id ? {
-            ...tab, note: { ...tab.note, folder_id: folderId, updated_at: new Date().toISOString() },
+            ...tab, note: { ...tab.note, folder_id: folderId, updated_at: result.updated_at },
             draft: tab.draft?.folder_id === sourceId ? { ...tab.draft, folder_id: folderId } : tab.draft,
           } : tab),
         }))
@@ -425,21 +451,30 @@ export default function Knowledge() {
 
   const saveNote = async () => {
     if (busy || !draft?.title.trim()) return
+    let copy = false
+    if (note) {
+      const current = notes.find(item => item.id === note.id)
+      if (!current || current.updated_at !== note.updated_at) {
+        if (!window.confirm('原笔记已变更或无法确认版本。将草稿另存为新笔记？')) return
+        copy = true
+      }
+    }
     setSaving(true)
     setMessage(null)
     const data = { ...draft, title: draft.title.trim(), content_md: liveContent() }
     try {
-      const result = note
-        ? await api.put(`${ROOT}/notes/${note.id}`, data)
+      const result = note && !copy
+        ? await api.put(`${ROOT}/notes/${note.id}`, { ...data, expected_updated_at: note.updated_at })
         : await api.post(`${ROOT}/notes`, data)
       updateTab(activeKey, (tab) => ({
-        ...tab, draft: null, baseline: null,
-        note: { ...note, ...data, id: note?.id ?? result.id, updated_at: new Date().toISOString() },
+        ...tab, noteId: copy ? result.id : tab.noteId, draft: null, baseline: null,
+        note: { ...note, ...data, id: copy ? result.id : note?.id ?? result.id, updated_at: result.updated_at },
       }))
       setMessage({ text: '笔记已保存。' })
       await load()
     } catch (error) {
       fail(error)
+      if (note) await load().catch(fail)
     } finally {
       setSaving(false)
     }
@@ -548,6 +583,7 @@ export default function Knowledge() {
           onClick={() => { setMessage(null); load().catch(fail) }}>重试</button>}
       </Notice>
 
+      {!tabs.length && !busy && <DraftShelf storageKey={storageKey} />}
       <div className="kb-workspace">
         <aside className={`kb-collections ${collectionsOpen ? 'is-open' : ''}`} id="kb-collections" aria-label="笔记目录">
           <div className="kb-quick-links">
@@ -635,7 +671,7 @@ export default function Knowledge() {
                       }} />
                     <div className="row">
                       <span className="muted" role="status">{uploading ? '正在上传图片…'
-                        : saving ? '正在保存…' : dirty ? '有未保存的修改' : ''}</span>
+                        : saving ? '正在保存…' : dirty ? (draftSaved ? '草稿已保存在本机浏览器' : '草稿写入失败，请及时保存') : ''}</span>
                       <button type="button" className="text-button" disabled={busy} onClick={discardDraft}>放弃修改</button>
                       <button type="button" disabled={busy || !draft.title.trim()} onClick={saveNote}>保存笔记</button>
                     </div>

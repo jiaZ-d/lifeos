@@ -54,9 +54,18 @@ async def test_admin_can_list_and_delete_user(client):
     # admin lists users
     r = await client.get("/api/auth/users", headers=ah)
     assert {u["username"] for u in r.json()} == {"admin1", "bob"}
+    await client.post("/api/entries", json={"categories": ["study"], "content": "keep"}, headers=ah)
+    from app import db as appdb
+    from sqlalchemy import text
+
+    async def indexed():
+        async with appdb.SessionLocal() as db:
+            return sorted((await db.scalars(text("SELECT content FROM entries_fts"))).all())
+    assert await indexed() == ["keep", "x"]
     # admin deletes bob
     r = await client.delete(f"/api/auth/users/{bob['user_id']}", headers=ah)
     assert r.json()["deleted"] == "bob"
+    assert await indexed() == ["keep"]
     # bob's token invalid now; bob's data gone
     r = await client.get("/api/today", headers=bh)
     assert r.status_code == 401

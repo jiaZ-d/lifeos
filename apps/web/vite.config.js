@@ -14,7 +14,6 @@ export default defineConfig({
       output: {
         manualChunks: {
           react: ['react', 'react-dom', 'react-router-dom'],
-          echarts: ['echarts'],
           markdown: ['marked', 'dompurify'],
           vditor: ['vditor'],
         },

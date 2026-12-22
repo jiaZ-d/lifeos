@@ -440,6 +440,8 @@ button.disclosure:hover:not(:disabled) { background: var(--bg-soft); }
 .md input[type='checkbox'] { margin-right: 6px; vertical-align: middle; }
 
 .chart { width: 100%; }
+.heatmap-scroll { overflow-x: auto; }
+.heatmap-scroll .chart { min-width: 564px; }
 
 /* ---------- 5. 页面 ---------- */
 /* 今日 */
@@ -905,3 +907,29 @@ button.kb-note-open:hover:not(:disabled) { background: var(--card-soft); }
   .kb-domain-icon { width: 42px; height: 42px; }
   button.kb-domain-toggle, .kb-folder-link { min-height: 42px; }
 }
+
+/* Local drafts and goal reviews */
+.entry-fields { border: 0; padding: 0; margin: 0; min-width: 0; }
+.draft-shelf summary { cursor: pointer; color: var(--primary); }
+.draft-shelf .row { margin-top: 10px; overflow-wrap: anywhere; }
+.goal-review { padding: clamp(12px, 2vw, 22px); }
+.review-columns { display: grid; grid-template-columns: minmax(0, 1.25fr) minmax(260px, 1fr); gap: 24px; }
+.review-columns > div { align-content: start; min-width: 0; }
+.review-columns label { display: grid; gap: 6px; font-size: var(--text-sm); }
+.review-columns input { width: 100%; min-width: 0; }
+.review-form { align-items: end; }
+.review-form label { flex: 1 1 135px; }
+.review-history { font-variant-numeric: tabular-nums; }
+.review-days { max-height: 230px; overflow: auto; margin: 8px 0; }
+.review-days > div { padding: 7px 4px; border-bottom: 1px solid var(--border); overflow-wrap: anywhere; }
+.review-bar-row { display: grid; grid-template-columns: 46px 1fr 54px 54px; align-items: center; gap: 6px; font-size: var(--text-sm); }
+.review-bar-row span { text-align: right; }
+.review-bar-row .progress { position: relative; overflow: visible; }
+.review-bar-row .progress > i { position: absolute; inset-block: -3px; width: 2px; background: var(--text); }
+@media (max-width: 850px) {
+  .review-columns { grid-template-columns: minmax(0, 1fr); }
+}
+
+.review-week summary { cursor: pointer; font-weight: 600; }
+.review-week .row { padding: 6px 0; border-top: 1px solid var(--border); }
+.review-week .text-button { text-align: left; overflow-wrap: anywhere; }

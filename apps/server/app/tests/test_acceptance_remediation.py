@@ -151,6 +151,8 @@ async def test_backup_restores_linked_records_images_and_pin(acceptance_client):
     note = await get(client, target, f"/api/knowledge/notes/{notes[0]['id']}")
     image_path = note["content_md"].split("(", 1)[1][:-1]
     assert image_path != image["url"]
+    assert len(image_path.rsplit("/", 1)[1]) == 32 + len(".png")
+    assert image_path.endswith(".png")
     assert (await client.get(image_path, headers=target)).content == b"image contents"
     goals = await get(client, target, "/api/goals")
     restored_goal = next(goal for goal in goals if goal["title"] == "One concrete goal")
@@ -187,6 +189,28 @@ async def test_daily_catch_up_and_direct_action(acceptance_client, monkeypatch):
     assert saved["exists"] and not saved["ai_generated"]
 
 
+async def test_opt_in_review(acceptance_client, monkeypatch):
+    client = acceptance_client
+    owner = await register(client, "review-owner")
+    today = dt.date.today()
+    await post(client, owner, "/api/goals", json={"title": "Study", "deadline": today.isoformat()})
+    response = await client.put("/api/llm/auto-review", headers=owner, json={"enabled": True})
+    assert response.is_success
+    calls = []
+
+    async def generate(db, text, meta):
+        calls.append(text)
+        return "明天读一章", True
+
+    monkeypatch.setattr(llm, "generate_daily_summary", generate)
+    for _ in range(2):
+        await run_daily_jobs(dt.datetime.combine(today, dt.time(23)), catch_up=True)
+    saved = await get(client, owner, "/api/llm/daily-summary")
+    assert saved["auto_ai_review"] and saved["ai_generated"]
+    assert len(calls) == 1 and "落后 100 个百分点" in calls[0]
+    assert "Study" in saved["summary"] and "明天读一章" in saved["summary"]
+
+
 async def test_concurrent_manual_plan_deduplicates(acceptance_client):
     client = acceptance_client
     owner = await register(client, "acceptance-concurrent")
@@ -201,6 +225,8 @@ async def test_concurrent_manual_plan_deduplicates(acceptance_client):
 async def test_startup_migrates_legacy_actions(tmp_path, monkeypatch):
     path = tmp_path / "legacy.db"
     with sqlite3.connect(path) as connection:
+        connection.execute("CREATE TABLE users (id INTEGER PRIMARY KEY, username TEXT NOT NULL)")
+        connection.execute("INSERT INTO users VALUES (1, 'existing')")
         connection.execute("CREATE TABLE actions (id INTEGER PRIMARY KEY, title TEXT NOT NULL)")
         connection.execute("INSERT INTO actions VALUES (1, 'legacy data')")
     connection.close()
@@ -210,6 +236,7 @@ async def test_startup_migrates_legacy_actions(tmp_path, monkeypatch):
         await database.init_db()
         await database.init_db()
         with sqlite3.connect(path) as connection:
+            assert connection.execute("SELECT username, auto_ai_review FROM users").fetchone() == ("existing", 0)
             assert connection.execute("SELECT title, goal_id, growth_earned_on FROM actions").fetchone() == (
                 "legacy data", None, None,
             )
@@ -435,3 +462,278 @@ async def test_local_summary_and_report_read_like_markdown(acceptance_client, mo
     assert report["degraded"] is True
     assert "工作：1 条" in report["content_md"] and "完成 1 项待办" in report["content_md"]
     assert "[" not in report["content_md"]
+
+
+async def test_review_decisions_history_and_migration(acceptance_client, monkeypatch):
+    client = acceptance_client
+    owner = await register(client, "v15-review")
+    other = await register(client, "v15-target")
+    day = dt.date.today().isoformat()
+    goal = await post(client, owner, "/api/goals", json={
+        "title": "Walk", "tracking": "numeric", "target": 100, "unit": "km", "deadline": day,
+    })
+    url = f"/api/goals/{goal['id']}"
+    assert (await client.put(url, headers=owner, json={"current_value": 40})).is_success
+    review = await post(client, owner, url + "/review")
+    assert review["goal"]["gap"] == -60 and review["history"][0]["actual"] == 40
+    assert (await client.post(url + "/review", headers=other)).status_code == 404
+
+    async def model(func, system, payload, options, db):
+        assert func == "goal_next_step" and "Walk" in payload
+        return {"action": "Walk 1 km"}
+
+    monkeypatch.setattr(llm, "generate_json", model)
+    ai = await post(client, owner, url + "/review?ai=true")
+    assert ai["source"] == "ai" and ai["suggestion"] == "Walk 1 km"
+    request = {"day": day, "decision": "accepted", "title": "Walk 2 km"}
+    results = await asyncio.gather(*(client.post(url + "/review/decision", headers=owner, json=request)
+                                     for _ in range(2)))
+    assert sorted(response.status_code for response in results) == [200, 409]
+    actions = await get(client, owner, "/api/actions")
+    assert len(actions) == 1 and actions[0]["title"] == "Walk 2 km"
+    await post(client, owner, f"/api/actions/{actions[0]['id']}/complete")
+    reviewed = await post(client, owner, url + "/review")
+    assert reviewed["history"][0]["action_status"] == "done"
+    assert reviewed["goal"]["progress"] == 0.4
+    backup = await post(client, owner, "/api/stats/export")
+    package = (await client.get("/api/stats/backups/" + backup["file"], headers=owner)).content
+    restored = await post(client, other, "/api/stats/import?conflict=restore",
+                          files={"file": ("v15.db", package, "application/octet-stream")})
+    assert restored["counts"]["goal_snapshots"] == 1
+    copy = (await get(client, other, "/api/goals"))[0]
+    migrated = await post(client, other, f"/api/goals/{copy['id']}/review")
+    assert migrated["history"] == reviewed["history"]
+
+
+async def test_habit_counts_days_and_reopen(acceptance_client):
+    client = acceptance_client
+    owner = await register(client, "v15-habit")
+    invalid = await client.post("/api/goals", headers=owner, json={"title": "Bad", "tracking": "habit", "target": 8})
+    assert invalid.status_code == 422
+    goal = await post(client, owner, "/api/goals", json={"title": "Read", "tracking": "habit", "target": 4})
+    for title in ["Morning", "Evening"]:
+        action = await post(client, owner, "/api/actions", json={"goal_id": goal["id"], "title": title})
+        await post(client, owner, f"/api/actions/{action['id']}/complete")
+    item = (await get(client, owner, "/api/goals"))[0]
+    assert item["current_value"] == 1 and item["progress"] == 0.25
+    for action in await get(client, owner, "/api/actions"):
+        await post(client, owner, f"/api/actions/{action['id']}/reopen")
+    assert (await get(client, owner, "/api/goals"))[0]["progress"] == 0
+    url = f"/api/goals/{goal['id']}/review"
+    result = await post(client, owner, url)
+    await post(client, owner, url + "/decision", json={"day": result["day"], "decision": "ignored"})
+    assert (await post(client, owner, url))["decision"] == "ignored"
+    assert len(await get(client, owner, "/api/actions")) == 2
+
+
+async def test_entry_and_upload_retries(acceptance_client):
+    client = acceptance_client
+    owner = await register(client, "v15-retry")
+    body = {"title": "retry", "categories": ["study"], "request_id": "f" * 32}
+    original = await post(client, owner, "/api/entries", json=body)
+    assert (await post(client, owner, "/api/entries", json=body))["id"] == original["id"]
+    for _ in range(2):
+        await post(client, owner, f"/api/entries/{original['id']}/attachments",
+                   files={"file": ("retry.txt", b"only once")}, data={"upload_id": "b" * 32})
+    rows = await get(client, owner, "/api/entries")
+    assert len(rows) == 1 and len(rows[0]["attachments"]) == 1
+
+
+async def test_rotation_retains_each_account(tmp_path, monkeypatch):
+    from app.services import backup_auto
+
+    monkeypatch.setattr(backup_auto, "backups_dir", lambda: tmp_path)
+    for uid in range(1, 16):
+        for day in range(1, 16):
+            (tmp_path / f"auto-user{uid}-202604{day:02d}.db").touch()
+    assert len(backup_auto.rotate()) == 15
+    for uid in range(1, 16):
+        assert len(list(tmp_path.glob(f"auto-user{uid}-*.db"))) == 14
+        assert (tmp_path / f"auto-user{uid}-20260415.db").exists()
+
+
+async def test_weekly_compare_and_preserve_edited_summary(acceptance_client):
+    from app.models import Goal, GoalSnapshot
+    from sqlalchemy import select
+
+    client = acceptance_client
+    owner = await register(client, "v15-history")
+    day = dt.date.today()
+    goal = await post(client, owner, "/api/goals", json={
+        "title": "History", "tracking": "numeric", "target": 100, "deadline": day.isoformat(),
+    })
+    url = f"/api/goals/{goal['id']}"
+    await post(client, owner, url + "/review")
+    async with database.SessionLocal() as db:
+        row = await db.scalar(select(GoalSnapshot).where(GoalSnapshot.goal_id == goal["id"]))
+        start = day - dt.timedelta(days=14)
+        await db.execute(update(Goal).where(Goal.id == goal["id"]).values(created_at=dt.datetime.combine(start, dt.time())))
+        for n in range(1, 8):
+            db.add(GoalSnapshot(user_id=row.user_id, goal_id=goal["id"], day=day-dt.timedelta(days=n),
+                                plan={**row.plan, "start_date": start.isoformat()}, actual=0, expected=50))
+        await db.commit()
+    before = await post(client, owner, url + "/review")
+    assert before["stagnant"] and len(before["history"]) == 8
+    assert (await client.put(f"/api/llm/daily-summary/{day}", headers=owner, json={"content_md": "keep me"})).is_success
+    later = (day + dt.timedelta(days=14)).isoformat()
+    assert (await client.put(url, headers=owner, json={"current_value": 70, "deadline": later})).is_success
+    await run_daily_jobs(dt.datetime.combine(day, dt.time(23)), catch_up=True)
+    assert (await get(client, owner, "/api/llm/daily-summary"))["summary"] == "keep me"
+    weekly = (await get(client, owner, "/api/goals/review-week"))[str(goal["id"])]
+    assert weekly["baseline"] == 0 and weekly["observations"] == [0] * 7
+    async with database.SessionLocal() as db:
+        row = await db.scalar(select(GoalSnapshot).where(GoalSnapshot.day == day))
+        assert row.scheduled and row.actual == 70 and row.expected == 50
+    after = await post(client, owner, url + "/review")
+    assert not after["stagnant"] and after["history"][:-1] == before["history"][:-1]
+    assert after["history"][-1]["deadline"] == later
+    previous = await post(client, owner, "/api/llm/daily-summary", json={
+        "date": (day - dt.timedelta(days=1)).isoformat(), "force_refresh": True,
+    })
+    assert "落后 50 个百分点" in previous["summary"]
+
+
+async def test_v1_archive_missing_data_warning(acceptance_client, tmp_path):
+    client = acceptance_client
+    owner = await register(client, "archive-original")
+    other = await register(client, "archive-target")
+    await post(client, owner, "/api/goals", json={"title": "Before v1.5"})
+    name = (await post(client, owner, "/api/stats/export"))["file"]
+    archive = tmp_path / "old.db"
+    archive.write_bytes((await client.get("/api/stats/backups/" + name, headers=owner)).content)
+    conn = sqlite3.connect(archive)
+    try:
+        conn.executescript("""
+            UPDATE backup_version SET version=1;
+            DROP TABLE goal_snapshots;
+            DROP TABLE reward_redemptions;
+            DROP TABLE rewards;
+            DROP TABLE custom_achievements;
+            ALTER TABLE goals DROP COLUMN tracking;
+            ALTER TABLE goals DROP COLUMN target;
+            ALTER TABLE goals DROP COLUMN current_value;
+            ALTER TABLE goals DROP COLUMN unit;
+        """)
+    finally:
+        conn.close()
+    files = {"file": ("old.db", archive.read_bytes(), "application/octet-stream")}
+    preview = await post(client, other, "/api/stats/import/preview", files=files)
+    assert preview["version"] == 1 and len(preview["missing"]) == 4
+    await post(client, other, "/api/stats/import?conflict=restore", files=files)
+    restored = (await get(client, other, "/api/goals"))[0]
+    assert restored["tracking"] == "plan" and restored["title"] == "Before v1.5"
+
+
+async def test_planner_only_selects_actionable_leaves(acceptance_client):
+    client = acceptance_client
+    owner = await register(client, "plan-eligibility")
+    today = dt.date.today()
+    for status in ("active", "paused", "done", "abandoned"):
+        goal = await post(client, owner, "/api/goals", json={"title": status})
+        root = await post(client, owner, "/api/tasks", json={
+            "title": "root", "goal_id": goal["id"], "granularity": "year"})
+        leaf = await post(client, owner, "/api/tasks", json={
+            "title": status, "parent_task_id": root["id"], "granularity": "week"})
+        if status != "active":
+            assert (await client.put(f"/api/goals/{goal['id']}", headers=owner, json={"status": status})).is_success
+        else:
+            expected = leaf["id"]
+            completed = await post(client, owner, "/api/tasks", json={
+                "title": "Already finished", "parent_task_id": root["id"], "granularity": "week"})
+            action = await post(client, owner, "/api/actions", json={
+                "title": "Finished", "task_id": completed["id"], "date": (today - dt.timedelta(days=1)).isoformat()})
+            await post(client, owner, f"/api/actions/{action['id']}/complete")
+    result = await post(client, owner, "/api/today/auto-plan")
+    assert [a["task_id"] for a in result["created"]] == [expected]
+    view = await get(client, owner, "/api/today")
+    generated = next(a for a in view["actions"] if a["task_id"] == expected)
+    assert generated["goal_title"] == "active" and generated["id"] not in view["undoable_plan_ids"]
+
+
+async def test_planner_undo_preserves_user_work(acceptance_client):
+    client = acceptance_client
+    owner = await register(client, "plan-origins")
+    chosen = await post(client, owner, "/api/actions", json={"title": "My choice"})
+    for title in ("First", "Second"):
+        await post(client, owner, "/api/tasks", json={"title": title, "granularity": "week"})
+    await run_daily_jobs(dt.datetime.combine(dt.date.today(), dt.time(2)))
+    planned = [a for a in (await get(client, owner, "/api/today"))["actions"] if a["id"] != chosen["id"]]
+    assert len(planned) == 2
+    assert set((await get(client, owner, "/api/today"))["undoable_plan_ids"]) == {a["id"] for a in planned}
+    edited = planned[0]["id"]
+    assert (await client.put(f"/api/actions/{edited}", headers=owner, json={"title": "Personal version"})).is_success
+    assert (await get(client, owner, "/api/today"))["undoable_plan_ids"] == [planned[1]["id"]]
+    result = await post(client, owner, "/api/today/auto-plan/undo", json={
+        "action_ids": [chosen["id"], edited, planned[1]["id"]]})
+    assert result["removed"] == 1
+    assert {a["id"] for a in await get(client, owner, "/api/actions")} == {edited, chosen["id"]}
+
+
+async def test_backup_retries_only_incomplete_accounts(acceptance_client, monkeypatch):
+    from app.services import backup_auto
+
+    await register(acceptance_client, "backup-one")
+    await register(acceptance_client, "backup-two")
+    original = backup_auto.backup_user
+    attempts = []
+
+    async def intermittent(user_id, username, knowledge_dir):
+        attempts.append(username)
+        if username == "backup-two" and attempts.count(username) == 1:
+            raise OSError("temporary test failure")
+        return await original(user_id, username, knowledge_dir)
+
+    monkeypatch.setattr(backup_auto, "backup_user", intermittent)
+    first = await backup_auto.run_nightly(knowledge.KNOWLEDGE_DIR, force=True)
+    assert len(first["errors"]) == 1
+    second = await backup_auto.run_nightly(knowledge.KNOWLEDGE_DIR)
+    assert len(second.get("files", [])) == 1
+    assert attempts.count("backup-two") == 2 and attempts.count("backup-one") == 1
+    assert (await backup_auto.run_nightly(knowledge.KNOWLEDGE_DIR))["skipped"]
+    # Missing local files are repaired even if the database checkpoint exists.
+    (backup_auto.backups_dir() / first["files"][0]).unlink()
+    results = await asyncio.gather(*(backup_auto.run_nightly(knowledge.KNOWLEDGE_DIR) for _ in range(2)))
+    assert sum(len(r.get("files", [])) for r in results) == 1
+    assert attempts.count("backup-one") == 2
+
+
+def test_services_do_not_depend_on_http_routers():
+    import ast
+    from pathlib import Path
+
+    for path in (Path(__file__).parents[1] / "services").rglob("*.py"):
+        tree = ast.parse(path.read_text(encoding="utf-8"))
+        for node in ast.walk(tree):
+            if isinstance(node, ast.ImportFrom):
+                imports = [node.module] if node.module else [item.name for item in node.names]
+            elif isinstance(node, ast.Import):
+                imports = [item.name for item in node.names]
+            else:
+                continue
+            for name in imports:
+                assert name.removeprefix("app.").split(".")[0] not in {"api", "main"}, (path, name)
+
+
+async def test_idle_catch_up_queries_do_not_scale_per_account(acceptance_client):
+    from sqlalchemy import event
+
+    client = acceptance_client
+    owner = await register(client, "has-activity")
+    await post(client, owner, "/api/tasks", json={"title": "A task", "granularity": "week"})
+    for n in range(4):
+        await register(client, f"idle-{n}")
+    now = dt.datetime.combine(dt.date.today(), dt.time(23, 5))
+    first = await run_daily_jobs(now, catch_up=True)
+    assert len(first["auto_plan"]) == len(first["today_summary"]) == 1
+    statements = []
+    def observe(conn, cursor, statement, parameters, context, executemany):
+        statements.append(statement)
+
+    engine = database.engine.sync_engine
+    event.listen(engine, "before_cursor_execute", observe)
+    try:
+        assert await run_daily_jobs(now, catch_up=True) == {}
+    finally:
+        event.remove(engine, "before_cursor_execute", observe)
+    # One account selection per job, no per-user transactions or full task trees.
+    assert len(statements) == 4

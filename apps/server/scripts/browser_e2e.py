@@ -1,0 +1,384 @@
+"""Run against a built frontend, disposable local FastAPI server and fresh Chrome profile."""
+import asyncio
+import os
+import shutil
+import socket
+import sys
+import tempfile
+import threading
+import time
+from contextlib import contextmanager
+from pathlib import Path
+
+import uvicorn
+from playwright.sync_api import Page, expect, sync_playwright
+
+REPO = Path(__file__).resolve().parents[3]
+
+
+@contextmanager
+def isolated_server(root: Path):
+    if any(key.upper().startswith("LIFEOS_") for key in os.environ):
+        raise RuntimeError("Remove LIFEOS_* overrides before running the isolated test.")
+    apps = root / "apps"
+    shutil.copytree(REPO / "apps/server/app", apps / "server/app",
+                    ignore=shutil.ignore_patterns("__pycache__"))
+    shutil.copytree(REPO / "apps/web/dist", apps / "web/dist")
+    sys.path.insert(0, str(apps / "server"))
+    from app.config import DATA_DIR
+    if DATA_DIR.resolve() != root / "data":
+        raise RuntimeError("Unexpected data directory")
+    from app.db import engine
+    from app.main import app
+
+    # Bind once so another local process cannot take the test port between checks.
+    with socket.socket() as sock:
+        sock.bind(("127.0.0.1", 0))
+        server = uvicorn.Server(uvicorn.Config(app, log_level="warning"))
+
+        async def serve():
+            try:
+                await server.serve(sockets=[sock])
+            finally:
+                await engine.dispose()
+
+        thread = threading.Thread(target=lambda: asyncio.run(serve()), daemon=True)
+        thread.start()
+        try:
+            deadline = time.monotonic() + 15
+            while not server.started:
+                if not thread.is_alive() or time.monotonic() > deadline:
+                    raise RuntimeError("Test server failed to start")
+                time.sleep(0.05)
+            assert (DATA_DIR / "lifeos.db").is_file()
+            yield f"http://127.0.0.1:{sock.getsockname()[1]}"
+        finally:
+            server.should_exit = True
+            thread.join(timeout=10)
+
+
+def run_flow(page: Page, base: str, root: Path):
+    errors = []
+    page.on("pageerror", lambda error: errors.append(error))
+    page.set_default_timeout(10000)
+
+    def btn(name):
+        return page.get_by_role("button", name=name, exact=True)
+
+    def nav(name):
+        page.get_by_role("link", name=name, exact=True).click()
+
+    def register(username):
+        btn("注册新用户").click()
+        page.locator("[autocomplete=username]").fill(username)
+        page.locator("[type=password]").fill("LifeOS-test123")
+        btn("注册并登录").click()
+        page.get_by_label("待办名称").wait_for()
+
+    def unlock(pin):
+        btn("解锁查看").click()
+        page.get_by_label("输入 PIN").fill(pin)
+        btn("解锁").click()
+
+    assert page.request.get(base + "/api/health").json()["status"] == "ok"
+    page.goto(base)
+    register("e2e-owner")
+    page.wait_for_function("!!navigator.serviceWorker.controller")
+    page.get_by_role("link", name="用户管理").wait_for()
+    nav('目标')
+    page.get_by_label('目标名称').fill('阅读计划')
+    btn('添加目标').click()
+    btn('加到今日').click()
+    page.get_by_label('第一步待办').fill('阅读十页')
+    btn('加入今日').click()
+    page.get_by_text('查看待办 →').click()
+    page.locator('.action-item input').click()
+    page.locator('.action-item.done').wait_for()
+    page.reload()
+    page.locator('.action-item.done').wait_for()
+    review = page.get_by_label('每日自动 AI 复盘')
+    expect(review).not_to_be_checked()
+    review.check()
+    expect(review).to_be_enabled()
+    page.reload()
+    expect(review).to_be_checked()
+    review.uncheck()
+    expect(review).to_be_enabled()
+    nav('看板')
+    btn('目标').click()
+    page.get_by_text('阅读计划', exact=True).wait_for()
+    nav('时间轴')
+    page.get_by_text('阅读十页', exact=False).wait_for()
+    print('PASS goal, action, board and timeline')
+
+    nav('目标')
+    page.get_by_label('目标名称').fill('跑步里程')
+    page.get_by_label('进度计算方式').select_option('numeric')
+    page.get_by_label('目标值').fill('100')
+    page.get_by_label('目标单位').fill('公里')
+    btn('添加目标').click()
+    card = page.locator('.goal-row', has_text='跑步里程')
+    card.get_by_label('当前累计值').fill('35')
+    card.get_by_role('button', name='更新进度').click()
+    card.get_by_text('实际 35%', exact=True).wait_for()
+    card.get_by_role('button', name='AI 调整建议').click()
+    card.get_by_text('模型未返回有效建议', exact=False).wait_for()
+    card.get_by_label('复盘建议').fill('绕公园跑两公里')
+    card.get_by_role('button', name='采纳并加入今日').click()
+    card.get_by_text('今日已采纳建议', exact=False).wait_for()
+    page.reload()
+    card.get_by_role('button', name='进度复盘').click()
+    card.get_by_text('今日已采纳建议', exact=False).wait_for()
+    page.locator('.review-week summary').click()
+    expect(page.locator('.review-week summary')).to_contain_text('已采纳 1 项')
+    page.set_viewport_size({"width": 390, "height": 820})
+    assert page.evaluate("document.documentElement.scrollWidth <= window.innerWidth + 1")
+    page.set_viewport_size({"width": 1280, "height": 850})
+    card.get_by_role('link', name='查看今日待办 →').click()
+    page.get_by_text('绕公园跑两公里', exact=True).wait_for()
+    page.get_by_role('link', name='来自复盘').click()
+    card.get_by_text('今日已采纳建议', exact=False).wait_for()
+    print('PASS mobile weekly review, numeric goal, fallback, edited action and decision persistence')
+
+    nav('设置')
+    btn('PIN 与加密').click()
+    page.get_by_label('设置 PIN').fill('572684')
+    page.get_by_label('确认新 PIN').fill('572684')
+    btn('保存 PIN').click()
+    page.get_by_text('PIN 已保存', exact=True).wait_for()
+    nav('记录')
+    page.get_by_label('标题（可空）').fill('私密标题')
+    page.get_by_placeholder('记录内容…').fill('原始内容')
+    page.get_by_placeholder('空格分隔').fill('tag1 tag2')
+    page.reload()
+    expect(page.get_by_placeholder('记录内容…')).to_have_value('原始内容')
+    page.get_by_label('私密', exact=True).check()
+    assert not page.evaluate("Object.keys(localStorage).some(k => k.endsWith(':records'))")
+    page.get_by_label('PIN', exact=True).fill('572684')
+    page.locator('input[type=file]').set_input_files({
+        'name': 'proof.txt', 'mimeType': 'text/plain', 'buffer': b'hello lifeos',
+    })
+    btn('保存').click()
+    unlock('123456')
+    page.get_by_text('PIN 不正确，请重试。').wait_for()
+    page.get_by_label('输入 PIN').fill('572684')
+    btn('解锁').click()
+    page.get_by_text('原始内容').wait_for()
+    btn('编辑这条记录').click()
+    expect(page.get_by_label('标题（可空）')).to_have_value('私密标题')
+    expect(page.get_by_placeholder('记录内容…')).to_have_value('原始内容')
+    expect(page.get_by_placeholder('空格分隔')).to_have_value('tag1 tag2')
+    page.get_by_placeholder('记录内容…').fill('修改后的内容')
+    page.get_by_label('PIN', exact=True).fill('572684')
+    btn('保存修改').click()
+    btn('解锁查看').wait_for()
+    expect(page.get_by_text('proof.txt')).to_have_count(0)
+    page.reload()
+    unlock('572684')
+    page.get_by_text('修改后的内容').wait_for()
+    page.get_by_text('私密标题').wait_for()
+    page.get_by_text('tag1').wait_for()
+    page.reload()
+    page.get_by_label('搜索关键词').fill('修改后的')
+    page.get_by_label('含私密').check()
+    page.get_by_label('PIN', exact=True).fill('572684')
+    btn('搜索').click()
+    page.get_by_text('修改后的内容').wait_for()
+    btn('返回列表').click()
+    btn('解锁查看').wait_for()
+    print('PASS private entry, wrong PIN retry, edit, relock, search')
+
+    nav('统计')
+    expect(page.locator('.chart canvas')).to_have_count(2)
+    page.set_viewport_size({'width': 390, 'height': 844})
+    page.wait_for_function("document.documentElement.scrollWidth <= innerWidth")
+    assert page.locator('.heatmap-scroll').evaluate("e=>e.scrollWidth > e.clientWidth")
+    page.set_viewport_size({'width': 1280, 'height': 820})
+    nav('未来推演')
+    btn('生成 10 年推演').click()
+    page.get_by_text('两种情景', exact=True).wait_for()
+
+    # 本地模板没有雷达数值。只为第二次推演注入测试数据，验证图表渲染。
+    def radar(route):
+        response = route.fetch()
+        obj = response.json()
+        obj['report']['radar'] = {'health': [5, 6], 'career': [6, 8], 'growth': [5, 8], 'finance': [5, 7]}
+        route.fulfill(response=response, json=obj)
+
+    page.route('**/api/projections', radar, times=1)
+    btn('生成 10 年推演').click()
+    page.locator('.chart canvas').wait_for()
+    print('PASS charts, 390px mobile heatmap, projection')
+
+    nav('知识库')
+    btn('新建领域').first.click()
+    page.get_by_label('领域名称').fill('阅读')
+    page.get_by_label('领域名称').press('Enter')
+    btn('在「阅读」下新建笔记本').click()
+    page.get_by_label('笔记本名称').fill('书摘')
+    page.get_by_label('笔记本名称').press('Enter')
+    btn('写笔记').click()
+    page.get_by_label('笔记标题').fill('读书笔记')
+    editor = page.locator('.vditor [contenteditable=true]:visible').first
+    editor.click()
+    page.keyboard.insert_text('书中摘录')
+    page.get_by_role('tab', name='笔记列表').click()
+    btn('写笔记').click()
+    page.get_by_label('笔记标题').fill('第二份草稿')
+    page.reload()
+    expect(page.get_by_label('笔记标题')).to_have_value('第二份草稿')
+    page.get_by_role('tab', name='读书笔记').click()
+    expect(page.get_by_label('笔记标题')).to_have_value('读书笔记')
+    expect(editor).to_contain_text('书中摘录')
+    btn('保存笔记').click()
+    page.locator('.kb-article').get_by_text('书中摘录').wait_for()
+    page.reload()
+    expect(page.get_by_label('笔记标题')).to_have_value('第二份草稿')
+    expect(page.get_by_role('tab', name='读书笔记')).to_have_count(0)
+    btn('保存笔记').click()
+    page.locator('.kb-article').wait_for()
+    assert not page.evaluate("Object.keys(localStorage).some(k => k.endsWith(':knowledge'))")
+    print('PASS knowledge drafts and save cleanup')
+
+    btn('编辑笔记').click()
+    page.get_by_label('笔记标题').fill('本机修改')
+    headers = {"Authorization": "Bearer " + page.evaluate("localStorage.getItem('lifeos_token')")}
+    tree_url = base + '/api/knowledge/tree'
+    def titles():
+        tree = page.request.get(tree_url, headers=headers).json()
+        return {note['title']: note['id'] for domain in tree for folder in domain['folders']
+                for note in folder['notes']}
+
+    original = titles()['第二份草稿']
+    changed = page.request.put(f"{base}/api/knowledge/notes/{original}", headers=headers,
+                               data={"title": "另一窗口修改"})
+    assert changed.ok
+    btn('保存笔记').click()
+    page.get_by_text('笔记已有新版本', exact=False).wait_for()
+    expect(page.get_by_label('笔记标题')).to_have_value('本机修改')
+    page.reload()
+    expect(page.get_by_label('笔记标题')).to_have_value('本机修改')
+    page.once('dialog', lambda dialog: dialog.accept())
+    btn('保存笔记').click()
+    page.locator('.kb-article').wait_for()
+    versions = titles()
+    assert versions['另一窗口修改'] == original and versions['本机修改'] != original
+    print('PASS stale note protection and save as copy')
+
+    nav('设置')
+    btn('API 令牌').click()
+    page.get_by_placeholder('用途名称').fill('E2E')
+    btn('生成令牌').click()
+    key = page.locator('.token-plain').inner_text()
+    btn('我已保存').click()
+
+    def mcp():
+        response = page.request.post(
+            base + '/mcp', headers={'Authorization': 'Bearer ' + key},
+            data={'jsonrpc': '2.0', 'id': 1, 'method': 'tools/call',
+                  'params': {'name': 'list_goals', 'arguments': {}}},
+        )
+        return response.json()['result']
+
+    assert not mcp()['isError']
+    btn('吊销').click()
+    page.get_by_role('dialog').get_by_role('button', name='吊销').click()
+    page.get_by_text('已吊销', exact=True).wait_for()
+    assert mcp()['isError']
+    btn('成长等级').click()
+    btn('API 令牌').click()
+    page.locator('.audit-credential', has_text='E2E').first.wait_for()
+    print('PASS MCP token create, call, revoke and audit')
+
+    btn('数据备份').click()
+    with page.expect_download() as download:
+        btn('下载备份').click()
+    path = root / 'sample.db'
+    download.value.save_as(path)
+    nav('记录')
+    page.get_by_placeholder('记录内容…').fill('账号独立草稿')
+    btn('退出登录').click()
+    register("e2e-restore")
+    expect(page.get_by_role('link', name='用户管理')).to_have_count(0)
+    nav('设置')
+    btn('数据备份').click()
+    page.get_by_label('备份文件', exact=True).set_input_files(path)
+    btn('确认恢复').click()
+    page.get_by_text('恢复完成。', exact=False).wait_for()
+    nav('记录')
+    expect(page.get_by_placeholder('记录内容…')).to_have_value('')
+    unlock('572684')
+    page.get_by_text('修改后的内容').wait_for()
+    btn('proof.txt').click()
+    page.get_by_label('输入 PIN').fill('572684')
+    with page.expect_download() as download:
+        btn('下载').click()
+    assert download.value.path().read_bytes() == b'hello lifeos'
+    nav('今日')
+    page.locator('.action-item.done').wait_for()
+    print('PASS backup preview, restore, PIN, file and completed action')
+
+    page.goto(base + '/api/health')
+    assert not page.evaluate('''async()=>!!(await caches.match('/api/health'))''')
+    page.goto(base)
+    page.route('**/api/auth/me', lambda route: route.fulfill(status=503), times=1)
+    page.reload()
+    btn('重试').click()
+    page.get_by_label('待办名称').wait_for()
+    page.evaluate("localStorage.setItem('lifeos_token', 'expired-test-session')")
+    page.reload()
+    page.wait_for_url(base + '/login')
+    assert not page.evaluate("localStorage.getItem('lifeos_token')")
+    page.locator('[autocomplete=username]').fill('e2e-restore')
+    page.locator('[type=password]').fill('LifeOS-test123')
+    btn('登录').click()
+    page.locator('.action-item.done').wait_for()
+    print('PASS PWA navigation, retry, expired session and login')
+
+    # Isolated server shares this process. Exercise the lazy path at any local hour.
+    import datetime as dt
+    from app.api import tasks
+
+    tasks.AUTO_PLAN_TIME = dt.time.min
+    btn('退出登录').click()
+    register("e2e-planning")
+    headers = {"Authorization": "Bearer " + page.evaluate("localStorage.getItem('lifeos_token')")}
+    goal = page.request.post(base + "/api/goals", headers=headers, data={"title": "写作计划"}).json()
+    for title in ("初稿", "校对"):
+        result = page.request.post(base + "/api/tasks", headers=headers, data={
+            "goal_id": goal["id"], "granularity": "week", "title": title,
+        })
+        assert result.ok, result.text()
+    page.reload()
+    expect(page.locator('.action-item')).to_have_count(2)
+    page.reload()
+    expect(page.get_by_text('自动排程 · 写作计划', exact=True)).to_have_count(2)
+    draft = page.locator('.action-item', has_text='初稿').locator('input')
+    draft.click()
+    expect(draft).to_be_checked()
+    page.locator('.action-item.done').wait_for()
+    btn('撤销').click()
+    expect(page.locator('.action-item')).to_have_count(1)
+    page.reload()
+    expect(page.locator('.action-item.done')).to_contain_text('初稿')
+    expect(page.locator('.action-item')).to_have_count(1)
+    print('PASS automatic planning, goal label, reload, selective undo and no duplicate')
+
+    assert not errors, errors
+
+
+def main():
+    scratch = REPO / ".tmp-run"
+    scratch.mkdir(exist_ok=True)
+    with tempfile.TemporaryDirectory(dir=scratch, prefix="e2e-") as temp:
+        root = Path(temp).resolve()
+        with isolated_server(root) as base, sync_playwright() as playwright:
+            browser = playwright.chromium.launch(channel="chrome")
+            try:
+                run_flow(browser.new_page(), base, root)
+            finally:
+                browser.close()
+
+
+if __name__ == "__main__":
+    main()

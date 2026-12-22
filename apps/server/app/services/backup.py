@@ -15,15 +15,18 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from ..config import settings
 from ..db import Base
 
-VERSION = 1
+VERSION = 2
+V2_TABLES = ("rewards", "reward_redemptions", "custom_achievements", "goal_snapshots")
 MAX_BYTES = 256 * 1024 * 1024
 OPTIONAL_PREFERENCES = "growth_preferences"
 TABLES = (
     "entries", "goals", "tasks", "actions", "projections", "reports", "daily_summaries",
     "privacy_settings", "auto_plan_logs", "user_keys", "knowledge_domains",
-    "knowledge_folders", "knowledge_notes", OPTIONAL_PREFERENCES,
+    "knowledge_folders", "knowledge_notes", OPTIONAL_PREFERENCES, *V2_TABLES,
 )
 REFERENCES = {
+    "reward_redemptions": {"reward_id": "rewards"},
+    "goal_snapshots": {"goal_id": "goals", "action_id": "actions"},
     "tasks": {"goal_id": "goals", "parent_task_id": "tasks"},
     "actions": {"task_id": "tasks", "goal_id": "goals"},
     "knowledge_folders": {"domain_id": "knowledge_domains"},
@@ -66,7 +69,7 @@ def export_snapshot(target: Path, user_id: int, knowledge_dir: Path, database: P
     # （不能从 engine.url 反推：Windows 反斜杠路径会被 SQLAlchemy 编码/改写）
     if database is None:
         database = Path(settings.database_url.removeprefix("sqlite+aiosqlite:///"))
-    temporary = target.with_suffix(".partial")
+    temporary = target.with_suffix(f".{uuid.uuid4().hex}.partial")
     try:
         with closing(_open_snapshot(database)) as live, closing(sqlite3.connect(temporary)) as snapshot:
             live.execute("BEGIN")
@@ -105,6 +108,10 @@ def export_snapshot(target: Path, user_id: int, knowledge_dir: Path, database: P
                     rel = f"knowledge/{user_id}/{_filename(path.name)}"
                     snapshot.execute("INSERT INTO backup_files VALUES (?, ?)", (rel, path.read_bytes()))
             snapshot.commit()
+            if snapshot.execute("PRAGMA quick_check").fetchone()[0] != "ok":
+                raise BackupError("备份文件校验失败，保留原备份")
+            if snapshot.execute("PRAGMA foreign_key_check").fetchone():
+                raise BackupError("备份数据关联不完整，保留原备份")
         if temporary.stat().st_size > MAX_BYTES:
             raise BackupError("备份超过 256 MiB，请先清理大附件")
         temporary.replace(target)
@@ -117,13 +124,16 @@ def inspect_snapshot(path: Path) -> dict:
         owner = _source_user(snapshot)
         tables = {row[0] for row in snapshot.execute("SELECT name FROM sqlite_master WHERE type='table'")}
         version = snapshot.execute("SELECT version FROM backup_version").fetchone()[0] if "backup_version" in tables else 0
-        if version not in (0, VERSION):
+        if version not in (0, 1, VERSION):
             raise BackupError("不支持此备份版本")
         counts = {
             table: snapshot.execute(f'SELECT count(*) FROM "{table}" WHERE user_id=?', (owner,)).fetchone()[0]
             for table in TABLES if table in tables
         }
-        return {"version": version, "counts": counts}
+        missing = [t for t in V2_TABLES if t not in tables]
+        if version == VERSION and missing:
+            raise BackupError("备份缺少成长或目标历史数据表")
+        return {"version": version, "counts": counts, "missing": missing}
 
 
 def legacy_entries(path: Path) -> list[sqlite3.Row]:
@@ -133,7 +143,7 @@ def legacy_entries(path: Path) -> list[sqlite3.Row]:
 
 async def restore_snapshot(path: Path, db: AsyncSession, user_id: int, knowledge_dir: Path) -> dict:
     preview = inspect_snapshot(path)
-    if preview["version"] != VERSION:
+    if preview["version"] not in (1, VERSION):
         raise BackupError("旧版备份只支持导入记录")
     # Serialize restore against other writes, including a second restore to this account.
     await db.execute(text("UPDATE users SET id=id WHERE id=:owner"), {"owner": user_id})
@@ -149,19 +159,24 @@ async def restore_snapshot(path: Path, db: AsyncSession, user_id: int, knowledge
     try:
         with closing(_open_snapshot(path)) as snapshot:
             owner = _source_user(snapshot)
-            image_names = {
-                rel.split("/")[-1]: f"{uuid.uuid4().hex}_{_filename(rel.split('/')[-1])}"
-                for (rel,) in snapshot.execute("SELECT path FROM backup_files WHERE path LIKE ?", (f"knowledge/{owner}/%",))
-            }
+            # 图片只通过笔记 URL 引用。每次恢复都重新分配定长名称，避免多次迁移叠加 UUID。
+            image_names = {}
+            prefix = f"knowledge/{owner}/"
+            for (rel,) in snapshot.execute("SELECT path FROM backup_files WHERE path LIKE ?", (prefix + "%",)):
+                old_name = _filename(rel.removeprefix(prefix))
+                image_names[old_name] = uuid.uuid4().hex + Path(old_name).suffix
             for table in TABLES:
                 columns = Base.metadata.tables[table].columns.keys()
                 if table not in preview["counts"]:
-                    if table == OPTIONAL_PREFERENCES:
+                    if table == OPTIONAL_PREFERENCES or (table in V2_TABLES and preview["version"] == 1):
                         continue
                     raise BackupError("备份缺少必要的数据表")
                 parent_links = []
                 for row in snapshot.execute(f'SELECT * FROM "{table}" WHERE user_id=?', (owner,)):
                     values = {k: row[k] for k in row.keys() if k in columns and k != "id"}
+                    if table == "actions":
+                        # A restored action is user-selected, never part of this installation's undo batch.
+                        values.pop("auto_planned_on", None)
                     values["user_id"] = user_id
                     parent = values.pop("parent_task_id", None) if table == "tasks" else None
                     for field, target in REFERENCES.get(table, {}).items():
@@ -206,13 +221,13 @@ async def restore_snapshot(path: Path, db: AsyncSession, user_id: int, knowledge
             for old_name, new_name in image_names.items():
                 _restore_file(snapshot, f"knowledge/{owner}/{old_name}",
                               knowledge_dir / str(user_id) / new_name, files_written)
-        from ..api.entries import _fts_upsert
+        from . import entry_index
         from ..models import Entry
         from sqlalchemy import select
 
         entries = await db.scalars(select(Entry).where(Entry.user_id == user_id, Entry.is_private.is_(False)))
         for entry in entries:
-            await _fts_upsert(db, entry.id, entry)
+            await entry_index.upsert(db, entry.id, entry)
         await db.commit()
     except BaseException:
         await db.rollback()

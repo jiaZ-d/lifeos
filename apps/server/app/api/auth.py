@@ -6,14 +6,14 @@ from pathlib import Path
 
 from fastapi import APIRouter, Depends, HTTPException, status
 from pydantic import BaseModel, Field
-from sqlalchemy import select, text
+from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from .. import schemas
 from ..auth import create_token, get_admin_user, get_current_user
 from ..db import get_db
 from ..models import User, UserKeys
-from ..services import crypto
+from ..services import crypto, entry_index
 
 router = APIRouter(prefix="/api/auth", tags=["auth"])
 
@@ -245,7 +245,8 @@ async def opt_out_recovery(
 
 @router.get("/me")
 async def me(user: User = Depends(get_current_user)):
-    return {"user_id": user.id, "username": user.username, "is_admin": user.is_admin}
+    return {"user_id": user.id, "username": user.username, "is_admin": user.is_admin,
+            "created_at": user.created_at.isoformat()}
 
 
 # ---------- admin: user management ----------
@@ -267,17 +268,21 @@ async def _delete_user_data(db: AsyncSession, user_id: int) -> None:
     from sqlalchemy import delete as sa_delete
 
     from ..models import (
-        Action, AutoPlanLog, DailySummary, Entry, Goal, GrowthPreference, LLMCache, PrivacySetting,
-        Projection, Report, Task, UserKeys,
+        Action, AutoPlanLog, BackupCheckpoint, DailySummary, Entry, Goal, GrowthPreference, LLMCache, PrivacySetting,
+        Projection, Report, Task, UserKeys, GoalSnapshot, RewardRedemption, Reward, CustomAchievement,
+        KnowledgeNote, KnowledgeFolder, KnowledgeDomain, ApiToken, McpAuditLog,
     )
 
     task_ids = (await db.execute(select(Task.id).where(Task.user_id == user_id))).scalars().all()
-    goal_ids = (await db.execute(select(Goal.id).where(Goal.user_id == user_id))).scalars().all()
+    for model in (BackupCheckpoint, GoalSnapshot, RewardRedemption, Reward, CustomAchievement, KnowledgeNote,
+                  KnowledgeFolder, KnowledgeDomain, ApiToken, McpAuditLog):
+        await db.execute(sa_delete(model).where(model.user_id == user_id))
     await db.execute(sa_delete(Action).where(Action.user_id == user_id))
     if task_ids:
         await db.execute(sa_delete(Task).where(Task.id.in_(task_ids)))
     await db.execute(sa_delete(Task).where(Task.user_id == user_id))
     await db.execute(sa_delete(Goal).where(Goal.user_id == user_id))
+    await entry_index.remove_account(db, user_id)
     await db.execute(sa_delete(Entry).where(Entry.user_id == user_id))
     await db.execute(sa_delete(Projection).where(Projection.user_id == user_id))
     await db.execute(sa_delete(Report).where(Report.user_id == user_id))
@@ -286,11 +291,6 @@ async def _delete_user_data(db: AsyncSession, user_id: int) -> None:
     await db.execute(sa_delete(AutoPlanLog).where(AutoPlanLog.user_id == user_id))
     await db.execute(sa_delete(UserKeys).where(UserKeys.user_id == user_id))
     await db.execute(sa_delete(GrowthPreference).where(GrowthPreference.user_id == user_id))
-    # try FTS cleanup (best effort)
-    try:
-        await db.execute(text("DELETE FROM entries_fts WHERE rowid IN (SELECT id FROM entries WHERE user_id = :u)"), {"u": user_id})
-    except Exception:
-        pass
 
 
 class SetAdminIn(BaseModel):

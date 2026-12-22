@@ -4,12 +4,19 @@
 """
 from __future__ import annotations
 
+import asyncio
 import datetime as dt
+import hashlib
 import json
 import logging
+import re
 from pathlib import Path
 
 import httpx
+from sqlalchemy import select
+
+from .. import db as appdb
+from ..models import BackupCheckpoint, User
 
 from ..config import CONFIG_DIR, settings
 
@@ -24,8 +31,8 @@ DEFAULTS = {
     "webdav_username": "",
     "webdav_password": "",
 }
-# 进程内防重：调度器每分钟唤醒一次，自动备份每天只跑一次
-_last_run_date: dt.date | None = None
+_batch_lock = asyncio.Lock()
+SYNC_RETRY = dt.timedelta(minutes=10)
 
 
 def load_settings() -> dict:
@@ -67,16 +74,23 @@ def backups_dir() -> Path:
 
 
 def rotate(keep: int = KEEP) -> list[str]:
-    """按修改时间保留最近 keep 份自动备份，返回被删除的文件名。"""
+    """每个账户按备份日期保留最近 keep 份，返回被删除的文件名。"""
     files = sorted(
         (p for p in backups_dir().glob("auto-user*") if p.is_file()),
-        key=lambda p: p.stat().st_mtime,
+        key=lambda p: p.name,
         reverse=True,
     )
     removed = []
-    for stale in files[keep:]:
-        stale.unlink(missing_ok=True)
-        removed.append(stale.name)
+    counts = {}
+    for item in files:
+        match = re.fullmatch(r"auto-user(\d+)-\d{8}\.db", item.name)
+        if not match:
+            continue
+        owner = match[1]
+        counts[owner] = counts.get(owner, 0) + 1
+        if counts[owner] > keep:
+            item.unlink(missing_ok=True)
+            removed.append(item.name)
     return removed
 
 
@@ -88,6 +102,38 @@ def recent_backups(limit: int = 5) -> list[dict]:
     )[:limit]
     return [{"file": p.name, "at": dt.datetime.fromtimestamp(p.stat().st_mtime).isoformat(timespec="seconds")}
             for p in files]
+
+
+def _destination(cfg):
+    if not (cfg["webdav_enabled"] and cfg["webdav_url"]):
+        return None
+    # Never send an earlier snapshot to a newly configured destination.
+    endpoint = [cfg["webdav_url"], cfg["webdav_username"]]
+    return hashlib.sha256(json.dumps(endpoint).encode()).hexdigest()
+
+
+async def account_files(db):
+    """Only file metadata is exposed to administrators, never account contents."""
+    latest = {}
+    for path in sorted(backups_dir().glob("auto-user*.db")):
+        match = re.fullmatch(r"auto-user(\d+)-\d{8}\.db", path.name)
+        if match and path.is_file():
+            stat = path.stat()
+            latest[int(match[1])] = {
+                "at": dt.datetime.fromtimestamp(stat.st_mtime).isoformat(timespec="seconds"),
+                "bytes": stat.st_size,
+            }
+    destination = _destination(load_settings())
+    rows = await db.execute(select(User.id, User.username, BackupCheckpoint)
+                            .outerjoin(BackupCheckpoint, BackupCheckpoint.user_id == User.id))
+    accounts = []
+    for uid, name, state in rows:
+        account = {"user_id": uid, "username": name, **latest.get(uid, {})}
+        if state and state.day == dt.date.today():
+            account["export_failed"] = state.size == 0
+            account["sync_pending"] = bool(destination and state.pending_destination == destination)
+        accounts.append(account)
+    return accounts
 
 
 async def current_database_file() -> Path:
@@ -117,43 +163,80 @@ async def backup_user(user_id: int, username: str, knowledge_dir: Path) -> str:
     target = backups_dir() / filename
     database = await current_database_file()
     await run_in_threadpool(export_snapshot, target, user_id, knowledge_dir, database)
-    removed = rotate()
-    if removed:
-        log.info("auto backup rotation removed: %s", removed)
     return filename
 
 
 async def run_nightly(knowledge_dir: Path, *, force: bool = False) -> dict:
     """给所有账户做当日备份并按需同步到 WebDAV。返回给调度器/接口的结果。"""
-    global _last_run_date
-    today = dt.date.today()
-    if not force and _last_run_date == today:
-        return {"skipped": True, "reason": "今日已备份"}
+    async with _batch_lock:
+        return await _run_batch(knowledge_dir, force)
 
-    from .. import db as appdb
-    from sqlalchemy import select
-    from ..models import User
 
+async def _run_batch(knowledge_dir: Path, force: bool) -> dict:
     cfg = load_settings()
     if not cfg["auto_enabled"] and not force:
         return {"skipped": True, "reason": "自动备份未启用"}
 
-    exported: list[str] = []
-    errors: list[str] = []
+    destination = _destination(cfg)
+
+    today = dt.date.today()
+    directory = backups_dir()
+    exported, errors = [], []
+    pending = {}
     async with appdb.SessionLocal() as db:
-        users = (await db.execute(select(User.id, User.username))).all()
-    for user_id, username in users:
+        rows = (await db.execute(select(User.id, User.username, BackupCheckpoint)
+            .outerjoin(BackupCheckpoint, BackupCheckpoint.user_id == User.id)
+            .order_by(User.id))).all()
+
+    for uid, username, state in rows:
+        filename = f"auto-user{uid}-{today:%Y%m%d}.db"
+        path = directory / filename
         try:
-            exported.append(await backup_user(user_id, username, knowledge_dir))
-        except Exception as exc:  # 单个账户失败不影响其余账户
-            log.exception("auto backup failed for user %s", user_id)
+            if (not force and state and state.day == today and state.size > 0
+                    and path.is_file() and path.stat().st_size == state.size):
+                if (destination and state.pending_destination == destination
+                        and (not state.retry_at or state.retry_at <= dt.datetime.now())):
+                    pending[filename] = state
+                continue
+
+            filename = await backup_user(uid, username, knowledge_dir)
+            exported.append(filename)
+            state = BackupCheckpoint(user_id=uid, day=today, size=(directory / filename).stat().st_size,
+                                     pending_destination=destination, retry_at=None)
+            async with appdb.SessionLocal() as db:
+                await db.merge(state)
+                await db.commit()
+            if destination:
+                pending[filename] = state
+        except Exception as exc:
+            log.exception("auto backup failed for user %s", uid)
             errors.append(f"{username}: {exc}")
+            if not state or state.day != today or state.size != 0:
+                try:
+                    async with appdb.SessionLocal() as db:
+                        await db.merge(BackupCheckpoint(user_id=uid, day=today, size=0,
+                                                       pending_destination=None, retry_at=None))
+                        await db.commit()
+                except Exception:
+                    log.exception("backup checkpoint failed for user %s", uid)
 
+    if not (exported or errors or pending):
+        return {"skipped": True, "reason": "暂无待备份或同步的账户"}
+    if exported:
+        rotate()
     sync_result = {"uploaded": 0, "error": None}
-    if cfg["webdav_enabled"] and cfg["webdav_url"] and exported:
-        sync_result = await sync_webdav(exported, cfg)
-
-    _last_run_date = today
+    if pending:
+        sync_result = await sync_webdav(list(pending), cfg)
+        succeeded = sync_result.pop("succeeded")
+        async with appdb.SessionLocal() as db:
+            for name, state in pending.items():
+                if name in succeeded:
+                    state.pending_destination = None
+                    state.retry_at = None
+                else:
+                    state.retry_at = dt.datetime.now() + SYNC_RETRY
+                await db.merge(state)
+            await db.commit()
     return {"files": exported, "errors": errors, **sync_result}
 
 
@@ -162,19 +245,20 @@ async def sync_webdav(filenames: list[str], cfg: dict | None = None) -> dict:
     cfg = cfg or load_settings()
     base = cfg["webdav_url"].rstrip("/")
     if not base:
-        return {"uploaded": 0, "error": "未配置 WebDAV 地址"}
+        return {"uploaded": 0, "error": "未配置 WebDAV 地址", "succeeded": set()}
     auth = (cfg["webdav_username"], cfg["webdav_password"]) if cfg["webdav_username"] else None
-    uploaded, error = 0, None
-    try:
-        async with httpx.AsyncClient(timeout=60, follow_redirects=True) as client:
-            for filename in filenames:
-                path = backups_dir() / filename
-                response = await client.put(f"{base}/{filename}", content=path.read_bytes(), auth=auth)
+    succeeded, error = set(), None
+    async with httpx.AsyncClient(timeout=60, follow_redirects=True) as client:
+        for filename in filenames:
+            try:
+                data = await asyncio.to_thread((backups_dir() / filename).read_bytes)
+                response = await client.put(f"{base}/{filename}", content=data, auth=auth)
                 if response.status_code in (200, 201, 204):
-                    uploaded += 1
+                    succeeded.add(filename)
                 else:
                     error = f"WebDAV 返回 {response.status_code}"
+            except (OSError, httpx.HTTPError) as exc:
+                error = f"WebDAV 同步失败：{exc}"
+                if isinstance(exc, httpx.ConnectError):
                     break
-    except httpx.HTTPError as exc:
-        error = f"WebDAV 连接失败：{exc}"
-    return {"uploaded": uploaded, "error": error}
+    return {"uploaded": len(succeeded), "error": error, "succeeded": succeeded}

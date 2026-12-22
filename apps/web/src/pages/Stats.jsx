@@ -39,7 +39,11 @@ function Heatmap({ data }) {
       series: [{ type: 'heatmap', coordinateSystem: 'calendar', data: days.map(([day]) => [day, data.actions[day] || 0]) }],
     }
   }, [data])
-  return <div ref={ref} className="chart" style={{ height: 190 }} />
+  return (
+    <div className="heatmap-scroll" role="region" aria-label="全年热力图，可横向滚动" tabIndex={0}>
+      <div ref={ref} className="chart" style={{ height: 190 }} />
+    </div>
+  )
 }
 
 function Trend({ trend }) {

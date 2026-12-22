@@ -29,9 +29,9 @@ function jumpAnchor(key, view) {
   return `${key}-06-01`
 }
 
-// AI 生成 / 已人工编辑：同一个标记在今日小结和周期报告里写法一致。
-function AiFlag({ aiGenerated }) {
-  return <span className={`ai-flag ${aiGenerated ? 'ai' : 'edited'}`}>{aiGenerated ? 'AI 生成' : '已编辑'}</span>
+function AiFlag({ source }) {
+  const label = { ai: 'AI 生成', local: '本地生成', edited: '已编辑' }[source] || '历史版本'
+  return <span className={`ai-flag ${source === 'ai' ? 'ai' : 'edited'}`}>{label}</span>
 }
 
 function EntryItem({ entry, showCats }) {
@@ -92,7 +92,7 @@ export default function Timeline() {
     setNotice(null)
     try {
       const r = await api.post('/api/timeline/reports/generate', { period_type: view, period_key: data.period_key })
-      setReport({ exists: true, content_md: r.content_md, ai_generated: true })
+      setReport({ exists: true, content_md: r.content_md, source: r.source })
       setNotice({ text: r.degraded ? 'AI 不可用，已根据记录生成本地摘要' : '已生成，可直接编辑' })
     } catch (error) {
       setNotice({ text: error.message, error: true })
@@ -104,7 +104,7 @@ export default function Timeline() {
   const saveEdit = async () => {
     try {
       await api.put(`/api/timeline/reports/${view}/${encodeURIComponent(data.period_key)}`, { content_md: draft })
-      setReport({ exists: true, content_md: draft, ai_generated: false })
+      setReport({ exists: true, content_md: draft, source: 'edited' })
       setEditing(false)
       setNotice({ text: '修改已保存' })
     } catch (error) {
@@ -159,7 +159,7 @@ export default function Timeline() {
           <div className="card report">
             <div className="report-head">
               <div className="t"><Icon name="moon" size={15} />每日小结 · {data.period_label}</div>
-              {data.summary && <AiFlag aiGenerated={data.summary.ai_generated} />}
+              {data.summary && <AiFlag source={data.summary.source} />}
             </div>
             <div className="report-body">
               {data.summary
@@ -224,7 +224,7 @@ export default function Timeline() {
             <div className="report-head">
               <div className="t">
                 <Icon name="timeline" size={15} />{REPORT_VIEWS[view]} · {data.period_label}
-                {report.exists && <AiFlag aiGenerated={report.ai_generated} />}
+                {report.exists && <AiFlag source={report.source} />}
               </div>
               {!editing && <div className="row">
                 <button type="button" className="ghost" disabled={reportBusy} onClick={genReport}>
@@ -236,6 +236,7 @@ export default function Timeline() {
                 </button>}
               </div>}
             </div>
+            {view === 'week' && <Link to="/goals">查看最近 7 天目标变化与采纳结果 →</Link>}
             {editing ? (
               <div className="report-body">
                 <div className="edit-bar">

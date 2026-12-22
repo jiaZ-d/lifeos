@@ -30,7 +30,7 @@ export function useChart(ref, build, deps) {
     let chart
     let disposed = false
     const render = () => {
-      import('echarts').then((echarts) => {
+      import('./echarts.js').then((echarts) => {
         if (disposed || !ref.current) return
         if (chart) chart.dispose()
         chart = echarts.init(ref.current)

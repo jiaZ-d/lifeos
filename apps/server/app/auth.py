@@ -38,12 +38,17 @@ def create_token(user_id: int) -> str:
     return jwt.encode(payload, settings.jwt_secret, algorithm="HS256")
 
 
+def _session_error(detail: str) -> HTTPException:
+    # 区分登录凭证失效和业务操作的 PIN 校验失败。
+    return HTTPException(status.HTTP_401_UNAUTHORIZED, detail, headers={"WWW-Authenticate": "Bearer"})
+
+
 def decode_token(token: str) -> int:
     try:
         payload = jwt.decode(token, settings.jwt_secret, algorithms=["HS256"])
         return int(payload["sub"])
     except Exception as exc:
-        raise HTTPException(status.HTTP_401_UNAUTHORIZED, "Invalid or expired token") from exc
+        raise _session_error("Invalid or expired token") from exc
 
 
 async def get_current_user(
@@ -51,11 +56,11 @@ async def get_current_user(
     db: AsyncSession = Depends(get_db),
 ) -> User:
     if creds is None:
-        raise HTTPException(status.HTTP_401_UNAUTHORIZED, "Not authenticated")
+        raise _session_error("Not authenticated")
     user_id = decode_token(creds.credentials)
     user = (await db.execute(select(User).where(User.id == user_id))).scalar_one_or_none()
     if user is None:
-        raise HTTPException(status.HTTP_401_UNAUTHORIZED, "User not found")
+        raise _session_error("User not found")
     db.info["llm_user"] = (user.id, user.created_at.isoformat())
     return user
 
@@ -69,11 +74,11 @@ async def get_current_user_or_cookie(
     Authorization 头的资源加载使用(前端登录时同步写该 Cookie)。"""
     token = creds.credentials if creds is not None else lifeos_token
     if not token:
-        raise HTTPException(status.HTTP_401_UNAUTHORIZED, "Not authenticated")
+        raise _session_error("Not authenticated")
     user_id = decode_token(token)
     user = (await db.execute(select(User).where(User.id == user_id))).scalar_one_or_none()
     if user is None:
-        raise HTTPException(status.HTTP_401_UNAUTHORIZED, "User not found")
+        raise _session_error("User not found")
     return user
 
 

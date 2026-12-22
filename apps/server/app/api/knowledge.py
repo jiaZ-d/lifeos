@@ -1,6 +1,7 @@
 """个人知识库:领域/文件夹/笔记 CRUD + 图片上传与访问 (Markdown 嵌入)."""
 from __future__ import annotations
 
+import datetime as dt
 import sqlite3
 import uuid as _uuid
 from pathlib import Path
@@ -9,7 +10,7 @@ from typing import Annotated
 from fastapi import APIRouter, Depends, File, HTTPException, Query, UploadFile, status
 from fastapi.responses import FileResponse
 from pydantic import BaseModel, Field, StringConstraints
-from sqlalchemy import or_, select
+from sqlalchemy import or_, select, update
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.ext.asyncio import AsyncSession
 
@@ -37,6 +38,7 @@ class NoteIn(BaseModel):
 
 
 class NoteUpdateIn(BaseModel):
+    expected_updated_at: dt.datetime | None = None
     title: str | None = Field(default=None, min_length=1, max_length=256)
     content_md: str | None = None
     folder_id: int | None = None  # move note
@@ -270,7 +272,7 @@ async def create_note(
     db.add(n)
     await db.commit()
     await db.refresh(n)
-    return {"id": n.id, "title": n.title}
+    return {"id": n.id, "title": n.title, "updated_at": n.updated_at.isoformat()}
 
 
 @router.get("/notes/{note_id}")
@@ -293,13 +295,18 @@ async def update_note(
     db: AsyncSession = Depends(get_db),
 ):
     n = await _owned(db, KnowledgeNote, note_id, user)
-    data = body.model_dump(exclude_unset=True)
+    data = body.model_dump(exclude_none=True, exclude={"expected_updated_at"})
     if "folder_id" in data:
         await _owned(db, KnowledgeFolder, data["folder_id"], user)
-    for k, v in data.items():
-        setattr(n, k, v)
+    stmt = update(KnowledgeNote).where(
+        KnowledgeNote.id == note_id, KnowledgeNote.user_id == user.id,
+        KnowledgeNote.updated_at == (body.expected_updated_at or n.updated_at),
+    ).values(**data).execution_options(synchronize_session=False)
+    if not (await db.execute(stmt)).rowcount:
+        raise HTTPException(409, "笔记已有新版本，草稿已保留。再次保存可另存为新笔记。")
+    await db.refresh(n)
     await db.commit()
-    return {"ok": True}
+    return {"ok": True, "updated_at": n.updated_at.isoformat()}
 
 
 @router.delete("/notes/{note_id}")

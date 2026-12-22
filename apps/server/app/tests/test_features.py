@@ -172,7 +172,7 @@ async def test_achievements_endpoint_derives_progress(client):
 # ---------- 自动备份 + WebDAV 设置 ----------
 
 
-async def test_backup_settings_admin_only_and_sync(client):
+async def test_backup_settings_admin_only_and_sync(client, monkeypatch):
     owner = await _register(client)
     await _register(client, "bob")
     headers = _auth(owner["token"])
@@ -192,12 +192,38 @@ async def test_backup_settings_admin_only_and_sync(client):
     assert body["webdav_enabled"] is True and body["has_webdav_password"] is True
     assert "secret" not in json.dumps(body)
 
-    # 立即执行备份：生成 auto-user*.db 并轮转；WebDAV 为外网地址会失败但接口不 500
+    # No external requests. Verify the partial-success case through the actual sync code.
+    import httpx
+    from app.services import backup_auto
+    from app.api import knowledge
+
+    attempts = []
+
+    async def put(_client, url, **kwargs):
+        attempts.append(url)
+        return httpx.Response(503 if len(attempts) == 1 else 201)
+
+    monkeypatch.setattr(httpx.AsyncClient, "put", put)
+
     r = await client.post("/api/stats/backup-sync", headers=headers)
     assert r.status_code == 200, r.text
     body = r.json()
     assert body["files"], body
     assert any(name.startswith("auto-user1-") for name in body["files"])
+
+    assert body["uploaded"] == 1 and "503" in body["error"]
+    assert len(attempts) == 2
+    assert (await backup_auto.run_nightly(knowledge.KNOWLEDGE_DIR))["skipped"]
+    import app.db as appdb
+    from app.models import BackupCheckpoint
+    from sqlalchemy import update
+
+    async with appdb.SessionLocal() as db:
+        await db.execute(update(BackupCheckpoint).values(retry_at=None))
+        await db.commit()
+    result = await backup_auto.run_nightly(knowledge.KNOWLEDGE_DIR)
+    assert result["files"] == [] and result["uploaded"] == 1 and not result["error"]
+    assert len(attempts) == 3 and attempts[2] == attempts[0]
 
     # 最近备份列表里能看到
     r = await client.get("/api/stats/backup-settings", headers=headers)

@@ -68,6 +68,23 @@ async def test_first_user_is_admin(client):
     assert data2["is_admin"] is False
 
 
+async def test_session_failure_is_distinct_from_wrong_entry_pin(client):
+    for headers in ({}, {"Authorization": "Bearer invalid"}):
+        response = await client.get("/api/auth/me", headers=headers)
+        assert response.status_code == 401
+        assert response.headers["www-authenticate"] == "Bearer"
+
+    token = (await _register(client))["token"]
+    headers = {"Authorization": f"Bearer {token}"}
+    await _setup_pin(client, token)
+    response = await client.post("/api/entries", headers=headers, json={
+        "categories": ["study"], "title": "private draft", "is_private": True, "pin": "000000",
+    })
+    assert response.status_code == 401
+    assert "www-authenticate" not in response.headers
+    assert (await client.get("/api/entries", headers=headers)).json() == []
+
+
 async def test_entry_crud_and_categories(client):
     t = (await _register(client))["token"]
     h = {"Authorization": f"Bearer {t}"}
@@ -85,6 +102,12 @@ async def test_entry_crud_and_categories(client):
     assert all(x["primary_category"] == "study" for x in r.json())
     r = await client.put(f"/api/entries/{e['id']}", json={"content": "改了"}, headers=h)
     assert r.json()["content"] == "改了"
+    stale = await client.put(f"/api/entries/{e['id']}", headers=h, json={
+        "content": "旧草稿", "expected_updated_at": e["updated_at"],
+    })
+    assert stale.status_code == 409
+    hits = await client.post("/api/entries/search", headers=h, json={"q": "旧草稿"})
+    assert not hits.json()["results"]
     r = await client.delete(f"/api/entries/{e['id']}", headers=h)
     assert r.json()["ok"]
 

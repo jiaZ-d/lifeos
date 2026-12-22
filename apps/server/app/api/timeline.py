@@ -6,7 +6,7 @@ from collections import defaultdict
 
 from fastapi import APIRouter, Depends, HTTPException, Query
 from pydantic import BaseModel
-from sqlalchemy import select
+from sqlalchemy import func, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from ..auth import get_current_user
@@ -94,8 +94,10 @@ async def timeline(
                   [monday + dt.timedelta(weeks=i) for i in range(0, 4)]
     elif view == "month":
         first = day.replace(day=1)
-        anchors = [(first - dt.timedelta(days=30 * i)).replace(day=1) for i in range(6, 0, -1)] + \
-                  [(first + dt.timedelta(days=32 * i)).replace(day=1) for i in range(0, 6)]
+        anchors = []
+        for offset in range(-6, 6):
+            y, m = divmod(first.year * 12 + first.month - 1 + offset, 12)
+            anchors.append(dt.date(y, m + 1, 1))
     else:
         anchors = [dt.date(day.year - i, 1, 1) for i in range(2, 0, -1)] + \
                   [dt.date(day.year + i, 1, 1) for i in range(0, 3)]
@@ -104,19 +106,22 @@ async def timeline(
     strip_first, strip_last = anchors[0], anchors[-1]
     s_start, _ = _period_range(strip_first, view)
     _, s_end = _period_range(strip_last, view)
-    entries = (
-        await db.execute(
-            select(Entry).where(
-                Entry.user_id == user.id,
-                Entry.created_at >= dt.datetime.combine(s_start, dt.time.min).astimezone(),
-                Entry.created_at < dt.datetime.combine(s_end, dt.time.min).astimezone(),
-            )
-        )
-    ).scalars().all()
+    # Keep full records and encrypted payloads out of the navigation query.
+    day_key = func.substr(Entry.created_at, 1, 10)
+    counts = defaultdict(int)
+    grouped = await db.execute(select(day_key, func.count()).where(
+        Entry.user_id == user.id, Entry.created_at >= dt.datetime.combine(s_start, dt.time.min),
+        Entry.created_at < dt.datetime.combine(s_end, dt.time.min),
+    ).group_by(day_key))
+    for date_key, count in grouped:
+        counts[_period_key(dt.date.fromisoformat(date_key), view)] += count
 
-    by_period: dict[str, list[Entry]] = defaultdict(list)
-    for e in entries:
-        by_period[_period_key(e.created_at.date(), view)].append(e)
+    entries = (await db.execute(select(
+        Entry.id, Entry.categories, Entry.primary_category, Entry.title,
+        func.substr(Entry.content, 1, 40).label("content"), Entry.mood, Entry.is_private, Entry.created_at,
+    ).where(Entry.user_id == user.id, Entry.created_at >= dt.datetime.combine(start, dt.time.min),
+            Entry.created_at < dt.datetime.combine(end, dt.time.min))
+      .order_by(Entry.created_at, Entry.id))).all()
 
     periods = [
         {
@@ -128,13 +133,13 @@ async def timeline(
                 "month": f"{a.year}/{a.month:02d}",
                 "year": f"{a.year} 年",
             }[view],
-            "count": len(by_period.get(_period_key(a, view), [])),
+            "count": counts[_period_key(a, view)],
             "current": _period_key(a, view) == _period_key(day, view),
         }
         for a in anchors
     ]
 
-    def entry_dto(e: Entry) -> dict:
+    def entry_dto(e) -> dict:
         return {
             "id": e.id,
             "categories": e.categories or [],
@@ -174,7 +179,7 @@ async def timeline(
             )
         ).scalar_one_or_none()
         if stored is not None:
-            summary_info = {"content_md": stored.content_md, "ai_generated": stored.ai_generated}
+            summary_info = {"content_md": stored.content_md, "source": stored.source, "ai_generated": stored.ai_generated}
 
     prev_a, next_a = _neighbors(day, view)
     return {
@@ -186,7 +191,7 @@ async def timeline(
         "prev": prev_a.isoformat(),
         "next": next_a.isoformat(),
         "periods": periods,
-        "entries": [entry_dto(e) for e in sorted(by_period.get(_period_key(day, view), []), key=lambda x: x.created_at)],
+        "entries": [entry_dto(e) for e in entries],
         "todos": todos,
         "summary": summary_info,
     }
@@ -222,7 +227,7 @@ async def get_report(
     ).scalar_one_or_none()
     if r is None:
         return {"exists": False, "content_md": "", "ai_generated": True}
-    return {"exists": True, "content_md": r.content_md, "ai_generated": r.ai_generated, "updated_at": r.updated_at.isoformat()}
+    return {"exists": True, "content_md": r.content_md, "source": r.source, "ai_generated": r.ai_generated, "updated_at": r.updated_at.isoformat()}
 
 
 @router.put("/reports/{period_type}/{period_key}")
@@ -250,7 +255,8 @@ async def update_report(
         db.add(r)
     else:
         r.content_md = body.content_md
-        r.ai_generated = False  # user-modified
+    r.ai_generated = False
+    r.source = "edited"
     await db.commit()
     return {"ok": True, "ai_generated": r.ai_generated}
 
@@ -265,13 +271,11 @@ async def _collect_facts(db: AsyncSession, user: User, start: dt.date, end: dt.d
             )
         )
     ).scalars().all()
-    allowed = {e.id for e in await scope.ai_visible_entries(db, user.id)}
+    entries = await scope.filter_ai_entries(db, user.id, entries)
     cats: dict[str, int] = defaultdict(int)
     lines: list[str] = []
     entries_brief: list[list[str]] = []
     for e in entries:
-        if e.is_private or e.id not in allowed:
-            continue
         cats[e.primary_category.value] += 1
         title = (e.title or e.content or "")[:60]
         lines.append(f"[{e.primary_category.value}] {title}")
@@ -331,7 +335,9 @@ async def generate_report(
     user_msg = f"周期:{facts['period']}\n分类统计:{facts['category_counts']}\n记录数:{facts['total_entries']}\n记录摘录:\n{facts['sample'] or '(该周期无记录)'}"
     try:
         data = await llm.generate_json(f"report_{body.period_type}", system, user_msg, {"k": key}, db)
-        content = data.get("report", "(生成失败,请重试)")
+        content = data.get("report")
+        if not isinstance(content, str) or not content.strip():
+            raise llm.LLMUnavailable("empty report")
         degraded = False
     except llm.LLMUnavailable:
         content = llm.local_period_report(label, facts)
@@ -352,6 +358,7 @@ async def generate_report(
         db.add(r)
     else:
         r.content_md = content
-        r.ai_generated = True
+    r.ai_generated = not degraded
+    r.source = "local" if degraded else "ai"
     await db.commit()
-    return {"ok": True, "content_md": r.content_md, "degraded": degraded, "facts": facts}
+    return {"ok": True, "content_md": r.content_md, "source": r.source, "degraded": degraded, "facts": facts}
