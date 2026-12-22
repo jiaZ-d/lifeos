@@ -44,8 +44,11 @@ async def init_db() -> None:
             return any(c[1] == name for c in columns)
 
         additions = {
+            "users": {"daily_budget": "INTEGER"},
+            "backup_checkpoints": {"modified_ns": "INTEGER", "digest": "VARCHAR(64)", "verified_at": "DATETIME",
+                                   "verify_error": "VARCHAR(128)"},
             "actions": {"auto_planned_on": "DATE"},
-            "goal_snapshots": {"scheduled": "BOOLEAN NOT NULL DEFAULT 0"},
+            "goal_snapshots": {"decision_context": "JSON", "scheduled": "BOOLEAN NOT NULL DEFAULT 0"},
             "goals": {"tracking": "VARCHAR(16) NOT NULL DEFAULT 'plan'", "target": "FLOAT",
                       "current_value": "FLOAT NOT NULL DEFAULT 0", "unit": "VARCHAR(16)"},
             "reports": {"source": "VARCHAR(16)"},

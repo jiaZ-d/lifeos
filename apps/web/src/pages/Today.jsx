@@ -1,6 +1,7 @@
 import React, { useEffect, useState } from 'react'
 import { Link } from 'react-router-dom'
 import { api } from '../api.js'
+import PlanBudget from '../components/PlanBudget.jsx'
 import { Page } from '../components/Page.jsx'
 import { ConfirmModal } from '../components/Modal.jsx'
 import { Icon } from '../components/Icon.jsx'
@@ -108,7 +109,7 @@ export default function Today() {
     const result = await api.post('/api/today/auto-plan')
     return result.created.length
       ? `已添加 ${result.created.length} 条待办${result.degraded ? '（本地模板）' : ''}`
-      : '暂无可加入今日的任务。'
+      : result.skipped_budget ? '剩余预算不足。可调整每日时间预算，或手动添加待办。' : '暂无可加入今日的任务。'
   })
 
   const undoAutoPlan = () => run(async () => {
@@ -216,6 +217,8 @@ export default function Today() {
             <h2>待办</h2>
             <button type="button" className="ghost" disabled={busy} onClick={autoPlanNow}>从任务生成</button>
           </div>
+          {data.budget && <PlanBudget key={JSON.stringify([data.date, data.budget, actions.map(a => a.id)])}
+            budget={data.budget} busy={busy} run={run} />}
           <form className="action-form" onSubmit={add}>
             <input aria-label="待办名称" placeholder="接下来要做什么？（支持“明天 45分钟 每天”）" maxLength={256} value={title}
               onChange={(event) => setTitle(event.target.value)} />

@@ -302,6 +302,20 @@ export default function Settings() {
     }
   }
 
+  const verifyBackup = async (account) => {
+    setBackupBusy(true)
+    setBackupNotice(null)
+    try {
+      const result = await api.post('/api/stats/backup-verify/' + account.user_id)
+      setBackupNotice({ text: result.ok ? `${account.username} 的恢复演练通过。` : result.error, error: !result.ok })
+      setBackupCfg(await api.get('/api/stats/backup-settings'))
+    } catch (error) {
+      setBackupNotice({ text: error.message, error: true })
+    } finally {
+      setBackupBusy(false)
+    }
+  }
+
   const syncNow = async () => {
     setBackupBusy(true)
     setBackupNotice(null)
@@ -661,10 +675,11 @@ export default function Settings() {
               <Check label="每天 02:30 自动备份全部账户（每个账户保留最近 14 份）"
                 checked={backupCfg.auto_enabled}
                 onChange={(e) => saveBackupCfg({ auto_enabled: e.target.checked })} />
+              <p className="muted">自动备份会先在临时库演练恢复，核对记录数、关联、附件和成长值。通过后才替换当天备份并同步。</p>
               {backupCfg.recent.length > 0 && <p className="muted">
                 最近一次：{backupCfg.recent[0].file}（{backupCfg.recent[0].at.replace('T', ' ')}）
               </p>}
-              {backupCfg.accounts?.some(a => a.export_failed || a.sync_pending) && <p role="status">
+              {backupCfg.accounts?.some(a => a.export_failed || a.sync_pending || a.verify_error) && <p role="status">
                 有账户备份或同步未完成。{backupCfg.auto_enabled
                   ? '服务运行时会在当天重试失败项，WebDAV 重试间隔约 10 分钟。'
                   : '请检查设置后手动重试。'}
@@ -675,7 +690,11 @@ export default function Settings() {
                   <strong>{a.username}</strong>
                   {a.at ? <small>{a.at.replace('T', ' ')} · {Math.ceil(a.bytes / 1024)} KB</small>
                     : <span className="badge warn">尚无备份</span>}
-                  {a.export_failed && <span className="badge warn">本次备份失败</span>}
+                  {a.verify_error ? <span className="badge warn">{a.verify_error}</span>
+                    : a.verified_at ? <small>演练通过 · {a.verified_at.replace('T', ' ')}</small>
+                    : a.at && <small>尚未演练</small>}
+                  {a.can_verify && <button type="button" className="ghost" disabled={backupBusy}
+                    onClick={() => verifyBackup(a)}>重新演练</button>}
                   {a.sync_pending && <span className="badge warn">待同步到 WebDAV</span>}
                 </div>)}
               </details>}

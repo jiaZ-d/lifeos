@@ -129,6 +129,8 @@ def run_flow(page: Page, base: str, root: Path):
     page.reload()
     card.get_by_role('button', name='进度复盘').click()
     card.get_by_text('今日已采纳建议', exact=False).wait_for()
+    card.locator('.review-outcomes summary').click()
+    expect(card.locator('.review-outcomes')).to_contain_text('1 项观察中')
     page.locator('.review-week summary').click()
     expect(page.locator('.review-week summary')).to_contain_text('已采纳 1 项')
     page.set_viewport_size({"width": 390, "height": 820})
@@ -291,6 +293,13 @@ def run_flow(page: Page, base: str, root: Path):
     print('PASS MCP token create, call, revoke and audit')
 
     btn('数据备份').click()
+    btn('立即备份并同步').click()
+    page.get_by_text('已在本地备份', exact=False).wait_for()
+    page.locator('summary', has_text='各账户最近备份').click()
+    page.get_by_text('演练通过 ·', exact=False).first.wait_for()
+    btn('重新演练').first.click()
+    page.get_by_text('的恢复演练通过。', exact=False).wait_for()
+    print('PASS isolated backup replay and manual recheck')
     with page.expect_download() as download:
         btn('下载备份').click()
     path = root / 'sample.db'
@@ -363,6 +372,19 @@ def run_flow(page: Page, base: str, root: Path):
     expect(page.locator('.action-item.done')).to_contain_text('初稿')
     expect(page.locator('.action-item')).to_have_count(1)
     print('PASS automatic planning, goal label, reload, selective undo and no duplicate')
+    page.set_viewport_size({"width": 390, "height": 820})
+    page.locator('.plan-budget summary').click()
+    page.get_by_label('每日时间预算（分钟）').fill('45')
+    btn('保存预算').click()
+    expect(page.locator('.plan-budget summary')).to_contain_text('剩余 15 分钟')
+    page.locator('.plan-budget summary').click()
+    btn('排程预览').click()
+    expect(page.locator('.plan-budget')).to_contain_text('1 项超出剩余预算')
+    assert page.evaluate("document.documentElement.scrollWidth <= window.innerWidth + 1")
+    btn('从任务生成').click()
+    page.get_by_text('剩余预算不足。', exact=False).wait_for()
+    expect(page.locator('.action-item')).to_have_count(1)
+    print('PASS mobile budget, plan preview and time limit')
 
     assert not errors, errors
 

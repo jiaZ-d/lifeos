@@ -9,7 +9,29 @@ export function gapText(gap) {
   return `${gap < 0 ? '落后' : '领先'} ${Math.abs(gap)} 个百分点`
 }
 
-function History({ history, today }) {
+function FollowUp({ report }) {
+  if (!report || (!report.items.length && !report.pending)) return null
+  const results = { done: '7 天内完成', late: '逾期完成', unfinished: '未完成', deleted: '待办已删除', unknown: '完成日期未知' }
+  const signed = n => (n > 0 ? '+' : '') + n
+  return <details className="review-outcomes">
+    <summary>采纳后 7 天 · {report.rate == null ? '等待观察' : `按期完成 ${report.completed}/${report.items.length}（${report.rate}%）`}</summary>
+    <small className="muted">统计近 30 天采纳且已满 7 天的建议，按当前待办状态和完成日期核算。采纳日算第 1 天，另有 {report.pending} 项观察中。</small>
+    {report.items.map(item => <div key={item.day}>
+      <div className="row"><time dateTime={item.day}>{item.day.slice(5)}</time>
+        {item.source !== 'unknown' && <small>{item.source === 'ai' ? 'AI 建议' : '本地建议'}</small>}
+        <span className="badge">{results[item.result]}</span>
+      </div>
+      <div>{item.title}</div>
+      <small className="muted">{item.reason === 'missing' ? '缺少 7 天后的快照'
+        : item.reason === 'changed' ? '期限或目标口径已调整，暂不比较'
+        : <>{item.end.slice(5)} 较{item.baseline === 'decision' ? '采纳时' : '当日快照'}进度 {signed(item.change)} 个百分点
+          {item.gap_change != null && `，相对计划 ${signed(item.gap_change)} 个百分点`}</>}
+      </small>
+    </div>)}
+  </details>
+}
+
+function History({ history, today, followUp }) {
   const rows = [...history].reverse()
   const daysAgo = row => (Date.parse(today) - Date.parse(row.day)) / 86400000
   const accepted = rows.filter(r => r.decision === 'accepted' && daysAgo(r) < 7)
@@ -17,6 +39,7 @@ function History({ history, today }) {
   return <div className="review-history">
     <strong>近 30 天进度</strong>
     <p className="muted">有快照的日期才会显示。近 7 天采纳 {accepted.length} 项，已完成 {done.length} 项。</p>
+    <FollowUp report={followUp} />
     <div className="review-days" tabIndex={0} aria-label="进度快照，按日期倒序">
       {rows.map(r => <div key={r.day}>
         <div className="review-bar-row">
@@ -76,7 +99,7 @@ export default function GoalReview({ goal, reload }) {
     }))
   }
   const decide = decision => refresh(false, () => api.post(url + '/review/decision', {
-    day: data.day, decision, title: title.trim(), task_id: data.goal.next_task_id,
+    day: data.day, decision, source: data.source, title: title.trim(), task_id: data.goal.next_task_id,
   }))
 
   return <section className="panel-soft goal-review" aria-label={goal.title + '的进度复盘'}>
@@ -118,7 +141,7 @@ export default function GoalReview({ goal, reload }) {
             <small className="muted">采纳后新增一条 15 分钟待办。点击 AI 调整会向配置的模型发送此目标、下一任务及近期进度。</small>
           </div>}
       </div>
-      <History history={data.history} today={data.day} />
+      <History history={data.history} today={data.day} followUp={data.follow_up} />
     </div>}
   </section>
 }

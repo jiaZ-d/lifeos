@@ -43,7 +43,7 @@ async def lifespan(app: FastAPI):
             await scheduler
 
 
-app = FastAPI(title="LifeOS", version="1.5.0", lifespan=lifespan)
+app = FastAPI(title="LifeOS", version="1.6.0", lifespan=lifespan)
 
 app.add_middleware(
     CORSMiddleware,
@@ -69,7 +69,7 @@ app.include_router(mcp_server.router)
 
 @app.get("/api/health")
 async def health():
-    return {"status": "ok", "app": "LifeOS", "version": "1.5.0"}
+    return {"status": "ok", "app": "LifeOS", "version": "1.6.0"}
 
 
 # Serve built frontend (single-port mode)

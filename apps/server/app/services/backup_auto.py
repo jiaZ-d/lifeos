@@ -10,11 +10,13 @@ import hashlib
 import json
 import logging
 import re
+import uuid
 from pathlib import Path
 
 import httpx
 from sqlalchemy import select
 
+from . import backup, drill
 from .. import db as appdb
 from ..models import BackupCheckpoint, User
 
@@ -76,7 +78,7 @@ def backups_dir() -> Path:
 def rotate(keep: int = KEEP) -> list[str]:
     """每个账户按备份日期保留最近 keep 份，返回被删除的文件名。"""
     files = sorted(
-        (p for p in backups_dir().glob("auto-user*") if p.is_file()),
+        (p for p in backups_dir().glob("auto-user*.db") if p.is_file()),
         key=lambda p: p.name,
         reverse=True,
     )
@@ -96,7 +98,7 @@ def rotate(keep: int = KEEP) -> list[str]:
 
 def recent_backups(limit: int = 5) -> list[dict]:
     files = sorted(
-        (p for p in backups_dir().glob("auto-user*") if p.is_file()),
+        (p for p in backups_dir().glob("auto-user*.db") if p.is_file()),
         key=lambda p: p.stat().st_mtime,
         reverse=True,
     )[:limit]
@@ -110,6 +112,14 @@ def _destination(cfg):
     # Never send an earlier snapshot to a newly configured destination.
     endpoint = [cfg["webdav_url"], cfg["webdav_username"]]
     return hashlib.sha256(json.dumps(endpoint).encode()).hexdigest()
+
+
+def _unchanged(path: Path, state: BackupCheckpoint) -> bool:
+    try:
+        stat = path.stat()
+        return not path.is_symlink() and (stat.st_size, stat.st_mtime_ns) == (state.size, state.modified_ns)
+    except OSError:
+        return False
 
 
 async def account_files(db):
@@ -129,6 +139,15 @@ async def account_files(db):
     accounts = []
     for uid, name, state in rows:
         account = {"user_id": uid, "username": name, **latest.get(uid, {})}
+        if state:
+            account["verify_error"] = state.verify_error
+            account["can_verify"] = bool(state.size and state.digest)
+            current = backups_dir() / _filename(uid, state.day)
+            if state.verified_at and not state.verify_error:
+                if _unchanged(current, state):
+                    account["verified_at"] = state.verified_at.isoformat(timespec="seconds")
+                else:
+                    account["verify_error"] = "备份缺失或文件已变化，请重新演练"
         if state and state.day == dt.date.today():
             account["export_failed"] = state.size == 0
             account["sync_pending"] = bool(destination and state.pending_destination == destination)
@@ -153,17 +172,56 @@ async def current_database_file() -> Path:
     raise RuntimeError("无法确定当前数据库文件位置")
 
 
-async def backup_user(user_id: int, username: str, knowledge_dir: Path) -> str:
-    """为单个账户生成当日自动备份（覆盖同名文件），返回文件名。"""
-    from starlette.concurrency import run_in_threadpool
+def _filename(uid: int, day: dt.date) -> str:
+    return f"auto-user{uid}-{day:%Y%m%d}.db"
 
-    from ..services.backup import export_snapshot
 
-    filename = f"auto-user{user_id}-{dt.date.today():%Y%m%d}.db"
-    target = backups_dir() / filename
+def _export_verified(target, uid, knowledge_dir, database):
+    candidate = target.with_suffix(f".{uuid.uuid4().hex}.candidate")
+    try:
+        backup.export_snapshot(candidate, uid, knowledge_dir, database)
+        fingerprint = drill.verify(candidate, uid)
+        candidate.replace(target)
+        return fingerprint
+    finally:
+        candidate.unlink(missing_ok=True)
+
+
+async def backup_user(user_id: int, username: str, knowledge_dir: Path) -> tuple[str, str]:
+    filename = _filename(user_id, dt.date.today())
     database = await current_database_file()
-    await run_in_threadpool(export_snapshot, target, user_id, knowledge_dir, database)
-    return filename
+    fingerprint = await asyncio.to_thread(_export_verified, backups_dir() / filename,
+                                          user_id, knowledge_dir, database)
+    return filename, fingerprint
+
+
+def _failure(exc):
+    if isinstance(exc, backup.BackupError):
+        return str(exc)
+    if isinstance(exc, FileNotFoundError):
+        return "缺少备份或附件文件"
+    return "备份或恢复演练失败，请检查服务日志"
+
+
+async def verify_checkpoint(uid: int) -> dict:
+    async with _batch_lock, appdb.SessionLocal() as db:
+        state = await db.get(BackupCheckpoint, uid)
+        if not state or not state.digest or not state.size:
+            raise backup.BackupError("没有可复验的自动备份，请先备份")
+        path = backups_dir() / _filename(uid, state.day)
+        try:
+            if path.is_file() and path.stat().st_size != state.size:
+                raise backup.BackupError("文件大小变化，请重新备份")
+            await asyncio.to_thread(drill.verify, path, uid, state.digest)
+            state.modified_ns = path.stat().st_mtime_ns
+            state.verify_error = None
+            state.verified_at = dt.datetime.now()
+        except Exception as exc:
+            log.exception("backup recheck failed for user %s", uid)
+            state.verify_error = _failure(exc)
+            state.verified_at = None
+        await db.commit()
+        return {"ok": not state.verify_error, "error": state.verify_error}
 
 
 async def run_nightly(knowledge_dir: Path, *, force: bool = False) -> dict:
@@ -189,32 +247,35 @@ async def _run_batch(knowledge_dir: Path, force: bool) -> dict:
             .order_by(User.id))).all()
 
     for uid, username, state in rows:
-        filename = f"auto-user{uid}-{today:%Y%m%d}.db"
+        filename = _filename(uid, today)
         path = directory / filename
         try:
-            if (not force and state and state.day == today and state.size > 0
-                    and path.is_file() and path.stat().st_size == state.size):
+            if (not force and state and state.day == today and state.size > 0 and state.digest and not state.verify_error
+                    and _unchanged(path, state)):
                 if (destination and state.pending_destination == destination
                         and (not state.retry_at or state.retry_at <= dt.datetime.now())):
                     pending[filename] = state
                 continue
 
-            filename = await backup_user(uid, username, knowledge_dir)
-            exported.append(filename)
-            state = BackupCheckpoint(user_id=uid, day=today, size=(directory / filename).stat().st_size,
+            filename, fingerprint = await backup_user(uid, username, knowledge_dir)
+            stat = (directory / filename).stat()
+            state = BackupCheckpoint(user_id=uid, day=today, size=stat.st_size, modified_ns=stat.st_mtime_ns,
+                                     digest=fingerprint, verified_at=dt.datetime.now(), verify_error=None,
                                      pending_destination=destination, retry_at=None)
             async with appdb.SessionLocal() as db:
                 await db.merge(state)
                 await db.commit()
+            exported.append(filename)
             if destination:
                 pending[filename] = state
         except Exception as exc:
             log.exception("auto backup failed for user %s", uid)
-            errors.append(f"{username}: {exc}")
+            errors.append(f"{username}: {_failure(exc)}")
             if not state or state.day != today or state.size != 0:
                 try:
                     async with appdb.SessionLocal() as db:
                         await db.merge(BackupCheckpoint(user_id=uid, day=today, size=0,
+                                                       verify_error=_failure(exc), digest=None, verified_at=None,
                                                        pending_destination=None, retry_at=None))
                         await db.commit()
                 except Exception:
@@ -226,7 +287,7 @@ async def _run_batch(knowledge_dir: Path, force: bool) -> dict:
         rotate()
     sync_result = {"uploaded": 0, "error": None}
     if pending:
-        sync_result = await sync_webdav(list(pending), cfg)
+        sync_result = await sync_webdav(pending, cfg)
         succeeded = sync_result.pop("succeeded")
         async with appdb.SessionLocal() as db:
             for name, state in pending.items():
@@ -240,7 +301,7 @@ async def _run_batch(knowledge_dir: Path, force: bool) -> dict:
     return {"files": exported, "errors": errors, **sync_result}
 
 
-async def sync_webdav(filenames: list[str], cfg: dict | None = None) -> dict:
+async def sync_webdav(filenames: dict[str, BackupCheckpoint], cfg: dict | None = None) -> dict:
     """把备份目录里的指定文件上传到 WebDAV（PUT {url}/{filename}）。"""
     cfg = cfg or load_settings()
     base = cfg["webdav_url"].rstrip("/")
@@ -252,6 +313,10 @@ async def sync_webdav(filenames: list[str], cfg: dict | None = None) -> dict:
         for filename in filenames:
             try:
                 data = await asyncio.to_thread((backups_dir() / filename).read_bytes)
+                if hashlib.sha256(data).hexdigest() != filenames[filename].digest:
+                    error = "备份文件校验失败，已停止上传该文件"
+                    filenames[filename].verify_error = error
+                    continue
                 response = await client.put(f"{base}/{filename}", content=data, auth=auth)
                 if response.status_code in (200, 201, 204):
                     succeeded.add(filename)

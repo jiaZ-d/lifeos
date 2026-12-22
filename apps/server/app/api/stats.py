@@ -216,6 +216,16 @@ async def save_backup_settings(body: dict, admin: User = Depends(get_admin_user)
     return await get_backup_settings(admin, db)
 
 
+@router.post("/backup-verify/{user_id}")
+async def verify_backup(user_id: int, admin: User = Depends(get_admin_user)):
+    from ..services import backup_auto
+
+    try:
+        return await backup_auto.verify_checkpoint(user_id)
+    except backup.BackupError as exc:
+        raise HTTPException(409, str(exc)) from exc
+
+
 @router.post("/backup-sync")
 async def run_backup_sync(admin: User = Depends(get_admin_user)):
     """立即执行一次全部账户备份（含轮转），并按配置同步到 WebDAV。"""

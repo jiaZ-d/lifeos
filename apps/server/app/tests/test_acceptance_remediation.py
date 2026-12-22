@@ -122,7 +122,7 @@ async def test_backup_restores_linked_records_images_and_pin(acceptance_client):
     await post(client, owner, "/api/actions", json={"task_id": month["id"], "title": "Linked to a task"})
     domain = await post(client, owner, "/api/knowledge/domains", json={"name": "Study materials"})
     folder = await post(client, owner, f"/api/knowledge/domains/{domain['id']}/folders", json={"name": "Notes"})
-    image = await post(client, owner, "/api/knowledge/upload-image", files={"file": ("sample.png", b"image contents")})
+    image = await post(client, owner, "/api/knowledge/upload-image", files={"file": ("sample chart (2).png", b"image contents")})
     await post(client, owner, "/api/knowledge/notes",
                json={"folder_id": folder["id"], "title": "Portable note", "content_md": f"![chart]({image['url']})"})
 
@@ -132,6 +132,11 @@ async def test_backup_restores_linked_records_images_and_pin(acceptance_client):
     package = {"file": (exported["file"], download.content, "application/octet-stream")}
     preview = await post(client, target, "/api/stats/import/preview", files=package)
     assert preview["counts"]["entries"] == 2 and preview["counts"]["knowledge_notes"] == 1
+    # A drill must not write restored IDs/files into any real account directory.
+    from app.services import drill
+    original = {p: p.read_bytes() for p in settings.files_dir.rglob("*") if p.is_file()}
+    await asyncio.to_thread(drill.verify, stats.BACKUP_DIR / exported["file"], 2)
+    assert original == {p: p.read_bytes() for p in settings.files_dir.rglob("*") if p.is_file()}
 
     restored = await post(client, target, "/api/stats/import?conflict=restore", files=package)
     assert restored["files"] == 2
@@ -737,3 +742,166 @@ async def test_idle_catch_up_queries_do_not_scale_per_account(acceptance_client)
         event.remove(engine, "before_cursor_execute", observe)
     # One account selection per job, no per-user transactions or full task trees.
     assert len(statements) == 4
+
+
+async def test_backup_drill_detects_damage_and_keeps_last_success(acceptance_client, monkeypatch):
+    from app.services import backup_auto, backup, drill
+
+    client = acceptance_client
+    admin = await register(client, "drill-admin")
+    other = await register(client, "drill-other")
+    item = await post(client, admin, "/api/entries", json={"categories": ["study"], "title": "Keep"})
+    await post(client, admin, f"/api/entries/{item['id']}/attachments",
+               files={"file": ("sample.txt", b"content")})
+    result = await post(client, admin, "/api/stats/backup-sync")
+    assert len(result["files"]) == 2 and not result["errors"]
+    path = backup_auto.backups_dir() / result["files"][0]
+    data = path.read_bytes()
+    url = "/api/stats/backup-verify/1"
+    assert (await client.post(url, headers=other)).status_code == 403
+    assert (await post(client, admin, url))["ok"]
+    assert (await get(client, admin, "/api/stats/backup-settings"))["accounts"][0]["verified_at"]
+    path.write_bytes(data.replace(b"content", b"changed"))
+    assert path.read_bytes() != data and path.stat().st_size == len(data)
+    assert "校验值" in (await post(client, admin, url))["error"]
+    assert (await get(client, admin, "/api/stats/backup-settings"))["accounts"][0]["verify_error"]
+    path.write_bytes(data[:200])
+    assert "大小" in (await post(client, admin, url))["error"]
+    path.unlink()
+    assert "缺失" in (await post(client, admin, url))["error"]
+    assert (await backup_auto.run_nightly(knowledge.KNOWLEDGE_DIR))["files"] == [path.name]
+    data = path.read_bytes()
+    broken = path.with_name("broken.db")
+    broken.write_bytes(data)
+    conn = sqlite3.connect(broken)
+    try:
+        conn.execute("DELETE FROM backup_files")
+        conn.commit()
+    finally:
+        conn.close()
+    with pytest.raises(backup.BackupError, match="附件"):
+        await asyncio.to_thread(drill.verify, broken, 1)
+    def fail(*args):
+        raise backup.BackupError("test failure")
+    monkeypatch.setattr(drill, "verify", fail)
+    failed = await post(client, admin, "/api/stats/backup-sync")
+    assert not failed["files"] and len(failed["errors"]) == 2
+    assert path.read_bytes() == data
+    assert not list(path.parent.glob(".drill-*")) and not list(path.parent.glob("*.candidate"))
+    assert (await get(client, admin, "/api/entries"))[0]["title"] == "Keep"
+
+
+async def test_budget_preview_fits_short_tasks_and_survives_restore(acceptance_client):
+    client = acceptance_client
+    owner = await register(client, "limited")
+    other = await register(client, "fresh")
+    for bad in (-1, 1441, 2.1, True):
+        assert (await client.put("/api/today/budget", headers=owner, json={"minutes": bad})).status_code == 422
+    assert (await client.put("/api/today/budget", headers=owner, json={"minutes": 45})).is_success
+    step = await post(client, owner, "/api/actions", json={"title": "Finished", "minutes": 20})
+    await post(client, owner, f"/api/actions/{step['id']}/complete")
+    await post(client, owner, "/api/actions", json={"title": "Open", "minutes": 10})
+    await post(client, owner, "/api/actions", json={"title": "Untimed", "minutes": 0})
+    await post(client, owner, "/api/tasks", json={"title": "Large", "granularity": "week"})
+    small = await post(client, owner, "/api/tasks", json={
+        "title": "Small", "estimate_hours": 0.25, "granularity": "week"})
+    preview = await get(client, owner, "/api/today/plan-preview")
+    assert preview["budget"] == {"limit": 45, "used": 30, "remaining": 15, "untimed": 1}
+    assert preview["skipped_budget"] == 1
+    assert [t["task_id"] for t in preview["candidates"]] == [small["id"]]
+    assert len(await get(client, owner, "/api/actions")) == 3
+    await run_daily_jobs(dt.datetime.combine(dt.date.today(), dt.time(2)))
+    today = await get(client, owner, "/api/today")
+    assert today["budget"]["remaining"] == 0 and len(today["undoable_plan_ids"]) == 1
+    assert not (await post(client, owner, "/api/today/auto-plan"))["created"]
+    assert (await get(client, other, "/api/today"))["budget"]["limit"] is None
+    name = (await post(client, owner, "/api/stats/export"))["file"]
+    archive = (await client.get("/api/stats/backups/" + name, headers=owner)).content
+    await post(client, other, "/api/stats/import?conflict=restore", files={"file": (name, archive)})
+    copy = await get(client, other, "/api/today")
+    assert copy["budget"] == today["budget"] and not copy["undoable_plan_ids"]
+
+
+async def test_budget_rechecked_after_waiting_for_model(acceptance_client, monkeypatch):
+    client = acceptance_client
+    owner = await register(client, "concurrent-budget")
+    await post(client, owner, "/api/tasks", json={"title": "Large", "granularity": "week"})
+    async def model(*args):
+        assert (await client.put("/api/today/budget", headers=owner, json={"minutes": 0})).is_success
+        return [{"title": "Over", "minutes": 60}]
+    monkeypatch.setattr(llm, "generate_actions", model)
+    result = await post(client, owner, "/api/today/auto-plan")
+    assert not result["created"] and result["skipped_budget"] == 1
+    assert not (await get(client, owner, "/api/today"))["actions"]
+    assert (await client.put("/api/today/budget", headers=owner, json={"minutes": 30})).is_success
+    async def too_long(*args):
+        return [{"title": "Over", "minutes": 60}]
+    monkeypatch.setattr(llm, "generate_actions", too_long)
+    result = await post(client, owner, "/api/today/auto-plan")
+    assert result["degraded"] and result["created"][0]["minutes"] == 30
+    assert (await client.put("/api/today/budget", headers=owner, json={"minutes": None})).is_success
+    assert (await get(client, owner, "/api/today"))["budget"]["remaining"] is None
+
+
+async def test_follow_up_uses_decision_baseline_and_exact_day(acceptance_client):
+    from sqlalchemy import select
+    from app.models import GoalSnapshot, ActionStatus
+
+    client = acceptance_client
+    owner = await register(client, "seven-days")
+    other = await register(client, "not-mine")
+    day = dt.date.today()
+    goal = await post(client, owner, "/api/goals", json={
+        "title": "Pages", "tracking": "numeric", "target": 100, "deadline": day.isoformat()})
+    url = f"/api/goals/{goal['id']}"
+    assert (await client.put(url, headers=owner, json={"current_value": 15})).is_success
+    await post(client, owner, url + "/review")
+    await post(client, owner, url + "/review/decision", json={
+        "day": day.isoformat(), "decision": "accepted", "source": "ai", "title": "Read"})
+    assert (await client.put(url, headers=owner, json={"current_value": 40})).is_success
+    data = await post(client, owner, url + "/review")
+    assert data["follow_up"]["pending"] == 1 and data["follow_up"]["rate"] is None
+    async with database.SessionLocal() as db:
+        row = await db.scalar(select(GoalSnapshot).where(GoalSnapshot.goal_id == goal["id"]))
+        assert row.actual == 40 and row.decision_context["actual"] == 15
+        row.day = day - dt.timedelta(days=7)
+        action = await db.get(Action, row.action_id)
+        action.done_at = dt.datetime.combine(day - dt.timedelta(days=1), dt.time(23, 59))
+        action.status = ActionStatus.done
+        for n, status in [(8, "done"), (9, "open"), (10, None)]:
+            linked = None
+            if status:
+                linked = Action(user_id=row.user_id, title="Previous", status=status,
+                                done_at=dt.datetime.combine(day, dt.time()) if status == "done" else None,
+                                date=day)
+                db.add(linked)
+                await db.flush()
+            db.add(GoalSnapshot(user_id=row.user_id, goal_id=row.goal_id, day=day-dt.timedelta(days=n),
+                                plan=row.plan, actual=10, decision="accepted",
+                                action_id=linked.id if linked else None))
+        await db.commit()
+    report = (await post(client, owner, url + "/review"))["follow_up"]
+    assert report["rate"] == 25 and report["pending"] == 0
+    assert [i["result"] for i in report["items"]] == ["done", "late", "unfinished", "deleted"]
+    first = report["items"][0]
+    assert first["change"] == first["gap_change"] == 25 and first["source"] == "ai"
+    assert report["items"][1]["reason"] == "missing" and report["items"][1]["change"] is None
+    later = (day + dt.timedelta(days=10)).isoformat()
+    assert (await client.put(url, headers=owner, json={"deadline": later})).is_success
+    item = (await post(client, owner, url + "/review"))["follow_up"]["items"][0]
+    assert item["reason"] == "changed" and item["gap_change"] is None
+    assert (await client.post(url + "/review", headers=other)).status_code == 404
+
+
+async def test_drill_requires_local_note_images(acceptance_client):
+    from app.services import backup, drill
+    client = acceptance_client
+    auth = await register(client, "drill-no-image")
+    domain = await post(client, auth, "/api/knowledge/domains", json={"name": "Test"})
+    folder = await post(client, auth, f"/api/knowledge/domains/{domain['id']}/folders", json={"name": "Images"})
+    await post(client, auth, "/api/knowledge/notes", json={
+        "folder_id": folder["id"], "title": "No file",
+        "content_md": "![chart](/api/knowledge/images/1/" + "a" * 32 + "_missing.png)"})
+    archive = (await post(client, auth, "/api/stats/export"))["file"]
+    with pytest.raises(backup.BackupError, match="图片缺失"):
+        await asyncio.to_thread(drill.verify, stats.BACKUP_DIR / archive, 1)

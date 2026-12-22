@@ -14,7 +14,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from ..auth import get_current_user
 from ..db import get_db
 from ..services.progress import Progress, goal_list
-from ..services.planning import AUTO_PLAN_TIME, rollover, run_auto_plan
+from ..services.planning import AUTO_PLAN_TIME, budget_summary, preview, rollover, run_auto_plan
 from ..models import (
     Action,
     ActionStatus,
@@ -617,6 +617,7 @@ async def today(
             "done": len(done),
             "focus_minutes": focus,
         },
+        "budget": budget_summary(user.daily_budget, active_actions),
         "auto_plan": auto_plan,
         "undoable_plan_ids": [a.id for a in active_actions if a.auto_planned_on == today_d
                               and a.status == ActionStatus.open and a.growth_earned_on is None],
@@ -624,6 +625,22 @@ async def today(
 
 
 # ---------- board ----------
+
+
+class BudgetIn(BaseModel):
+    minutes: int | None = Field(ge=0, le=1440, strict=True)
+
+
+@router.put("/today/budget")
+async def set_budget(body: BudgetIn, user: User = Depends(get_current_user), db: AsyncSession = Depends(get_db)):
+    user.daily_budget = body.minutes
+    await db.commit()
+    return {"limit": user.daily_budget}
+
+
+@router.get("/today/plan-preview")
+async def plan_preview(user: User = Depends(get_current_user), db: AsyncSession = Depends(get_db)):
+    return await preview(db, user.id, dt.date.today())
 
 
 class AutoPlanUndoIn(BaseModel):

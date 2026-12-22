@@ -933,3 +933,15 @@ button.kb-note-open:hover:not(:disabled) { background: var(--card-soft); }
 .review-week summary { cursor: pointer; font-weight: 600; }
 .review-week .row { padding: 6px 0; border-top: 1px solid var(--border); }
 .review-week .text-button { text-align: left; overflow-wrap: anywhere; }
+
+.review-outcomes { border-block: 1px solid var(--border); padding: 10px 0; overflow-wrap: anywhere; }
+.review-outcomes summary { font-weight: 600; cursor: pointer; }
+.review-outcomes > div { margin-top: 10px; }
+.review-outcomes[open] { max-height: 260px; overflow: auto; }
+
+.plan-budget { font-size: var(--text-sm); margin-block: 10px 14px; }
+.plan-budget summary { cursor: pointer; color: var(--primary); font-weight: 600; }
+.plan-budget summary span { margin-inline-start: 10px; }
+.plan-budget .form-stack { padding-top: 10px; }
+.plan-budget input { width: 90px; }
+.plan-budget .grow { overflow-wrap: anywhere; }

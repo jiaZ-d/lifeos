@@ -70,7 +70,7 @@ if ($LASTEXITCODE -ne 0) { throw '前端构建失败' }
 
 记录本轮的测试目录、测试端口、通过或跳过的用例及验收限制。完成后先停止本轮启动的服务、关闭测试浏览器会话，再核对测试目录的绝对路径。验收材料需要保留时，将其留在本轮目录并记录保留范围。无需保留时，仅清理该轮专用目录及本轮创建的其他临时路径，范围包括测试库、SQLite 的 WAL/SHM 文件、附件、备份样本和浏览器测试资料。项目根目录的 `data/`、`config/` 以及其他轮次的资料应排除在清理范围外。
 
-## v1.5 专项回归
+## v1.6 专项回归
 
 按上面的隔离策略运行全量 pytest 和浏览器验收。构建前端且 Chrome 与 Playwright 可用时，在仓库根目录额外运行下列命令。验收只使用临时数据，模型与 WebDAV 专项通过回环地址模拟。
 
@@ -79,6 +79,9 @@ $python = Join-Path (Get-Location) 'apps/server/.venv/Scripts/python.exe'
 & $python apps/server/scripts/capability_audit.py --strict
 & $python apps/server/scripts/capability_audit.py --browser --strict
 & $python apps/server/scripts/restart_smoke.py
+& $python apps/server/scripts/upgrade_smoke.py
 ```
 
 严格模式有不达标项时退出码为 1。性能数字是同机样本，未作为硬性门槛。服务启动时使用内联迁移，新建 goal_snapshots，并为目标、记录、日小结和周期报告补齐字段。版本 2 的账户备份包含快照、奖励、兑换和自定义成就。版本 1 的包按原内容恢复并在预览中列出缺失表。
+
+升级测试要求本地 Git 历史包含 v1.5 提交 `f476397`。脚本在临时目录还原旧版源码并创建样本，验证原库升级和旧包导入。v1.6 为账户增加每日预算，为目标快照增加采纳时的进度数据，为本机备份增加演练状态与校验值。备份格式仍为 v2，缺少这些字段的旧包可继续恢复。

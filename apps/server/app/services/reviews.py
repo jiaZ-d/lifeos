@@ -48,3 +48,49 @@ def local_step(goal):
     if goal["tracking"] == "habit":
         return f"完成一次「{goal['title']}」打卡"[:256]
     return f"为「{goal['title']}」列出下一步并执行 15 分钟"[:256]
+
+
+def decision_context(goal, source):
+    """Preserve the starting point even if that day's snapshot is edited again."""
+    return {"source": source, "actual": round(goal["progress"] * 100, 1),
+            "expected": goal["expected"], "plan": plan_fields(goal)}
+
+
+def follow_up(rows, today):
+    """Seven local calendar days for completion, exactly D+7 for comparison."""
+    by_day = {row.day: row for row, _, _ in rows}
+    outcomes = []
+    pending = completed = 0
+    for row, status, done_at in reversed(rows):
+        if row.decision != "accepted":
+            continue
+        end = row.day + dt.timedelta(days=7)
+        if end > today:
+            pending += 1
+            continue
+        if status is None:
+            result = "deleted"
+        elif status == "done" and done_at:
+            result = "done" if row.day <= done_at.date() < end else "late"
+        else:
+            result = "unknown" if status == "done" else "unfinished"
+        completed += result == "done"
+        start = row.decision_context or {}
+        plan = start.get("plan", row.plan)
+        actual = start.get("actual", row.actual)
+        expected = start.get("expected", row.expected)
+        after = by_day.get(end)
+        item = {"day": row.day, "end": end, "title": row.suggestion,
+                "source": start.get("source", "unknown"), "baseline": "decision" if start else "snapshot",
+                "result": result, "change": None, "gap_change": None, "reason": None}
+        if not after:
+            item["reason"] = "missing"
+        elif any(plan.get(key) != after.plan.get(key) for key in ("tracking", "unit", "target", "deadline")):
+            item["reason"] = "changed"
+        else:
+            item["change"] = round(after.actual - actual, 1)
+            if expected is not None and after.expected is not None:
+                item["gap_change"] = round(item["change"] - (after.expected - expected), 1)
+        outcomes.append(item)
+    return {"items": outcomes, "pending": pending, "completed": completed,
+            "rate": round(100 * completed / len(outcomes), 1) if outcomes else None}

@@ -54,14 +54,14 @@ async def review(goal_id: int, ai: bool = False, user: User = Depends(get_curren
     goal = await current_goal(db, user.id, goal_id)
     await reviews.capture(db, user.id, [goal], day)
     await db.commit()
-    rows = (await db.execute(select(GoalSnapshot, Action.status).outerjoin(
+    rows = (await db.execute(select(GoalSnapshot, Action.status, Action.done_at).outerjoin(
         Action, (Action.id == GoalSnapshot.action_id) & (Action.user_id == user.id)
     ).where(GoalSnapshot.user_id == user.id, GoalSnapshot.goal_id == goal_id,
             GoalSnapshot.day.between(day - dt.timedelta(days=29), day))
       .order_by(GoalSnapshot.day))).all()
     history = [{"day": row.day.isoformat(), "actual": row.actual, "expected": row.expected,
                 "deadline": row.plan["deadline"], "decision": row.decision, "suggestion": row.suggestion,
-                "action_status": status.value if status else None} for row, status in rows]
+                "action_status": status.value if status else None} for row, status, _ in rows]
     previous = [r for r in history if r["day"] < day.isoformat()]
     week = [r for r in previous if r["day"] >= (day - dt.timedelta(days=7)).isoformat()]
     stagnant = (goal["tracking"] != "habit" and goal["progress"] < 1 and len(week) == 7
@@ -81,7 +81,7 @@ async def review(goal_id: int, ai: bool = False, user: User = Depends(get_curren
                 source = "ai"
         except llm.LLMUnavailable:
             pass
-    return {"goal": goal, "day": day, "history": history, "stagnant": stagnant,
+    return {"goal": goal, "day": day, "follow_up": reviews.follow_up(rows, day), "history": history, "stagnant": stagnant,
             "suggestion": suggestion, "source": source, "decision": decision}
 
 
@@ -91,6 +91,7 @@ class Decision(BaseModel):
     title: str = Field(default="", max_length=256)
     minutes: int = Field(default=15, ge=0, le=240)
     task_id: int | None = None
+    source: Literal["local", "ai", "unknown"] = "unknown"
 
 
 @router.post("/{goal_id}/review/decision")
@@ -117,6 +118,8 @@ async def decide(goal_id: int, body: Decision, user: User = Depends(get_current_
         db.add(action)
         await db.flush()
         action_id = action.id
-        await db.execute(update(GoalSnapshot).where(*where).values(action_id=action.id))
+    await db.execute(update(GoalSnapshot).where(*where).values(
+        action_id=action_id, decision_context=reviews.decision_context(goal, body.source)
+    ))
     await db.commit()
     return {"decision": body.decision, "action_id": action_id}

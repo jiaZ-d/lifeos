@@ -33,6 +33,7 @@ class User(Base):
     id: Mapped[int] = mapped_column(primary_key=True)
     username: Mapped[str] = mapped_column(String(64), unique=True, index=True)
     password_hash: Mapped[str] = mapped_column(String(256))
+    daily_budget: Mapped[int | None] = mapped_column(Integer)
     auto_ai_review: Mapped[bool] = mapped_column(Boolean, default=False, server_default="0")
     is_admin: Mapped[bool] = mapped_column(Boolean, default=False)  # N2
     created_at: Mapped[dt.datetime] = mapped_column(DateTime(timezone=True), default=utcnow)
@@ -48,6 +49,10 @@ class BackupCheckpoint(Base):
     day: Mapped[dt.date] = mapped_column(Date)
     size: Mapped[int] = mapped_column(Integer)
     pending_destination: Mapped[str | None] = mapped_column(String(64))
+    modified_ns: Mapped[int | None] = mapped_column(Integer)
+    digest: Mapped[str | None] = mapped_column(String(64))
+    verified_at: Mapped[dt.datetime | None] = mapped_column(DateTime)
+    verify_error: Mapped[str | None] = mapped_column(String(128))
     retry_at: Mapped[dt.datetime | None] = mapped_column(DateTime)
 
 
@@ -243,6 +248,7 @@ class GoalSnapshot(Base):
     plan: Mapped[dict] = mapped_column(JSON)
     scheduled: Mapped[bool] = mapped_column(Boolean, default=False, server_default="0")
     suggestion: Mapped[str | None] = mapped_column(String(256))
+    decision_context: Mapped[dict | None] = mapped_column(JSON)
     decision: Mapped[str | None] = mapped_column(String(16))
     action_id: Mapped[int | None] = mapped_column(ForeignKey("actions.id", ondelete="SET NULL"))
 

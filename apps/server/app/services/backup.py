@@ -8,6 +8,7 @@ import uuid
 from collections import defaultdict
 from contextlib import closing
 from pathlib import Path
+from urllib.parse import unquote
 
 from sqlalchemy import text
 from sqlalchemy.ext.asyncio import AsyncSession
@@ -82,12 +83,12 @@ def export_snapshot(target: Path, user_id: int, knowledge_dir: Path, database: P
             snapshot.execute("INSERT INTO backup_version VALUES (?)", (VERSION,))
             snapshot.execute("CREATE TABLE backup_files (path TEXT PRIMARY KEY, content BLOB NOT NULL)")
             account = live.execute(
-                "SELECT id, username, created_at FROM users WHERE id = ?", (user_id,)
+                "SELECT id, username, created_at, daily_budget FROM users WHERE id = ?", (user_id,)
             ).fetchone()
             if account is None:
                 raise BackupError("找不到当前账户")
             snapshot.execute(
-                "INSERT INTO users (id, username, password_hash, is_admin, created_at) VALUES (?, ?, '', 0, ?)",
+                "INSERT INTO users (id, username, password_hash, is_admin, created_at, daily_budget) VALUES (?, ?, '', 0, ?, ?)",
                 tuple(account),
             )
             for table in TABLES:
@@ -141,7 +142,9 @@ def legacy_entries(path: Path) -> list[sqlite3.Row]:
         return snapshot.execute("SELECT * FROM entries WHERE user_id=?", (_source_user(snapshot),)).fetchall()
 
 
-async def restore_snapshot(path: Path, db: AsyncSession, user_id: int, knowledge_dir: Path) -> dict:
+async def restore_snapshot(path: Path, db: AsyncSession, user_id: int, knowledge_dir: Path,
+                           *, files_dir: Path | None = None) -> dict:
+    files_dir = files_dir if files_dir is not None else settings.files_dir
     preview = inspect_snapshot(path)
     if preview["version"] not in (1, VERSION):
         raise BackupError("旧版备份只支持导入记录")
@@ -159,12 +162,30 @@ async def restore_snapshot(path: Path, db: AsyncSession, user_id: int, knowledge
     try:
         with closing(_open_snapshot(path)) as snapshot:
             owner = _source_user(snapshot)
+            if any(col[1] == "daily_budget" for col in snapshot.execute("PRAGMA table_info(users)")):
+                budget = snapshot.execute("SELECT daily_budget FROM users").fetchone()[0]
+                if budget is not None:
+                    if not isinstance(budget, int) or not 0 <= budget <= 1440:
+                        raise BackupError("备份中的每日时间预算无效")
+                    await db.execute(text("UPDATE users SET daily_budget=:budget WHERE id=:uid"),
+                                     {"budget": budget, "uid": user_id})
             # 图片只通过笔记 URL 引用。每次恢复都重新分配定长名称，避免多次迁移叠加 UUID。
             image_names = {}
             prefix = f"knowledge/{owner}/"
             for (rel,) in snapshot.execute("SELECT path FROM backup_files WHERE path LIKE ?", (prefix + "%",)):
                 old_name = _filename(rel.removeprefix(prefix))
                 image_names[old_name] = uuid.uuid4().hex + Path(old_name).suffix
+            pattern = re.compile(
+                rf"(/api/knowledge/images/){owner}/([^\n<>]+?\.(?:png|jpe?g|gif|webp|svg|bmp))(?=[)\s?#<>\"']|$)",
+                re.IGNORECASE,
+            )
+
+            def replace_image(match):
+                name = match[2] if match[2] in image_names else unquote(match[2])
+                if name in image_names:
+                    return f"{match[1]}{user_id}/{image_names[name]}"
+                return match[0]
+
             for table in TABLES:
                 columns = Base.metadata.tables[table].columns.keys()
                 if table not in preview["counts"]:
@@ -188,13 +209,7 @@ async def restore_snapshot(path: Path, db: AsyncSession, user_id: int, knowledge
                         await db.execute(text("DELETE FROM growth_preferences WHERE user_id=:owner"),
                                          {"owner": user_id})
                     if table == "knowledge_notes":
-                        pattern = rf"(/api/knowledge/images/){owner}/([^\s)<>\"']+)"
-                        values["content_md"] = re.sub(
-                            pattern, lambda match: (
-                                f"{match[1]}{user_id}/{image_names[match[2]]}"
-                                if match[2] in image_names else match[0]
-                            ), values["content_md"],
-                        )
+                        values["content_md"] = pattern.sub(replace_image, values["content_md"])
                     column_sql = ", ".join('"' + key + '"' for key in values)
                     result = await db.execute(text(
                         f'INSERT INTO "{table}" ({column_sql}) '
@@ -211,7 +226,7 @@ async def restore_snapshot(path: Path, db: AsyncSession, user_id: int, knowledge
                             if len(parts) != 3 or parts[:2] != [str(owner), str(row["id"])]:
                                 raise BackupError("备份中的附件引用无效")
                             new_rel = f"{user_id}/{result.lastrowid}/{_filename(parts[2])}"
-                            _restore_file(snapshot, rel, settings.files_dir / new_rel, files_written)
+                            _restore_file(snapshot, rel, files_dir / new_rel, files_written)
                             rels.append(new_rel)
                         await db.execute(text("UPDATE entries SET attachments=:rels WHERE id=:id"),
                                          {"rels": json.dumps(rels), "id": result.lastrowid})

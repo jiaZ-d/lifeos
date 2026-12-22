@@ -12,6 +12,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from ..auth import get_current_user
 from ..db import get_db
+from ..services.growth import DAILY_CAP, POINTS_PER_ACTION
 from ..models import (
     Action, ActionStatus, CustomAchievement, Entry, GrowthPreference, KnowledgeNote,
     Projection, Reward, RewardRedemption, User,
@@ -22,8 +23,6 @@ router = APIRouter(prefix="/api/growth", tags=["growth"])
 # Levels 1-5 stay within reach (a month of steady work); the later ones are
 # measured in months so the top title is not reached inside the first year.
 THRESHOLDS = (0, 100, 300, 700, 1500, 3000, 5000, 8000, 12000, 17000)
-POINTS_PER_ACTION = 10
-DAILY_CAP = 30
 DEFAULT_TITLES = tuple(f"等级 {number}" for number in range(1, len(THRESHOLDS) + 1))
 # Each preset carries its own name for the points currency (成长值/法力/魔力…).
 PRESETS = {
