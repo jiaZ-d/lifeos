@@ -1,4 +1,4 @@
-"""Upgrade v1.5 and v1.6 databases and import their archives using disposable source copies."""
+"""Upgrade v1.5 through v1.7 databases and import their archives using disposable source copies."""
 import asyncio
 import os
 from pathlib import Path
@@ -9,7 +9,7 @@ import tempfile
 import zipfile
 
 ROOT = Path(__file__).resolve().parents[3]
-BASELINES = {"v1.5": "f476397", "v1.6": "303204a"}
+BASELINES = {"v1.5": "f476397", "v1.6": "303204a", "v1.7": "cf300d7"}
 
 
 async def exercise(root: Path, stage: str, version: str):
@@ -40,7 +40,7 @@ async def exercise(root: Path, stage: str, version: str):
             await call("POST", url + "/decision", json={
                 "day": review["day"], "decision": "accepted", "title": "Original action",
             })
-            sync = await call("POST", "stats/backup-sync")
+            sync = await call("POST", "stats/backup-now" if version == "v1.7" else "stats/backup-sync")
             assert not sync["errors"]
             shutil.copyfile(DATA_DIR / "backups" / sync["files"][0], root / "old.db")
         else:
@@ -62,6 +62,9 @@ async def exercise(root: Path, stage: str, version: str):
                 today = await call("GET", "today")
                 assert today["budget"]["limit"] is None
                 assert [a["title"] for a in today["actions"]] == ["Original action"]
+                action = today["actions"][0]
+                assert all(action[key] is None for key in ("original_date", "original_minutes", "actual_minutes"))
+                assert (await call("GET", "stats/execution"))["schedule"]["due"] == 0
                 goals = await call("GET", "goals")
                 assert len(goals) == 1 and goals[0]["title"] == "Original"
                 review = await call("POST", f"goals/{goals[0]['id']}/review")

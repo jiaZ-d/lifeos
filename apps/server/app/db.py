@@ -47,7 +47,10 @@ async def init_db() -> None:
             "users": {"daily_budget": "INTEGER"},
             "backup_checkpoints": {"modified_ns": "INTEGER", "digest": "VARCHAR(64)", "verified_at": "DATETIME",
                                    "verify_error": "VARCHAR(128)"},
-            "actions": {"auto_planned_on": "DATE"},
+            "actions": {
+                "auto_planned_on": "DATE", "original_date": "DATE",
+                "original_minutes": "INTEGER", "actual_minutes": "INTEGER",
+            },
             "goal_snapshots": {"decision_context": "JSON", "scheduled": "BOOLEAN NOT NULL DEFAULT 0"},
             "goals": {"tracking": "VARCHAR(16) NOT NULL DEFAULT 'plan'", "target": "FLOAT",
                       "current_value": "FLOAT NOT NULL DEFAULT 0", "unit": "VARCHAR(16)"},

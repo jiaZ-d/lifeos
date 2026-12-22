@@ -43,7 +43,11 @@ export default function PlanBudget({ budget, recommendation, busy, run }) {
         {recommendation.count ? <>
           <strong>建议每天安排 {recommendation.count} 项{recommendation.minutes ? ` · ${recommendation.minutes} 分钟` : ''}</strong>
           <small className="muted">近 14 个完整自然日中有 {recommendation.days} 天完成了待办，按每天完成数的中位数建议，最多 5 项。
-            {recommendation.minutes ? `时长取 ${recommendation.timed_days} 天已完成待办的预计分钟数中位数。` : '有时长的完成日不足 3 天，暂不建议分钟数。'}</small>
+            {recommendation.basis === 'actual'
+              ? '时长取 ' + recommendation.recorded_days + ' 个完整记录日的实际用时中位数。'
+              : recommendation.minutes
+                ? '完整记录用时的天数不足 3 天，暂按 ' + recommendation.timed_days + ' 天已完成待办的预计用时中位数建议。'
+                : '计时样本不足 3 天，暂不建议分钟数。'}</small>
           {recommendation.minutes != null && limit !== recommendation.minutes &&
             <button type="button" className="text-button" disabled={busy} onClick={() => {
               setMinutes(recommendation.minutes)

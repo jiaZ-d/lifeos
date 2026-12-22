@@ -65,14 +65,20 @@ async def run_auto_plan(db: AsyncSession, user: User, manual: bool = False, day:
 async def recommended_load(db: AsyncSession, user_id: int, today: dt.date) -> dict:
     """Typical productive day, using local completion dates, never future bookings."""
     day = func.date(Action.done_at)
-    rows = (await db.execute(select(day, func.count(), func.sum(Action.minutes)).where(
+    rows = (await db.execute(select(
+        day, func.count(), func.sum(Action.minutes), func.count(Action.actual_minutes), func.sum(Action.actual_minutes)
+    ).where(
         Action.user_id == user_id, Action.status == ActionStatus.done,
         Action.done_at >= today - dt.timedelta(days=14), Action.done_at < today,
     ).group_by(day))).all()
-    timed = [minutes for _, _, minutes in rows if minutes > 0]
+    # Never mix partially recorded days or estimates into the measured median.
+    recorded = [actual for _, count, _, logged, actual in rows if logged == count]
+    estimated = [minutes for _, _, minutes, _, _ in rows if minutes > 0]
+    timed = recorded if len(recorded) >= 3 else estimated
     return {
-        "days": len(rows), "timed_days": len(timed),
-        "count": min(5, math.floor(median([n for _, n, _ in rows]))) if len(rows) >= 3 else None,
+        "days": len(rows), "timed_days": len(timed), "recorded_days": len(recorded),
+        "basis": "actual" if len(recorded) >= 3 else "estimate" if len(estimated) >= 3 else None,
+        "count": min(5, math.floor(median([row[1] for row in rows]))) if len(rows) >= 3 else None,
         "minutes": min(1440, round(median(timed))) if len(timed) >= 3 else None,
     }
 

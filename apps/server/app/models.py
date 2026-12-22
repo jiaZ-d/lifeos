@@ -220,6 +220,12 @@ class Action(Base):
     date: Mapped[dt.date] = mapped_column(Date, index=True)
     status: Mapped[ActionStatus] = mapped_column(Enum(ActionStatus), default=ActionStatus.open)
     done_at: Mapped[dt.datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
+    # Only fresh inserts have a known plan. Upgrades and raw snapshot restores leave legacy rows NULL.
+    original_date: Mapped[dt.date | None] = mapped_column(
+        Date, default=lambda ctx: ctx.get_current_parameters()["date"])
+    original_minutes: Mapped[int | None] = mapped_column(
+        Integer, default=lambda ctx: ctx.get_current_parameters()["minutes"])
+    actual_minutes: Mapped[int | None] = mapped_column(Integer)
     auto_planned_on: Mapped[dt.date | None] = mapped_column(Date)
     growth_earned_on: Mapped[dt.date | None] = mapped_column(Date, nullable=True)
     postpone_count: Mapped[int] = mapped_column(Integer, default=0)

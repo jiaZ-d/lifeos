@@ -336,8 +336,10 @@ def local_period_report(label: str, facts: dict) -> str:
     parts = [
         f"## {label} · {facts['period_label']}", "",
         f"这段时期留下 {facts['total_entries']} 条记录，完成 {facts['done_actions']} 项待办"
-        + (f"，投入 {facts['done_minutes']} 分钟。" if facts.get("done_minutes") else "。"),
+        + (f"，预计用时共 {facts['estimated_minutes']} 分钟。" if facts.get("estimated_minutes") else "。"),
     ]
+    if facts.get("recorded_actions"):
+        parts.append(f"其中 {facts['recorded_actions']} 项已记录实际用时，合计 {facts['actual_minutes']} 分钟。")
     grouped: dict[str, list[str]] = {}
     for category, title in facts.get("entries") or []:
         grouped.setdefault(CATEGORY_CN.get(category, category), []).append(title)

@@ -15,7 +15,7 @@ from app.api import knowledge, stats
 from app.api import tasks as tasks_module
 from app.config import settings
 from app.main import app, run_daily_jobs
-from app.models import Action, Entry
+from app.models import Action, Entry, Goal, GoalSnapshot
 from app.services import llm
 
 
@@ -110,6 +110,7 @@ async def test_backup_restores_linked_records_images_and_pin(acceptance_client):
     goal = await post(client, owner, "/api/goals", json={"title": "One concrete goal"})
     step = await post(client, owner, "/api/actions", json={"goal_id": goal["id"], "title": "First step", "minutes": 15})
     await post(client, owner, f"/api/actions/{step['id']}/complete")
+    assert (await client.put(f"/api/actions/{step['id']}/actual", headers=owner, json={"minutes": 24})).is_success
     assert (await client.put("/api/growth", headers=owner, json={"template": "xianxia"})).is_success
     assert (await client.put("/api/growth", headers=target, json={"template": "default"})).is_success
     plan = await post(client, owner, "/api/goals", json={"title": "Goal with a task tree"})
@@ -140,6 +141,8 @@ async def test_backup_restores_linked_records_images_and_pin(acceptance_client):
 
     restored = await post(client, target, "/api/stats/import?conflict=restore", files=package)
     assert restored["files"] == 2
+    totals = (await get(client, target, "/api/stats/execution"))["totals"]
+    assert totals["measured"] == 24 and totals["estimated"] == 15
     entries = await get(client, target, "/api/entries")
     assert len(entries) == 2
     found = (await client.post("/api/entries/search", headers=target, json={"q": "Portable"})).json()
@@ -461,11 +464,13 @@ async def test_local_summary_and_report_read_like_markdown(acceptance_client, mo
     assert "工作：季度复盘" in summary["summary"] and "饮食：午餐吃了沙拉" in summary["summary"]
     assert "[" not in summary["summary"]  # no prompt markup or raw category codes
 
+    await client.put(f"/api/actions/{done['id']}/actual", headers=owner, json={"minutes": 42})
     iso = today.isocalendar()
     report = await post(client, owner, "/api/timeline/reports/generate",
                         json={"period_type": "week", "period_key": f"{iso[0]}-W{iso[1]:02d}"})
     assert report["degraded"] is True
     assert "工作：1 条" in report["content_md"] and "完成 1 项待办" in report["content_md"]
+    assert "1 项已记录实际用时，合计 42 分钟" in report["content_md"]
     assert "[" not in report["content_md"]
 
 
@@ -921,7 +926,16 @@ async def test_load_recommendation_uses_only_previous_completion_days(acceptance
                               done_at=dt.datetime.combine(day, dt.time(15)), minutes=n))
         await db.commit()
     rec = (await get(client, owner, "/api/today"))["recommendation"]
-    assert rec == {"days": 3, "timed_days": 3, "minutes": 30, "count": 2}
+    assert rec == {"days": 3, "timed_days": 3, "minutes": 30, "count": 2, "basis": "estimate", "recorded_days": 0}
+    async with database.SessionLocal() as db:
+        await db.execute(update(Action).where(Action.minutes != 10).values(actual_minutes=24))
+        await db.commit()
+        partial = (await get(client, owner, "/api/today"))["recommendation"]
+        assert partial["recorded_days"] == 2 and partial["basis"] == "estimate" and partial["minutes"] == 30
+        await db.execute(update(Action).where(Action.minutes == 10).values(actual_minutes=16))
+        await db.commit()
+    measured = (await get(client, owner, "/api/today"))["recommendation"]
+    assert measured["recorded_days"] == 3 and measured["basis"] == "actual" and measured["minutes"] == 40
     assert (await get(client, other, "/api/today"))["recommendation"]["days"] == 0
     assert (await get(client, owner, "/api/today"))["budget"]["limit"] is None
 
@@ -1024,3 +1038,99 @@ async def test_postponing_twice_surfaces_small_step_without_losing_goal(acceptan
     assert plan["risks"][0]["postponed"] == [{"title": "Small step", "times": 2}]
     await post(client, admin, url + "/complete")
     assert not (await get(client, admin, "/api/goals/next-week"))["risks"]
+
+
+async def test_execution_time_edits_isolation_and_reopen(acceptance_client):
+    client = acceptance_client
+    owner = await register(client, "time-owner")
+    other = await register(client, "time-other")
+    action = await post(client, owner, "/api/actions", json={"title": "walk", "minutes": 20, "recurrence": "daily"})
+    path = f"/api/actions/{action['id']}"
+    actual = path + "/actual"
+    review = "/api/stats/execution"
+    assert (await client.put(actual, headers=owner, json={"minutes": 5})).status_code == 409
+    assert (await client.get(review + "?days=8", headers=owner)).status_code == 422
+    assert (await client.get(review + "?page=0", headers=owner)).status_code == 422
+    await post(client, owner, path + "/complete")
+    for invalid in (0, -1, True, 1.5, 1441, "20"):
+        assert (await client.put(actual, headers=owner, json={"minutes": invalid})).status_code == 422
+    assert (await client.put(actual, headers=other, json={"minutes": 10})).status_code == 404
+    for value in (1440, None, 23):
+        saved = await client.put(actual, headers=owner, json={"minutes": value})
+        assert saved.json()["actual_minutes"] == value
+        assert (await get(client, owner, review))["totals"]["minutes"] == value
+    assert (await get(client, other, review))["items"] == []
+    assert (await get(client, owner, "/api/today"))["summary"]["actual_minutes"] == 23
+    again = await post(client, owner, path + "/complete")
+    assert again["actual_minutes"] == 23
+    reopened = await post(client, owner, path + "/reopen")
+    assert reopened["actual_minutes"] is None
+    assert (await get(client, owner, review))["totals"]["done"] == 0
+    actions = await get(client, owner, "/api/actions")
+    assert len(actions) == 2 and actions[1]["actual_minutes"] is None
+    assert actions[1]["original_date"] == actions[1]["date"] != action["date"]
+
+
+async def test_execution_distinguishes_first_plan_completion_and_snapshot(acceptance_client):
+    client = acceptance_client
+    auth = await register(client, "plan-owner")
+    today = dt.date.today()
+    yesterday = (today - dt.timedelta(days=1)).isoformat()
+    goal = await post(client, auth, "/api/goals", json={"title": "read", "tracking": "numeric", "target": 10})
+    await client.put(f"/api/goals/{goal['id']}", headers=auth, json={"current_value": 6})
+    task = await post(client, auth, "/api/tasks", json={"goal_id": goal["id"], "title": "read", "granularity": "week"})
+    action = await post(client, auth, "/api/actions", json={
+        "task_id": task["id"], "title": "chapter", "minutes": 30, "date": yesterday})
+    path = f"/api/actions/{action['id']}"
+    edited = (await client.put(path, headers=auth, json={"minutes": 45, "date": today.isoformat()})).json()
+    assert edited["original_date"] == yesterday and edited["original_minutes"] == 30
+    await post(client, auth, path + "/complete")
+    await client.put(path + "/actual", headers=auth, json={"minutes": 36})
+    async with database.SessionLocal() as db:
+        uid = (await db.get(Goal, goal["id"])).user_id
+        for days in (7, 30):
+            db.add(GoalSnapshot(user_id=uid, goal_id=goal["id"], day=today - dt.timedelta(days=days),
+                                plan={"tracking": "numeric", "target": 10 if days == 7 else 20}, actual=25))
+        for i in range(12):
+            day = today - dt.timedelta(days=6 if i < 11 else 7)
+            db.add(Action(user_id=uid, title="other", date=day, minutes=0, status="done",
+                          done_at=dt.datetime.combine(day, dt.time()), actual_minutes=4 if i == 0 else None))
+        db.add(Action(user_id=uid, title="moved", date=today, original_date=today - dt.timedelta(days=3)))
+        await db.commit()
+    review = "/api/stats/execution?days="
+    result = await get(client, auth, review + "7")
+    assert result["totals"] == dict(done=12, recorded=2, minutes=40, paired=1, estimated=30, measured=36, bias=20)
+    assert result["schedule"] == dict(due=13, on_time=11, late=1, unfinished=1, given_up=0, unknown=0)
+    assert result["goals"][0]["change"] == 35 and result["goals"][0]["minutes"] == 36
+    assert result["goals"][1]["id"] is None
+    assert len(result["items"]) == 10 and result["pages"] == 2
+    assert len((await get(client, auth, review + "7&page=2"))["items"]) == 2
+    assert (await get(client, auth, review + "30"))["goals"][0]["reason"] == "changed"
+    assert (await get(client, auth, review + "90"))["goals"][0]["reason"] == "missing"
+
+
+async def test_execution_habits_distinct_days_full_weeks(acceptance_client):
+    client = acceptance_client
+    auth = await register(client, "habit-owner")
+    today = dt.date.today()
+    monday = today - dt.timedelta(days=today.weekday())
+    goal = await post(client, auth, "/api/goals", json={"title": "walk", "tracking": "habit", "target": 4})
+    task = await post(client, auth, "/api/tasks", json={"goal_id": goal["id"], "title": "walk", "granularity": "week"})
+    async with database.SessionLocal() as db:
+        g = await db.get(Goal, goal["id"])
+        g.created_at = dt.datetime.combine(monday - dt.timedelta(weeks=8), dt.time())
+        for i, offset in enumerate([56, 7, 7, 1, 0]):
+            day = monday - dt.timedelta(days=offset)
+            db.add(Action(user_id=g.user_id, goal_id=g.id if i != 1 else None,
+                          task_id=task["id"] if i == 1 else None, title="walk", date=day, status="done",
+                          done_at=dt.datetime.combine(day, dt.time())))
+        await db.commit()
+    url = "/api/stats/execution"
+    habit = (await get(client, auth, url))["habits"][0]
+    assert habit["weeks"] == [1, 0, 0, 0, 0, 0, 0, 2] and habit["change"] == 0.25
+    async with database.SessionLocal() as db:
+        start = dt.datetime.combine(monday - dt.timedelta(days=6), dt.time())
+        await db.execute(update(Goal).where(Goal.id == goal["id"]).values(created_at=start))
+        await db.commit()
+    habit = (await get(client, auth, url))["habits"][0]
+    assert habit["weeks"] == [None] * 8 and habit["change"] is None

@@ -9,7 +9,7 @@ import uuid
 from collections import defaultdict
 from contextlib import asynccontextmanager
 
-from fastapi import APIRouter, Depends, File, HTTPException, UploadFile
+from fastapi import APIRouter, Depends, File, HTTPException, Query, UploadFile
 from fastapi.responses import FileResponse
 from pydantic import BaseModel, ConfigDict, StrictBool
 from sqlalchemy.exc import IntegrityError
@@ -22,9 +22,20 @@ from ..config import DATA_DIR
 from ..db import get_db
 from ..models import Action, ActionStatus, Entry, EntryCategory, User
 from ..services import backup, entry_index, llm
+from ..services.execution import execution_review
 from . import knowledge
 
 router = APIRouter(prefix="/api/stats", tags=["stats"])
+
+
+@router.get("/execution")
+async def execution(
+    days: int = 30, page: int = Query(1, ge=1),
+    user: User = Depends(get_current_user), db: AsyncSession = Depends(get_db),
+):
+    if days not in (7, 30, 90):
+        raise HTTPException(422, "请选择近 7、30 或 90 天")
+    return await execution_review(db, user.id, dt.date.today(), days, page)
 
 
 @router.get("/category/{category}")
@@ -172,7 +183,7 @@ async def weekly_report(user: User = Depends(get_current_user), db: AsyncSession
     done = [a for a in actions if a.status == ActionStatus.done]
     debts = [a for a in actions if a.status == ActionStatus.debt]
     facts = (
-        f"本周完成行动 {len(done)} 个,合计 {sum(a.minutes for a in done)} 分钟;"
+        f"本周完成行动 {len(done)} 个,预计用时合计 {sum(a.minutes for a in done)} 分钟;"
         f"欠账 {len(debts)} 项:{', '.join(a.title for a in debts[:5]) or '无'}。"
     )
     try:

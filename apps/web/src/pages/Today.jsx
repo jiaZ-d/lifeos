@@ -1,6 +1,7 @@
 import React, { useEffect, useState } from 'react'
 import { Link } from 'react-router-dom'
 import { api } from '../api.js'
+import ActualTime from '../components/ActualTime.jsx'
 import PlanBudget from '../components/PlanBudget.jsx'
 import { Page } from '../components/Page.jsx'
 import { ConfirmModal, PromptModal } from '../components/Modal.jsx'
@@ -29,6 +30,7 @@ export default function Today() {
   const planIds = data?.undoable_plan_ids ?? data?.auto_plan?.created ?? []
   const [onboardingOpen, setOnboardingOpen] = useState(true)
   const [confirm, setConfirm] = useState(null) // { kind: 'delete' | 'giveup' | 'batch-debt', item? }
+  const [reopening, setReopening] = useState(null)
   const [adjusting, setAdjusting] = useState(null)
   const adjust = item => setAdjusting({ ...item, minutes: Math.min(item.minutes || 15, 15) })
   const [selectedDebts, setSelectedDebts] = useState([])
@@ -180,7 +182,7 @@ export default function Today() {
           <progress value={progress} max="100" aria-label="今日待办完成比例" />
         </Stat>
         <div className="stat-grid">
-          <Stat label="完成投入" value={counts.focus_minutes} unit="分钟" />
+          <Stat label="已记录用时" value={counts.actual_minutes ?? '—'} unit="分钟" />
           <Stat label="待处理欠账" value={debts.length} unit="条" />
         </div>
         {growth && growth.configured !== false && <div className="summary-aside growth-now">
@@ -240,7 +242,9 @@ export default function Today() {
             <div className={`action-item ${action.status === 'done' ? 'done' : ''}`} key={action.id}>
               <label className="action-check">
                 <input type="checkbox" checked={action.status === 'done'} disabled={busy}
-                  onChange={() => run(() => api.post(`/api/actions/${action.id}/${action.status === 'done' ? 'reopen' : 'complete'}`))} />
+                  onChange={() => action.actual_minutes != null
+                    ? setReopening(action)
+                    : run(() => api.post(`/api/actions/${action.id}/${action.status === 'done' ? 'reopen' : 'complete'}`))} />
                 <span className="action-copy">
                   <span className="title">{action.title}</span>
                   {action.postpone_count >= 2 && action.status === 'open' &&
@@ -255,7 +259,9 @@ export default function Today() {
               {action.review_goal_id && <Link className="badge" to={`/goals?review=${action.review_goal_id}`}>来自复盘</Link>}
               {action.recurrence && <span className="badge flame" title="完成后自动生成下一次"><Icon name="undo" size={12} />{RECURRENCE_CN[action.recurrence]}</span>}
               {index === firstOpenIndex && <span className="badge primary">下一步</span>}
-              {action.minutes > 0 && <span className="muted">{action.minutes} 分钟</span>}
+              {action.status === 'done'
+                ? <ActualTime action={action} disabled={busy} onSaved={initialLoad} />
+                : action.minutes > 0 && <span className="muted">{action.minutes} 分钟</span>}
               <button type="button" className="icon-button destructive" disabled={busy}
                 aria-label={`删除 ${action.title}`} title="删除待办"
                 onClick={() => setConfirm({ kind: 'delete', item: action })}>
@@ -351,6 +357,13 @@ export default function Today() {
             onChange={e => setAdjusting({ ...adjusting, minutes: e.target.value })} />
         </label>
       </PromptModal>}
+      <ConfirmModal open={Boolean(reopening)} title="撤销完成？"
+        body={'撤销后，这条待办记录的 ' + reopening?.actual_minutes + ' 分钟实际用时也会清除。'}
+        confirm="撤销完成" busy={busy} onCancel={() => setReopening(null)}
+        onConfirm={() => {
+          setReopening(null)
+          run(() => api.post('/api/actions/' + reopening.id + '/reopen'))
+        }} />
       <ConfirmModal open={Boolean(confirm)} title={
         confirm?.kind === 'batch-debt' ? '删除所选欠账？'
           : giveup ? '放弃这条欠账？' : '删除这条待办？'

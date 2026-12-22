@@ -92,6 +92,9 @@ class ActionOut(BaseModel):
     goal_id: int | None
     title: str
     minutes: int
+    actual_minutes: int | None
+    original_minutes: int | None
+    original_date: dt.date | None
     date: dt.date
     status: str
     done_at: dt.datetime | None
@@ -102,6 +105,7 @@ class ActionOut(BaseModel):
 def _action_out(a: Action) -> ActionOut:
     return ActionOut(
         id=a.id, task_id=a.task_id, goal_id=a.goal_id, title=a.title, minutes=a.minutes, date=a.date,
+        actual_minutes=a.actual_minutes, original_minutes=a.original_minutes, original_date=a.original_date,
         status=a.status.value, done_at=a.done_at, postpone_count=a.postpone_count,
         recurrence=a.recurrence,
     )
@@ -433,6 +437,29 @@ async def update_action(
     return _action_out(a)
 
 
+class ActualTimeIn(BaseModel):
+    minutes: int | None = Field(ge=1, le=1440, strict=True)
+
+
+@router.put("/actions/{action_id}/actual", response_model=ActionOut)
+async def record_actual_time(
+    action_id: int,
+    body: ActualTimeIn,
+    user: User = Depends(get_current_user),
+    db: AsyncSession = Depends(get_db),
+):
+    action = await _owned(db, Action, action_id, user)
+    result = await db.execute(update(Action).where(
+        Action.id == action.id, Action.user_id == user.id, Action.status == ActionStatus.done,
+        Action.done_at.is_not(None),
+    ).values(actual_minutes=body.minutes))
+    if not result.rowcount:
+        raise HTTPException(409, "只能为已完成的待办记录实际用时")
+    await db.commit()
+    await db.refresh(action)
+    return _action_out(action)
+
+
 @router.delete("/actions/{action_id}")
 async def delete_action(
     action_id: int, user: User = Depends(get_current_user), db: AsyncSession = Depends(get_db)
@@ -525,6 +552,7 @@ async def reopen_action(
     a.status = ActionStatus.open
     a.auto_planned_on = None
     a.done_at = None
+    a.actual_minutes = None
     await db.commit()
     await db.refresh(a)
     return _action_out(a)
@@ -620,6 +648,7 @@ async def today(
             "total": len(active_actions),
             "done": len(done),
             "focus_minutes": focus,
+            "actual_minutes": sum(a.actual_minutes or 0 for a in done) or None,
         },
         "budget": budget_summary(user.daily_budget, active_actions),
         "recommendation": await recommended_load(db, user.id, today_d),

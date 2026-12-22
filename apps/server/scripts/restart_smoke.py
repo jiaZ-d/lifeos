@@ -51,6 +51,10 @@ def main():
                         client.headers["Authorization"] = f"Bearer {token}"
                         client.post("/api/goals", json={"title": "Restart goal"}).raise_for_status()
                         client.put("/api/llm/auto-review", json={"enabled": True}).raise_for_status()
+                        action = client.post("/api/actions", json={"title": "Read", "minutes": 25}).raise_for_status().json()
+                        path = f"/api/actions/{action['id']}"
+                        client.post(path + "/complete").raise_for_status()
+                        client.put(path + "/actual", json={"minutes": 31}).raise_for_status()
                         batch = client.post("/api/stats/backup-now").raise_for_status().json()
                         snapshot = root / "data/backups" / batch["files"][0]
                         saved_at = snapshot.stat().st_mtime_ns
@@ -59,6 +63,8 @@ def main():
                         assert client.get("/api/auth/me").raise_for_status().json()["username"] == credentials["username"]
                         assert client.get("/api/goals").raise_for_status().json()[0]["title"] == "Restart goal"
                         assert client.get("/api/llm/daily-summary").raise_for_status().json()["auto_ai_review"]
+                        totals = client.get("/api/stats/execution").raise_for_status().json()["totals"]
+                        assert totals["measured"] == 31 and totals["estimated"] == 25
                         db = sqlite3.connect(root / "data/lifeos.db")
                         try:
                             assert db.execute("PRAGMA integrity_check").fetchall() == [("ok",)]
@@ -84,7 +90,7 @@ def main():
             finally:
                 db.close()
             time.sleep(0.5)
-        print("PASS restart, SPA, session, goal, review preference, backup checkpoint and SQLite integrity")
+        print("PASS restart, SPA, session, goal, review preference, execution, backup checkpoint and SQLite integrity")
 
 
 if __name__ == "__main__":

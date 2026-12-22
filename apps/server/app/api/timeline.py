@@ -284,8 +284,8 @@ async def _collect_facts(db: AsyncSession, user: User, start: dt.date, end: dt.d
         await db.execute(
             select(Action).where(
                 Action.user_id == user.id,
-                Action.date >= start,
-                Action.date < end,
+                Action.done_at >= start,
+                Action.done_at < end,
                 Action.status == ActionStatus.done,
             )
         )
@@ -299,7 +299,9 @@ async def _collect_facts(db: AsyncSession, user: User, start: dt.date, end: dt.d
         # structured facts for the local (no-model) report
         "entries": entries_brief,
         "done_actions": len(actions),
-        "done_minutes": sum(a.minutes for a in actions),
+        "estimated_minutes": sum(a.minutes for a in actions),
+        "recorded_actions": sum(a.actual_minutes is not None for a in actions),
+        "actual_minutes": sum(a.actual_minutes or 0 for a in actions),
     }
 
 

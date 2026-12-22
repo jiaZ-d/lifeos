@@ -2,7 +2,7 @@ import React, { useEffect, useRef, useState } from 'react'
 import { Link } from 'react-router-dom'
 import { api } from '../api.js'
 import { Page } from '../components/Page.jsx'
-import { Icon } from '../components/Icon.jsx'
+import ExecutionReview from '../components/ExecutionReview.jsx'
 import { Stat } from '../components/Stat.jsx'
 import { EmptyState, Loading, Notice } from '../components/Feedback.jsx'
 import { chartColors, useChart } from '../lib/chart.js'
@@ -94,7 +94,8 @@ export default function Stats() {
   const none = !data.heatmap && !data.trend && !data.proc
 
   return (
-    <Page title="统计" desc="用热力图和趋势回顾这段时间的执行情况。周期报告在「时间轴」生成。">
+    <Page title="统计" desc="对照时间投入和目标进展，调整接下来的计划。">
+      <ExecutionReview />
       <Notice notice={notice} />
       {loading && <Loading label="正在加载统计…" />}
       {!loading && none && <div className="card">
