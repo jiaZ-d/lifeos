@@ -1036,3 +1036,31 @@ button.kb-note-open:hover:not(:disabled) { background: var(--card-soft); }
   .capture-options > label select { flex: 1; }
   .week-errors > div { font-size: var(--text-sm); }
 }
+
+/* 月度与季度回顾 */
+.decision-card { overflow-wrap: anywhere; font-variant-numeric: tabular-nums; }
+.decision-card .panel-soft { display: grid; gap: 10px; }
+.period-axis, button.period-select {
+  display: grid; grid-template-columns: 126px minmax(0, 1fr) 110px 90px; gap: 12px; align-items: center;
+  padding: 8px 12px; width: 100%; text-align: left;
+}
+.period-axis { color: var(--muted); font-size: var(--text-sm); }
+.period-axis > :nth-last-child(-n+2), .period-select > :nth-last-child(-n+2) { text-align: right; }
+button.period-select { background: transparent; color: var(--text); border: 1px solid transparent; }
+button.period-select[aria-pressed="true"], button.period-select:hover { background: var(--primary-weak); color: var(--primary); }
+button.period-select[aria-pressed="true"] { border-color: var(--primary); }
+.period-track, .period-track span { display: block; background: var(--border); height: 9px; border-radius: 6px; }
+.period-track span { background: var(--primary); }
+.period-track:empty { height: 0; background: transparent; border-top: 2px dashed var(--border); }
+.period-goal, .advice-row { display: grid; gap: 6px; border-top: 1px solid var(--border); padding-top: 12px; }
+.period-goal p { color: var(--warn); font-size: var(--text-sm); }
+.advice-row { grid-template-columns: minmax(0, 1fr) auto; }
+.advice-row small { grid-column: 1 / -1; }
+@media (max-width: 600px) {
+  .period-axis, button.period-select { grid-template-columns: 98px minmax(0, 1fr) 70px 55px; font-size: var(--text-sm); padding: 9px 4px; gap: 4px; }
+  .period-axis { font-size: 12px; }
+  .period-axis > :nth-child(2) { visibility: hidden; }
+  .decision-card .stat-grid { grid-template-columns: repeat(auto-fit, minmax(115px, 1fr)); }
+}
+.restore-progress, .restore-progress label { display: grid; gap: 6px; font-size: var(--text-sm); }
+.restore-progress progress { width: 100%; height: 8px; accent-color: var(--primary); }

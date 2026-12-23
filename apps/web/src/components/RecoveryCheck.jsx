@@ -1,4 +1,5 @@
 import React, { useState } from 'react'
+import RestoreProgress from './RestoreProgress.jsx'
 import { api } from '../api.js'
 
 const status = {
@@ -32,6 +33,7 @@ export default function RecoveryCheck({ busy, setBusy }) {
       <button type="button" disabled={busy} onClick={check}>{checking ? '正在演练恢复…' : '检查并生成恢复包'}</button>
     </div>
     <p className="muted">为当前账户创建副本，在临时库中恢复并核对数据关联、附件、笔记图片及成长值。通过后单独保存在本机，不覆盖自动备份。演练不会验证私密记录的 PIN。</p>
+    {checking && <RestoreProgress />}
     {error && <p role="alert">{error}</p>}
     {result && <div className="form-stack" role="status">
       <small className="muted">检查时间 {result.at.replace('T', ' ')}</small>

@@ -332,7 +332,8 @@ def run_flow(page: Page, base: str, root: Path):
     with page.expect_download() as download:
         btn('下载备份').click()
     assert download.value.path().stat().st_size > 0
-    btn('检查并生成恢复包').click()
+    with page.expect_request("**/api/stats/restore-progress"):
+        btn('检查并生成恢复包').click()
     expect(page.locator('.recovery-check')).to_contain_text('当前账户恢复演练通过')
     expect(page.locator('.recovery-check')).to_contain_text('文件与上次恢复演练通过的版本一致')
     with page.expect_download() as verified:
@@ -348,7 +349,9 @@ def run_flow(page: Page, base: str, root: Path):
     nav('设置')
     btn('数据备份').click()
     page.get_by_label('备份文件', exact=True).set_input_files(path)
-    btn('确认恢复').click()
+    expect(page.get_by_text('备份大小', exact=False)).to_contain_text('个附件与图片')
+    with page.expect_request("**/api/stats/restore-progress"):
+        btn('确认恢复').click()
     page.get_by_text('恢复完成。', exact=False).wait_for()
     nav('记录')
     expect(page.get_by_placeholder('记录内容…')).to_have_value('')
@@ -583,6 +586,25 @@ def run_flow(page: Page, base: str, root: Path):
     results.get_by_role('link', name='安排下周 →').click()
     expect(page.locator('.week-plan')).to_be_visible()
     print('PASS weekly plan review, time correction and next plan link')
+
+    nav('统计')
+    page.get_by_role('link', name='月度与季度回顾 →').click()
+    expect(page.locator('.period-select')).to_have_count(6)
+    expect(page.locator('.period-detail')).to_contain_text('阅读量')
+    btn('季度').click()
+    expect(page.locator('.period-select')).to_have_count(4)
+    page.set_viewport_size({"width": 390, "height": 844})
+    page.locator('.period-select').nth(1).click()
+    expect(page.locator('.period-select').nth(1)).to_have_attribute('aria-pressed', 'true')
+    expect(page.locator('.period-detail')).to_contain_text('完成待办')
+    assert page.evaluate("document.documentElement.scrollWidth <= window.innerWidth + 1")
+    btn('月度').click()
+    expect(page.locator('.period-select')).to_have_count(6)
+    expect(page.get_by_label('今日时间建议')).to_contain_text('已安排')
+    page.locator('.period-detail').get_by_role('link', name='阅读量', exact=True).click()
+    expect(page).to_have_url(base + '/goals?review=' + str(goal['id']))
+    expect(page.locator('.review-history')).to_be_visible()
+    print('PASS monthly and quarterly review, mobile period selection and decision link')
     assert not errors, errors
 
 

@@ -15,6 +15,36 @@ import httpx
 REPO = Path(__file__).resolve().parents[3]
 
 
+# Exits deliberately skip Python cleanup in a disposable child process.
+INTERRUPT = """
+import asyncio, os, sys
+from pathlib import Path
+from app import db
+from app.config import DATA_DIR, settings
+from app.services import backup, restore_files
+
+async def run():
+    assert DATA_DIR.resolve() == Path.cwd().parents[1] / "data"
+    before = sys.argv[2] == "before"
+    source = DATA_DIR / "backups" / sys.argv[1]
+    uploaded = source.with_name(".incoming-" + ("a" if before else "b") * 32 + ".upload")
+    uploaded.write_bytes(source.read_bytes())
+    original = restore_files.FileBatch.publish
+    async def publish(self, session):
+        await original(self, session)
+        assert self.targets
+        if before:
+            os._exit(73)
+    async def settled(*args):
+        os._exit(74)
+    restore_files.FileBatch.publish = publish
+    restore_files.settle = settled
+    async with db.SessionLocal() as session:
+        await backup.restore_snapshot(uploaded, session, 3 if before else 4, settings.files_dir / "knowledge")
+asyncio.run(run())
+"""
+
+
 def main():
     scratch = REPO / ".tmp-run"
     scratch.mkdir(exist_ok=True)
@@ -58,6 +88,14 @@ def main():
                         batch = client.post("/api/stats/backup-now").raise_for_status().json()
                         snapshot = root / "data/backups" / batch["files"][0]
                         saved_at = snapshot.stat().st_mtime_ns
+                        for username in ("sender", "before", "after"):
+                            who = client.post("/api/auth/register", json={**credentials, "username": username}).raise_for_status().json()
+                            if username == "sender":
+                                client.headers["Authorization"] = "Bearer " + who["token"]
+                                entry = client.post("/api/entries", json={"categories": ["work"]}).raise_for_status().json()
+                                client.post(f"/api/entries/{entry['id']}/attachments",
+                                            files={"file": ("proof.bin", b"restore proof")}).raise_for_status()
+                                package = client.post("/api/stats/export").raise_for_status().json()["file"]
                     else:
                         client.headers["Authorization"] = f"Bearer {token}"
                         assert client.get("/api/auth/me").raise_for_status().json()["username"] == credentials["username"]
@@ -71,11 +109,26 @@ def main():
                             assert db.execute("SELECT size FROM backup_checkpoints").fetchall() == [(snapshot.stat().st_size,)]
                             assert snapshot.stat().st_mtime_ns == saved_at
                             assert not db.execute("PRAGMA foreign_key_check").fetchall()
+                            assert not db.execute("SELECT token FROM restore_receipts").fetchall()
+                            assert not db.execute("SELECT id FROM entries WHERE user_id=3").fetchall()
+                            linked = db.execute("SELECT attachments FROM entries WHERE user_id=4").fetchone()[0]
+                            files = root / "data/files"
+                            assert (files / json.loads(linked)[0]).read_bytes() == b"restore proof"
+                            assert not list((files / "3").rglob("*.bin"))
+                            assert not list(files.glob(".restore-*"))
+                            assert not list(snapshot.parent.glob(".incoming-*.upload"))
+                            print("PASS process interruption before and after restore commit")
                         finally:
                             db.close()
             finally:
                 proc.terminate()
                 proc.wait(timeout=10)
+            if attempt == 0:
+                for phase, code in [("before", 73), ("after", 74)]:
+                    result = subprocess.run([sys.executable, "-c", INTERRUPT, package, phase],
+                                            cwd=server, env=env, timeout=20)
+                    assert result.returncode == code
+                assert len(list((root / "data/files").glob(".restore-*"))) == 2
         # Reopen after the worker exits, allowing Windows to release WAL handles.
         for retry in range(6):
             db = sqlite3.connect(root / "data/lifeos.db")

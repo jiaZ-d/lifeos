@@ -27,6 +27,13 @@ def utcnow() -> dt.datetime:
     return dt.datetime.now().astimezone()
 
 
+class RestoreReceipt(Base):
+    """Local crash recovery state, never part of a portable account backup."""
+    __tablename__ = "restore_receipts"
+
+    token: Mapped[str] = mapped_column(String(32), primary_key=True)
+
+
 class User(Base):
     __tablename__ = "users"
 

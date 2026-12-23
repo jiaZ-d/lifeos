@@ -1,5 +1,6 @@
 import React, { useEffect, useState } from 'react'
 import { Link } from 'react-router-dom'
+import EstimateErrors from './EstimateErrors.jsx'
 import { api } from '../api.js'
 import { Stat } from './Stat.jsx'
 import { Loading } from './Feedback.jsx'
@@ -44,10 +45,7 @@ export default function WeekResults({ revision, onTimeChange }) {
           </div>
           {data.samples ? <div className="panel-soft">
             <strong>每项平均相差多少分钟</strong>
-            <div className="week-errors">
-              {Object.entries({ base: '基础估时', suggested: '系统建议', confirmed: '确认计划' }).map(([key, name]) =>
-                <div key={key}><span className="muted">{name}</span><strong>{data.mae[key]} 分钟</strong></div>)}
-            </div>
+            <EstimateErrors mae={data.mae} />
             <small className="muted">三组都使用相同的 {data.samples} 项已完成且记录过用时的待办，取估时与实际用时之差的绝对值，再求平均。数值越小越准确。</small>
           </div> : <p className="muted">记录实际用时后，可比较基础估时、系统建议和最终确认的准确度。</p>}
           <details>

@@ -7,6 +7,7 @@ import { Icon } from '../components/Icon.jsx'
 import { Check, Field } from '../components/Field.jsx'
 import { Notice } from '../components/Feedback.jsx'
 import { Segmented } from '../components/Segmented.jsx'
+import RestoreProgress, { fileSize } from '../components/RestoreProgress.jsx'
 import RecoveryCheck from '../components/RecoveryCheck.jsx'
 import { GrowthSettings } from '../components/GrowthPicker.jsx'
 import { CATEGORIES } from '../lib/format.js'
@@ -64,6 +65,7 @@ export default function Settings() {
   const backupInput = useRef(null)
   const [backupBusy, setBackupBusy] = useState(false)
   const [backupNotice, setBackupNotice] = useState(null) // { text, error?, download? }
+  const [restoring, setRestoring] = useState(false)
   const [restore, setRestore] = useState(null)
   const [backupCfg, setBackupCfg] = useState(null)
   const [growthRevision, setGrowthRevision] = useState(0)
@@ -349,6 +351,7 @@ export default function Settings() {
       const form = new FormData()
       form.append('file', restore.file)
       const mode = restore.preview.version ? 'restore' : 'skip'
+      setRestoring(mode === 'restore')
       const result = await api.postForm(`/api/stats/import?conflict=${mode}`, form)
       setBackupNotice({ text: mode === 'restore'
         ? `恢复完成。已恢复 ${result.counts.entries || 0} 条记录、${result.counts.knowledge_notes || 0} 篇笔记、${result.files} 个文件。`
@@ -359,6 +362,7 @@ export default function Settings() {
     } catch (error) {
       setBackupNotice({ text: error.message, error: true })
     } finally {
+      setRestoring(false)
       setBackupBusy(false)
     }
   }
@@ -642,6 +646,10 @@ export default function Settings() {
             </div>
             {restore && <div className="panel-soft">
               <b>{restore.file.name}</b>
+              {restore.preview.version > 0 && <p className="muted">
+                备份大小 {fileSize(restore.file.size)} · {restore.preview.files} 个附件与图片，共 {fileSize(restore.preview.file_bytes)}。
+              </p>}
+              {restoring && <RestoreProgress />}
               {restore.preview.version === 1 && restore.preview.missing?.length > 0 &&
                 <p role="alert">旧版备份未包含完整的奖励、兑换、自定义成就或目标历史。恢复后可用余额可能偏高，请保留原实例。</p>}
               {restore.preview.version >= 2 && <p className="muted">

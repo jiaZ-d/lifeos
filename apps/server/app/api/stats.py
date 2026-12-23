@@ -7,7 +7,8 @@ import re
 import sqlite3
 import uuid
 from collections import defaultdict
-from contextlib import asynccontextmanager
+from typing import Literal
+from contextlib import asynccontextmanager, contextmanager
 
 from fastapi import APIRouter, Depends, File, HTTPException, Query, UploadFile
 from fastapi.responses import FileResponse
@@ -21,12 +22,18 @@ from ..auth import get_admin_user, get_current_user, get_current_user_or_cookie
 from ..config import DATA_DIR
 from ..db import get_db
 from ..models import Action, ActionStatus, Entry, EntryCategory, User
-from ..services import backup, entry_index, llm
+from ..services import backup, entry_index, llm, long_term
 from ..services.execution import execution_review
 from ..services.insights import review_impact
 from . import knowledge
 
 router = APIRouter(prefix="/api/stats", tags=["stats"])
+
+
+@router.get("/long-term")
+async def long_term_review(unit: Literal["month", "quarter"] = "month",
+                           user: User = Depends(get_current_user), db: AsyncSession = Depends(get_db)):
+    return await long_term.review(db, user.id, dt.date.today(), unit)
 
 
 @router.get("/review-impact")
@@ -262,11 +269,31 @@ def _export_target(uid):
     return BACKUP_DIR / f"lifeos-export-user{uid}-{stamp}-{uuid.uuid4().hex[:8]}.db"
 
 
+_progress: dict[int, dict] = {}
+
+
+@contextmanager
+def _operation(uid, stage):
+    if uid in _progress:
+        raise HTTPException(409, "本账户已有恢复或演练正在进行")
+    state = _progress[uid] = {"stage": stage}
+    try:
+        yield state
+    finally:
+        _progress.pop(uid, None)
+
+
+@router.get("/restore-progress")
+async def restore_progress(user: User = Depends(get_current_user)):
+    return _progress.get(user.id, {"stage": "idle"}).copy()
+
+
 @router.post("/recovery-check")
 async def recovery_check(user: User = Depends(get_current_user)):
     from ..services import backup_auto
 
-    return await backup_auto.recovery_check(_export_target(user.id), user.id, knowledge.KNOWLEDGE_DIR)
+    with _operation(user.id, "waiting") as state:
+        return await backup_auto.recovery_check(_export_target(user.id), user.id, knowledge.KNOWLEDGE_DIR, state)
 
 
 @router.post("/export")
@@ -301,7 +328,7 @@ async def preview_backup(file: UploadFile = File(...), user: User = Depends(get_
 
 @asynccontextmanager
 async def uploaded_snapshot(file: UploadFile):
-    target = BACKUP_DIR / f"import-{uuid.uuid4().hex}.db"
+    target = BACKUP_DIR / f".incoming-{uuid.uuid4().hex}.upload"
     try:
         with target.open("xb") as stream:
             size = 0
@@ -313,6 +340,8 @@ async def uploaded_snapshot(file: UploadFile):
         yield target
     except backup.BackupError as exc:
         raise HTTPException(400, str(exc)) from exc
+    except OSError as exc:
+        raise HTTPException(400, "无法写入恢复文件，请检查可用空间与文件冲突") from exc
     except (KeyError, IndexError, ValueError, TypeError, sqlite3.DatabaseError, IntegrityError) as exc:
         raise HTTPException(400, "备份格式不完整或数据关系无效") from exc
     finally:
@@ -330,7 +359,8 @@ async def import_backup(
         raise HTTPException(400, "无效的导入策略")
     async with uploaded_snapshot(file) as target:
         if conflict == "restore":
-            result = await backup.restore_snapshot(target, db, user.id, knowledge.KNOWLEDGE_DIR)
+            with _operation(user.id, "checking") as state:
+                result = await backup.restore_snapshot(target, db, user.id, knowledge.KNOWLEDGE_DIR, progress=state)
             return {"ok": True, **result}
         rows = backup.legacy_entries(target)
         imported = skipped = 0

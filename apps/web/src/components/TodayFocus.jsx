@@ -35,6 +35,9 @@ export default function TodayFocus({ data, retry }) {
         </div>)}
         {data.risk_count > data.focus.length && <small>还有 {data.risk_count - data.focus.length} 个目标需要关注。</small>}
       </>}
-    <div className="focus-footer"><Link to="/stats?view=week" className="inline-link">回顾周计划 →</Link></div>
+    <div className="focus-footer row">
+      <Link to="/stats?view=week" className="inline-link">回顾周计划 →</Link>
+      <Link to="/stats?view=long" className="inline-link">长期回顾 →</Link>
+    </div>
   </section>
 }

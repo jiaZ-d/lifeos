@@ -159,11 +159,11 @@ def _filename(uid: int, day: dt.date) -> str:
     return f"auto-user{uid}-{day:%Y%m%d}.db"
 
 
-def _export_verified(target, uid, knowledge_dir, database):
+def _export_verified(target, uid, knowledge_dir, database, progress=None):
     candidate = target.with_name(f"{uuid.uuid4().hex}.candidate")
     try:
         backup.export_snapshot(candidate, uid, knowledge_dir, database)
-        fingerprint = drill.verify(candidate, uid)
+        fingerprint = drill.verify(candidate, uid, None, progress)
         candidate.replace(target)
         return fingerprint
     finally:
@@ -186,7 +186,7 @@ def _failure(exc):
     return "备份或恢复演练失败，请检查服务日志"
 
 
-def _recovery_check(target, uid, knowledge_dir, database, checkpoint):
+def _recovery_check(target, uid, knowledge_dir, database, checkpoint, progress):
     # Report the automatic copy independently. Never overwrite it to fix a failed check.
     automatic = {"state": "none", "day": None}
     if checkpoint:
@@ -203,7 +203,8 @@ def _recovery_check(target, uid, knowledge_dir, database, checkpoint):
             automatic["state"] = "changed"
     result = {"automatic": automatic, "ok": False, "file": None}
     try:
-        _export_verified(target, uid, knowledge_dir, database)
+        progress["stage"] = "export"
+        _export_verified(target, uid, knowledge_dir, database, progress)
         with closing(backup._open_snapshot(target)) as conn:
             files = conn.execute("SELECT count(*) FROM backup_files").fetchone()[0]
         result.update(ok=True, file=target.name, size=target.stat().st_size, files=files,
@@ -215,13 +216,14 @@ def _recovery_check(target, uid, knowledge_dir, database, checkpoint):
     return result
 
 
-async def recovery_check(target, uid, knowledge_dir):
+async def recovery_check(target, uid, knowledge_dir, progress=None):
     """Build a separately downloadable, drill-tested account copy on request."""
     async with _batch_lock:
         database = await current_database_file()
         async with appdb.SessionLocal() as db:
             checkpoint = await db.get(BackupCheckpoint, uid)
-        return await asyncio.to_thread(_recovery_check, target, uid, knowledge_dir, database, checkpoint)
+        return await asyncio.to_thread(_recovery_check, target, uid, knowledge_dir, database, checkpoint,
+                                       progress if progress is not None else {})
 
 
 async def verify_checkpoint(uid: int) -> dict:

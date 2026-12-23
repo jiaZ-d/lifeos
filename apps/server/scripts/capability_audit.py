@@ -76,7 +76,7 @@ async def measure(client, uid):
         timings = {}
         for route in ["today", "entries", "goals", "board?dimension=goal", "growth",
                       "stats/heatmap", "stats/trend", "stats/execution?days=90", "stats/review-impact", "goals/next-week",
-                      "today/focus", "goals/weekly-results", "timeline?view=year"]:
+                      "today/focus", "goals/weekly-results", "stats/long-term?unit=quarter", "timeline?view=year"]:
             samples = []
             for _ in range(6):
                 start = time.perf_counter()

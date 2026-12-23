@@ -1,7 +1,10 @@
 """Portable per-account SQLite backups and versioned restore."""
 from __future__ import annotations
 
+import asyncio
 import json
+import logging
+import os
 import re
 import sqlite3
 import uuid
@@ -15,6 +18,9 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from ..config import settings
 from ..db import Base
+from . import restore_files
+
+CHUNK = 512 * 1024
 
 VERSION = 2
 V2_TABLES = ("rewards", "reward_redemptions", "custom_achievements", "goal_snapshots")
@@ -66,6 +72,22 @@ def _copy_rows(live: sqlite3.Connection, snapshot: sqlite3.Connection, table: st
     snapshot.executemany(f'INSERT INTO "{table}" VALUES ({placeholders})', rows)
 
 
+def _copy_file(snapshot, path, rel):
+    size = path.stat().st_size
+    if size > MAX_BYTES:
+        raise BackupError("备份超过 256 MiB，请先清理大附件")
+    row = snapshot.execute("INSERT OR IGNORE INTO backup_files VALUES (?, zeroblob(?))", (rel, size))
+    if not row.rowcount:
+        return
+    with path.open("rb") as source, snapshot.blobopen("backup_files", "content", row.lastrowid) as dest:
+        while chunk := source.read(CHUNK):
+            if dest.tell() + len(chunk) > size:
+                raise BackupError("备份时附件发生变化，请重试")
+            dest.write(chunk)
+        if dest.tell() != size:
+            raise BackupError("备份时附件发生变化，请重试")
+
+
 def export_snapshot(target: Path, user_id: int, knowledge_dir: Path, database: Path | None = None) -> None:
     # database 缺省取配置路径；自动备份会传入 PRAGMA database_list 解析出的实际文件
     # （不能从 engine.url 反推：Windows 反斜杠路径会被 SQLAlchemy 编码/改写）
@@ -105,11 +127,11 @@ def export_snapshot(target: Path, user_id: int, knowledge_dir: Path, database: P
                     if len(parts) != 3 or parts[:2] != [str(user_id), str(entry_id)]:
                         raise BackupError("记录附件位置无效")
                     path = settings.files_dir / str(user_id) / str(entry_id) / _filename(parts[2])
-                    snapshot.execute("INSERT OR IGNORE INTO backup_files VALUES (?, ?)", (rel, path.read_bytes()))
+                    _copy_file(snapshot, path, rel)
             for path in (knowledge_dir / str(user_id)).glob("*"):
                 if path.is_file() and not path.is_symlink():
                     rel = f"knowledge/{user_id}/{_filename(path.name)}"
-                    snapshot.execute("INSERT INTO backup_files VALUES (?, ?)", (rel, path.read_bytes()))
+                    _copy_file(snapshot, path, rel)
             snapshot.commit()
             if snapshot.execute("PRAGMA quick_check").fetchone()[0] != "ok":
                 raise BackupError("备份文件校验失败，保留原备份")
@@ -136,7 +158,10 @@ def inspect_snapshot(path: Path) -> dict:
         missing = [t for t in V2_TABLES if t not in tables]
         if version == VERSION and missing:
             raise BackupError("备份缺少成长或目标历史数据表")
-        return {"version": version, "counts": counts, "missing": missing}
+        files, size = (0, 0)
+        if version:
+            files, size = snapshot.execute("SELECT count(*), coalesce(sum(length(content)), 0) FROM backup_files").fetchone()
+        return {"version": version, "counts": counts, "missing": missing, "files": files, "file_bytes": size}
 
 
 def legacy_entries(path: Path) -> list[sqlite3.Row]:
@@ -145,8 +170,11 @@ def legacy_entries(path: Path) -> list[sqlite3.Row]:
 
 
 async def restore_snapshot(path: Path, db: AsyncSession, user_id: int, knowledge_dir: Path,
-                           *, files_dir: Path | None = None) -> dict:
-    files_dir = files_dir if files_dir is not None else settings.files_dir
+                           *, files_dir: Path | None = None, progress=None) -> dict:
+    files_dir = Path(files_dir if files_dir is not None else settings.files_dir).resolve()
+    knowledge_dir = knowledge_dir.resolve()
+    progress = progress if progress is not None else {}
+    progress.update(stage="checking")
     preview = inspect_snapshot(path)
     if preview["version"] not in (1, VERSION):
         raise BackupError("旧版备份只支持导入记录")
@@ -160,7 +188,9 @@ async def restore_snapshot(path: Path, db: AsyncSession, user_id: int, knowledge
             raise BackupError("完整恢复需要一个没有数据的新账户")
 
     ids: dict[str, dict[int, int]] = defaultdict(dict)
-    files_written: list[Path] = []
+    batch = restore_files.FileBatch(files_dir)
+    progress.update(stage="rows", rows=0, total_rows=sum(preview["counts"].values()),
+                    bytes=0, total_bytes=preview["file_bytes"], files=0, total_files=preview["files"])
     try:
         with closing(_open_snapshot(path)) as snapshot:
             owner = _source_user(snapshot)
@@ -220,6 +250,7 @@ async def restore_snapshot(path: Path, db: AsyncSession, user_id: int, knowledge
                         insert_row = text(f'INSERT INTO "{table}" ({column_sql}) '
                                           f'VALUES ({",".join(f":{k}" for k in values)})')
                     result = await db.execute(insert_row, values)
+                    progress["rows"] += 1
                     if "id" in row.keys():
                         ids[table][row["id"]] = result.lastrowid
                     if parent is not None:
@@ -231,7 +262,7 @@ async def restore_snapshot(path: Path, db: AsyncSession, user_id: int, knowledge
                             if len(parts) != 3 or parts[:2] != [str(owner), str(row["id"])]:
                                 raise BackupError("备份中的附件引用无效")
                             new_rel = f"{user_id}/{result.lastrowid}/{_filename(parts[2])}"
-                            _restore_file(snapshot, rel, files_dir / new_rel, files_written)
+                            await _restore_file(snapshot, rel, files_dir / new_rel, batch, progress)
                             rels.append(new_rel)
                         await db.execute(text("UPDATE entries SET attachments=:rels WHERE id=:id"),
                                          {"rels": json.dumps(rels), "id": result.lastrowid})
@@ -239,24 +270,40 @@ async def restore_snapshot(path: Path, db: AsyncSession, user_id: int, knowledge
                     await db.execute(text("UPDATE tasks SET parent_task_id=:parent WHERE id=:child"),
                                      {"parent": ids["tasks"][parent], "child": child})
             for old_name, new_name in image_names.items():
-                _restore_file(snapshot, f"knowledge/{owner}/{old_name}",
-                              knowledge_dir / str(user_id) / new_name, files_written)
+                await _restore_file(snapshot, f"knowledge/{owner}/{old_name}",
+                                    knowledge_dir / str(user_id) / new_name, batch, progress)
         from . import entry_index
+        progress["stage"] = "index"
         await entry_index.rebuild_account(db, user_id)
+        progress["stage"] = "commit"
+        await batch.publish(db)
         await db.commit()
     except BaseException:
         await db.rollback()
-        for restored in files_written:
-            restored.unlink(missing_ok=True)
         raise
-    return {**preview, "files": len(files_written)}
+    finally:
+        if batch.targets:
+            try:
+                await restore_files.settle(db, batch.folder)
+            except Exception:
+                logging.getLogger("lifeos.restore").exception("Deferred cleanup until restart")
+    return {**preview, "files": len(batch.targets)}
 
 
-def _restore_file(snapshot: sqlite3.Connection, rel: str, target: Path, written: list[Path]) -> None:
-    file = snapshot.execute("SELECT content FROM backup_files WHERE path=?", (rel,)).fetchone()
-    if file is None:
+async def _restore_file(snapshot, rel, target, batch, progress):
+    item = snapshot.execute("SELECT rowid FROM backup_files WHERE path=?", (rel,)).fetchone()
+    if item is None:
         raise BackupError("备份缺少附件文件")
-    target.parent.mkdir(parents=True, exist_ok=True)
-    with target.open("xb") as stream:
-        written.append(target)
-        stream.write(file[0])
+    progress["stage"] = "files"
+    with snapshot.blobopen("backup_files", "content", item[0], readonly=True) as source:
+        if progress["bytes"] + len(source) > MAX_BYTES:
+            raise BackupError("附件总大小超过恢复限制")
+        with batch.stage(target).open("xb") as stream:
+            while chunk := source.read(CHUNK):
+                stream.write(chunk)
+                progress["bytes"] += len(chunk)
+                await asyncio.sleep(0)
+            stream.flush()
+            os.fsync(stream.fileno())
+    progress["files"] += 1
+    progress["stage"] = "rows"

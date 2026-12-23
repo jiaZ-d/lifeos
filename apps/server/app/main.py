@@ -11,6 +11,8 @@ from fastapi.staticfiles import StaticFiles
 from fastapi.responses import FileResponse
 
 from .db import init_db
+from .config import settings
+from .services import restore_files
 from .api import auth as auth_router
 from .api import entries as entries_router
 from .api import growth as growth_router
@@ -33,6 +35,7 @@ DIST_DIR = Path(__file__).resolve().parent.parent.parent / "web" / "dist"
 async def lifespan(app: FastAPI):
     migrate_settings()
     await init_db()
+    await restore_files.recover(settings.files_dir, stats_router.BACKUP_DIR)
     scheduler = asyncio.create_task(daily_scheduler())
     try:
         yield
@@ -45,7 +48,7 @@ async def lifespan(app: FastAPI):
             await scheduler
 
 
-app = FastAPI(title="LifeOS", version="2.0.0", lifespan=lifespan)
+app = FastAPI(title="LifeOS", version="2.1.0", lifespan=lifespan)
 
 app.add_middleware(
     CORSMiddleware,
@@ -71,7 +74,7 @@ app.include_router(mcp_server.router)
 
 @app.get("/api/health")
 async def health():
-    return {"status": "ok", "app": "LifeOS", "version": "2.0.0"}
+    return {"status": "ok", "app": "LifeOS", "version": "2.1.0"}
 
 
 # Serve built frontend (single-port mode)
