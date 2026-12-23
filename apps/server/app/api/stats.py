@@ -23,9 +23,15 @@ from ..db import get_db
 from ..models import Action, ActionStatus, Entry, EntryCategory, User
 from ..services import backup, entry_index, llm
 from ..services.execution import execution_review
+from ..services.insights import review_impact
 from . import knowledge
 
 router = APIRouter(prefix="/api/stats", tags=["stats"])
+
+
+@router.get("/review-impact")
+async def impact(user: User = Depends(get_current_user), db: AsyncSession = Depends(get_db)):
+    return await review_impact(db, user.id, dt.date.today())
 
 
 @router.get("/execution")
@@ -251,10 +257,21 @@ async def run_local_backup(admin: User = Depends(get_admin_user)):
     return await backup_auto.run_nightly(knowledge.KNOWLEDGE_DIR, force=True)
 
 
+def _export_target(uid):
+    stamp = dt.datetime.now().strftime("%Y%m%d-%H%M%S")
+    return BACKUP_DIR / f"lifeos-export-user{uid}-{stamp}-{uuid.uuid4().hex[:8]}.db"
+
+
+@router.post("/recovery-check")
+async def recovery_check(user: User = Depends(get_current_user)):
+    from ..services import backup_auto
+
+    return await backup_auto.recovery_check(_export_target(user.id), user.id, knowledge.KNOWLEDGE_DIR)
+
+
 @router.post("/export")
 async def export_backup(user: User = Depends(get_current_user)):
-    stamp = dt.datetime.now().strftime("%Y%m%d-%H%M%S")
-    target = BACKUP_DIR / f"lifeos-export-user{user.id}-{stamp}-{uuid.uuid4().hex[:8]}.db"
+    target = _export_target(user.id)
     try:
         await run_in_threadpool(backup.export_snapshot, target, user.id, knowledge.KNOWLEDGE_DIR)
     except FileNotFoundError as exc:

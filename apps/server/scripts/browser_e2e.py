@@ -1,5 +1,8 @@
 """Run against a built frontend, disposable local FastAPI server and fresh Chrome profile."""
 import asyncio
+import json
+import sqlite3
+from contextlib import closing
 import os
 import shutil
 import socket
@@ -200,6 +203,7 @@ def run_flow(page: Page, base: str, root: Path):
 
     nav('统计')
     expect(page.locator('.chart canvas')).to_have_count(2)
+    expect(page.locator('.impact')).to_contain_text('1 项仍在观察中')
     analysis = page.get_by_role('region', name='执行分析')
     expect(analysis.locator('.stat-grid')).to_contain_text('26 分钟')
     for days in (7, 90):
@@ -327,8 +331,15 @@ def run_flow(page: Page, base: str, root: Path):
     print('PASS isolated backup replay and manual recheck')
     with page.expect_download() as download:
         btn('下载备份').click()
+    assert download.value.path().stat().st_size > 0
+    btn('检查并生成恢复包').click()
+    expect(page.locator('.recovery-check')).to_contain_text('当前账户恢复演练通过')
+    expect(page.locator('.recovery-check')).to_contain_text('文件与上次恢复演练通过的版本一致')
+    with page.expect_download() as verified:
+        page.get_by_role('link', name='下载已验证恢复包').click()
     path = root / 'sample.db'
-    download.value.save_as(path)
+    verified.value.save_as(path)
+    print('PASS personal recovery check and download')
     nav('记录')
     page.get_by_placeholder('记录内容…').fill('账号独立草稿')
     btn('退出登录').click()
@@ -449,6 +460,45 @@ def run_flow(page: Page, base: str, root: Path):
     expect(page.locator('.action-item', has_text='只写开头')).to_contain_text('已顺延 2 次')
     print('PASS resize repeatedly postponed action')
 
+    # Backdate sample records only inside this test's disposable database.
+    goal = page.request.post(base + "/api/goals", headers=headers, data={
+        "title": "阅读量", "tracking": "numeric", "target": 100}).json()
+    with closing(sqlite3.connect(root / "data/lifeos.db")) as conn:
+        owner = conn.execute("SELECT user_id FROM goals WHERE id=?", (goal["id"],)).fetchone()[0]
+        plan = json.dumps({"status": "active", "tracking": "numeric", "target": 100, "task_count": 0,
+                           "deadline": None, "unit": None})
+        for n in range(1, 5):
+            past = dt.date.fromisoformat(today) - dt.timedelta(weeks=n)
+            stamp = str(past) + " 12:00:00"
+            sample = conn.execute(
+                "INSERT INTO actions (user_id,goal_id,title,status,date,minutes,actual_minutes,original_minutes,"
+                "done_at,postpone_count,created_at,updated_at) VALUES (?,?,?,'done',?,15,30,15,?,0,?,?)",
+                (owner, goal["id"], "读书", str(past), stamp, stamp, stamp))
+            conn.execute("INSERT INTO goal_snapshots (user_id,goal_id,day,actual,plan,decision,action_id)"
+                         " VALUES (?,?,?,0,?,?,?)", (owner, goal["id"], str(past), plan,
+                                                     "accepted" if n == 4 else None, sample.lastrowid))
+        conn.commit()
+    page.set_viewport_size({"width": 1280, "height": 850})
+    nav('统计')
+    expect(page.locator('.impact')).to_contain_text('共 120 分钟')
+    page.locator('.impact summary').click()
+    expect(page.locator('.impact')).to_contain_text('按期完成 1 / 1 项')
+    page.set_viewport_size({"width": 390, "height": 820})
+    page.wait_for_function("document.documentElement.scrollWidth <= window.innerWidth + 1")
+    assert page.locator('.impact').evaluate("e => e.scrollWidth <= e.clientWidth + 1")
+    page.locator('.impact').get_by_role('link', name='阅读量 →').click()
+    page.locator('.review-week summary').click()
+    expect(page.locator('.week-plan')).to_contain_text('共 120 分钟')
+    btn('生成下周计划').click()
+    expect(page.get_by_label('阅读量的分钟数')).to_have_value('30')
+    expect(page.locator('.week-calibration')).to_contain_text('原估 15 分钟')
+    assert page.evaluate("document.documentElement.scrollWidth <= window.innerWidth + 1")
+    page.locator('.week-plan').get_by_role('button', name='取消').click()
+    page.get_by_label('根据近 8 周记录调整草案').uncheck()
+    expect(page.locator('.week-plan')).to_contain_text('按基础规则')
+    btn('生成下周计划').click()
+    expect(page.get_by_label('阅读量的分钟数')).to_have_value('15')
+    print('PASS mobile review outcomes, persistent effort and adaptive scheduling switch')
     assert not errors, errors
 
 

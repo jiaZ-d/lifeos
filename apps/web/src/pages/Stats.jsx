@@ -2,6 +2,7 @@ import React, { useEffect, useRef, useState } from 'react'
 import { Link } from 'react-router-dom'
 import { api } from '../api.js'
 import { Page } from '../components/Page.jsx'
+import ReviewImpact from '../components/ReviewImpact.jsx'
 import ExecutionReview from '../components/ExecutionReview.jsx'
 import { Stat } from '../components/Stat.jsx'
 import { EmptyState, Loading, Notice } from '../components/Feedback.jsx'
@@ -66,6 +67,7 @@ function Trend({ trend }) {
 }
 
 export default function Stats() {
+  const [revision, setRevision] = useState(0)
   const [data, setData] = useState({ heatmap: null, trend: null, proc: null })
   const [loading, setLoading] = useState(true)
   const [notice, setNotice] = useState(null) // { text, error? }
@@ -95,7 +97,8 @@ export default function Stats() {
 
   return (
     <Page title="统计" desc="对照时间投入和目标进展，调整接下来的计划。">
-      <ExecutionReview />
+      <ExecutionReview onTimeChange={() => setRevision(n => n + 1)} />
+      <ReviewImpact revision={revision} />
       <Notice notice={notice} />
       {loading && <Loading label="正在加载统计…" />}
       {!loading && none && <div className="card">

@@ -1,4 +1,4 @@
-"""Upgrade v1.5 through v1.7 databases and import their archives using disposable source copies."""
+"""Upgrade v1.5 through v1.8 databases and import their archives using disposable source copies."""
 import asyncio
 import os
 from pathlib import Path
@@ -9,7 +9,7 @@ import tempfile
 import zipfile
 
 ROOT = Path(__file__).resolve().parents[3]
-BASELINES = {"v1.5": "f476397", "v1.6": "303204a", "v1.7": "cf300d7"}
+BASELINES = {"v1.5": "f476397", "v1.6": "303204a", "v1.7": "cf300d7", "v1.8": "d177bc6"}
 
 
 async def exercise(root: Path, stage: str, version: str):
@@ -37,10 +37,14 @@ async def exercise(root: Path, stage: str, version: str):
             goal = await call("POST", "goals", json={"title": "Original", "tracking": "numeric", "target": 50})
             url = f"goals/{goal['id']}/review"
             review = await call("POST", url)
-            await call("POST", url + "/decision", json={
+            decision = await call("POST", url + "/decision", json={
                 "day": review["day"], "decision": "accepted", "title": "Original action",
             })
-            sync = await call("POST", "stats/backup-now" if version == "v1.7" else "stats/backup-sync")
+            if version == "v1.8":
+                path = f"actions/{decision['action_id']}"
+                await call("POST", path + "/complete")
+                await call("PUT", path + "/actual", json={"minutes": 27})
+            sync = await call("POST", "stats/backup-now" if version in ("v1.7", "v1.8") else "stats/backup-sync")
             assert not sync["errors"]
             shutil.copyfile(DATA_DIR / "backups" / sync["files"][0], root / "old.db")
         else:
@@ -63,7 +67,13 @@ async def exercise(root: Path, stage: str, version: str):
                 assert today["budget"]["limit"] is None
                 assert [a["title"] for a in today["actions"]] == ["Original action"]
                 action = today["actions"][0]
-                assert all(action[key] is None for key in ("original_date", "original_minutes", "actual_minutes"))
+                if version == "v1.8":
+                    assert action["original_date"] == action["date"]
+                    assert action["original_minutes"] == 15 and action["actual_minutes"] == 27
+                else:
+                    assert all(action[key] is None for key in ("original_date", "original_minutes", "actual_minutes"))
+                assert (await call("GET", "stats/review-impact"))["pending"] == 1
+                assert (await call("POST", "stats/recovery-check"))["ok"]
                 assert (await call("GET", "stats/execution"))["schedule"]["due"] == 0
                 goals = await call("GET", "goals")
                 assert len(goals) == 1 and goals[0]["title"] == "Original"

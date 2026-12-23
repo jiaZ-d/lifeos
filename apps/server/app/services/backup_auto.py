@@ -7,6 +7,7 @@ import json
 import logging
 import re
 import uuid
+from contextlib import closing
 from pathlib import Path
 
 from sqlalchemy import select
@@ -159,7 +160,7 @@ def _filename(uid: int, day: dt.date) -> str:
 
 
 def _export_verified(target, uid, knowledge_dir, database):
-    candidate = target.with_suffix(f".{uuid.uuid4().hex}.candidate")
+    candidate = target.with_name(f"{uuid.uuid4().hex}.candidate")
     try:
         backup.export_snapshot(candidate, uid, knowledge_dir, database)
         fingerprint = drill.verify(candidate, uid)
@@ -183,6 +184,44 @@ def _failure(exc):
     if isinstance(exc, FileNotFoundError):
         return "缺少备份或附件文件"
     return "备份或恢复演练失败，请检查服务日志"
+
+
+def _recovery_check(target, uid, knowledge_dir, database, checkpoint):
+    # Report the automatic copy independently. Never overwrite it to fix a failed check.
+    automatic = {"state": "none", "day": None}
+    if checkpoint:
+        automatic["day"] = checkpoint.day
+        path = backups_dir() / _filename(uid, checkpoint.day)
+        try:
+            if not checkpoint.digest or checkpoint.verify_error or not checkpoint.verified_at:
+                automatic["state"] = "failed"
+            elif path.is_symlink() or not path.is_file() or drill.digest(path) != checkpoint.digest:
+                automatic["state"] = "changed"
+            else:
+                automatic["state"] = "verified"
+        except OSError:
+            automatic["state"] = "changed"
+    result = {"automatic": automatic, "ok": False, "file": None}
+    try:
+        _export_verified(target, uid, knowledge_dir, database)
+        with closing(backup._open_snapshot(target)) as conn:
+            files = conn.execute("SELECT count(*) FROM backup_files").fetchone()[0]
+        result.update(ok=True, file=target.name, size=target.stat().st_size, files=files,
+                      counts=backup.inspect_snapshot(target)["counts"])
+    except Exception as exc:
+        log.exception("Recovery check failed for account %s", uid)
+        result["error"] = _failure(exc)
+    result["at"] = dt.datetime.now().isoformat(timespec="seconds")
+    return result
+
+
+async def recovery_check(target, uid, knowledge_dir):
+    """Build a separately downloadable, drill-tested account copy on request."""
+    async with _batch_lock:
+        database = await current_database_file()
+        async with appdb.SessionLocal() as db:
+            checkpoint = await db.get(BackupCheckpoint, uid)
+        return await asyncio.to_thread(_recovery_check, target, uid, knowledge_dir, database, checkpoint)
 
 
 async def verify_checkpoint(uid: int) -> dict:

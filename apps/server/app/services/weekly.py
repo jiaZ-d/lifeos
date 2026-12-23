@@ -6,6 +6,7 @@ from sqlalchemy import select, update
 
 from ..models import Action, ActionStatus, GoalSnapshot, User
 from . import planning, reviews
+from .adaptive import History
 from .progress import Progress
 
 
@@ -17,13 +18,15 @@ def next_monday(today):
     return today + dt.timedelta(days=7 - today.weekday())
 
 
-async def preview(db, uid, today):
+async def preview(db, uid, today, adaptive=True):
     start = next_monday(today)
     end = start + dt.timedelta(days=6)
     limit = await db.scalar(select(User.daily_budget).where(User.id == uid))
     load = await planning.recommended_load(db, uid, today)
     plan = await Progress.load(db, uid)
     goals = {g["id"]: g for g in await plan.goals(db, uid, today) if g["status"] == "active"}
+    evidence = await History.load(db, uid, today)
+    flat = await evidence.flat_goals(db, uid, goals, today)
     history = defaultdict(list)
     for key, value in await db.execute(select(GoalSnapshot.goal_id, GoalSnapshot.actual).where(
             GoalSnapshot.user_id == uid, GoalSnapshot.day >= today - dt.timedelta(days=7),
@@ -31,6 +34,9 @@ async def preview(db, uid, today):
         history[key].append(value)
 
     days = {start + dt.timedelta(days=i): {"count": 0, "used": 0} for i in range(7)}
+    for day, info in days.items():
+        info["capacity"] = evidence.weekday(day.weekday(), load["count"] or 1) if adaptive else {
+            "count": load["count"] or 1, "minutes": None, "days": 0, "recorded": 0}
     reserved, occupied, delayed = set(), set(), defaultdict(list)
     existing = []
     active = (await db.scalars(select(Action).where(
@@ -59,25 +65,29 @@ async def preview(db, uid, today):
     risks, options = [], []
     for gid, goal in goals.items():
         stagnant = reviews.stalled(goal, history[gid])
-        if stagnant or delayed[gid]:
+        if stagnant or delayed[gid] or gid in flat:
             risks.append({"goal_id": gid, "goal": goal["title"], "stalled": stagnant,
-                          "postponed": delayed[gid]})
+                          "effort": flat.get(gid), "postponed": delayed[gid]})
         if gid in reserved or (goal["column"] == "done" and goal["tracking"] != "habit"):
             continue
         task = choices.get(gid)
         if goal["tracking"] == "plan" and goal["task_count"] and not task:
             continue
+        base = planning.session_minutes(task) if task else 15
+        minutes, calibration = evidence.duration(gid, base) if adaptive else (base, None)
         if task:
-            title, minutes = "推进：" + task.title, planning.session_minutes(task)
+            title = "推进：" + task.title
+        elif goal["tracking"] == "plan":
+            # Keep editable minutes out of the title so later changes cannot contradict it.
+            title = f"为「{goal['title']}」列出并执行下一步"
         else:
             title = reviews.local_step({**goal, "next_task": None})
-            minutes = 15
         gap = goal["gap"] or 0
         reason = ("连续 7 天停滞" if stagnant else "多次顺延" if delayed[gid] else
                   f"落后 {-gap:g} 个百分点" if gap < 0 else "维持每周习惯" if goal["tracking"] == "habit"
                   else "推进下一步")
         options.append({"goal_id": gid, "goal": goal["title"], "task_id": task.id if task else None,
-                        "title": title[:256], "minutes": minutes, "reason": reason,
+                        "title": title[:256], "minutes": minutes, "reason": reason, "calibration": calibration,
                         "priority": (not stagnant, not delayed[gid], gap, goal["deadline"] or "9999", gid)})
 
     # Reserve space in this preview only. A light day is preferred to bunching everything on Monday.
@@ -85,27 +95,34 @@ async def preview(db, uid, today):
     allocations = {date: info.copy() for date, info in days.items()}
     for item in sorted(options, key=lambda row: row["priority"]):
         fits = [date for date, info in allocations.items()
-                if info["count"] < (load["count"] or 1)
+                if info["count"] < info["capacity"]["count"]
                 and (limit is None or info["used"] + item["minutes"] <= limit)]
         if not fits:
             continue
-        date = min(fits, key=lambda d: (allocations[d]["count"], allocations[d]["used"], d))
+
+        def preference(day):
+            info = allocations[day]
+            typical = info["capacity"]["minutes"]
+            over = max(0, info["used"] + item["minutes"] - typical) if typical is not None else 0
+            return over, info["count"], typical is None, info["used"], day
+
+        date = min(fits, key=preference)
         allocations[date]["count"] += 1
         allocations[date]["used"] += item["minutes"]
         item.pop("priority")
         suggestions.append({**item, "date": date})
-    return {"start": start, "end": end, "limit": limit, "load": load,
+    return {"adaptive": adaptive, "start": start, "end": end, "limit": limit, "load": load,
             "days": [{"date": date, **info} for date, info in days.items()],
             "existing": existing, "risks": risks, "skipped": len(options) - len(suggestions),
             "suggestions": sorted(suggestions, key=lambda item: item["date"])}
 
 
-async def confirm(db, uid, today, start, items):
+async def confirm(db, uid, today, start, items, adaptive=True):
     if start != next_monday(today):
         raise PlanConflict("周次已变化，请重新生成下周计划")
     # Serialize confirmations and concurrent additions before rechecking all selections.
     await db.execute(update(User).where(User.id == uid).values(daily_budget=User.daily_budget))
-    plan = await preview(db, uid, today)
+    plan = await preview(db, uid, today, adaptive)
     offered = {s["goal_id"]: s for s in plan["suggestions"]}
     used = {d["date"]: d["used"] for d in plan["days"]}
     pending = []

@@ -12,6 +12,7 @@ from sqlalchemy.dialects.sqlite import insert as sqlite_insert
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from ..models import Action, ActionStatus, AutoPlanLog, Granularity, Task, TaskStatus, User
+from .adaptive import History
 from .progress import Progress
 
 AUTO_PLAN_TIME = dt.time(2)
@@ -120,11 +121,16 @@ async def preview(db: AsyncSession, user_id: int, day: dt.date) -> dict:
     plan = await Progress.load(db, user_id)
     goals = {g["id"]: g for g in await plan.goals(db, user_id, day)}
     candidates = ranked_tasks(plan, goals)
+    history = await History.load(db, user_id, day) if candidates else None
+    estimates = {}
     selected, skipped = [], 0
     for t in candidates:
         if t.id in existing or t.id in reserved:
             continue
-        minutes = session_minutes(t)
+        key = (t.goal_id, session_minutes(t))
+        if key not in estimates:
+            estimates[key] = history.duration(*key)
+        minutes, calibration = estimates[key]
         if remaining is not None:
             if minutes > remaining:
                 skipped += 1
@@ -137,7 +143,9 @@ async def preview(db: AsyncSession, user_id: int, day: dt.date) -> dict:
             reasons.append(f"{t.due_date:%m-%d} 截止")
         if t.priority == 1:
             reasons.append("高优先级")
-        selected.append({"task_id": t.id, "title": t.title, "minutes": minutes,
+        if calibration:
+            reasons.append(f"参考同目标 {calibration['days']} 天记录，原估 {calibration['base']} 分钟")
+        selected.append({"calibration": calibration, "task_id": t.id, "title": t.title, "minutes": minutes,
                          "reason": " · ".join(reasons)})
         if len(selected) == 5:
             break
@@ -164,6 +172,8 @@ async def _plan_actions(db: AsyncSession, user: User, manual: bool, today: dt.da
         # Don't hold a SQLite write lock while awaiting the model.
         initial = await preview(db, user.id, today)
         for slot in initial["candidates"]:
+            if slot["calibration"]:
+                continue  # Use the same local duration and title as the preview.
             try:
                 actions = await llm_svc.generate_actions(db, slot["title"], None)
             except llm_svc.LLMUnavailable:
@@ -185,7 +195,10 @@ async def _plan_actions(db: AsyncSession, user: User, manual: bool, today: dt.da
         first = suggestions.get((slot["task_id"], slot["title"]), {})
         duration = first.get("minutes")
         valid = type(duration) is int and 0 < duration <= 240 and first.get("title")
-        if not valid or (selection["budget"]["limit"] is not None and duration > slot["minutes"]):
+        if slot["calibration"]:
+            duration = slot["minutes"]
+            title = "推进：" + slot["title"]
+        elif not valid or (selection["budget"]["limit"] is not None and duration > slot["minutes"]):
             duration = slot["minutes"]
             title = "推进：" + slot["title"]
             degraded = True

@@ -66,6 +66,9 @@ export default function PlanBudget({ budget, recommendation, busy, run }) {
       <small className="muted">留空不限，填 0 暂停新增排程。已完成和未完成待办都占用预算，未计时的 {budget.untimed} 项不扣分钟。手动添加不受限。</small>
       {error && <small role="alert">{error}</small>}
       {selection && !dirty && <div className="panel-soft">
+        {selection.candidates.some(item => item.calibration) && <small className="muted">
+          同目标相近待办在近 8 周有至少 3 天用时记录时，按每日用时中位数校准。校准后为原估的 0.5 至 2 倍。
+        </small>}
         <strong>可加入今日 · {selection.candidates.length} 项</strong>
         {selection.candidates.map(item => <div className="row" key={item.task_id}>
           <div className="grow">{item.title}<br /><small className="muted">{item.reason}</small></div>

@@ -1,4 +1,5 @@
 import React, { useEffect, useState } from 'react'
+import { Check } from './Field.jsx'
 import { api } from '../api.js'
 
 const url = '/api/goals/next-week'
@@ -10,17 +11,18 @@ export default function WeeklyPlan({ week, reload, onSelect }) {
   const [busy, setBusy] = useState(false)
   const [message, setMessage] = useState('')
   const [error, setError] = useState('')
+  const [adaptive, setAdaptive] = useState(true)
   const [revision, setRevision] = useState(0)
 
   useEffect(() => {
     let active = true
     setError('')
     setPlan(null)
-    api.get(url).then(result => {
+    api.get(url + '?adaptive=' + adaptive).then(result => {
       if (active) setPlan(result)
     }).catch(e => { if (active) setError(e.message) })
     return () => { active = false }
-  }, [week, revision])
+  }, [week, revision, adaptive])
 
   function edit(id, patch) {
     setItems(current => current.map(item => item.goal_id === id ? { ...item, ...patch } : item))
@@ -42,7 +44,7 @@ export default function WeeklyPlan({ week, reload, onSelect }) {
     setError('')
     try {
       const result = await api.post(url, {
-        start: plan.start,
+        start: plan.start, adaptive: plan.adaptive,
         items: selected.map(({ goal_id, task_id, title, date, minutes }) =>
           ({ goal_id, task_id, title: title.trim(), date, minutes: Number(minutes) })),
       })
@@ -66,6 +68,7 @@ export default function WeeklyPlan({ week, reload, onSelect }) {
     {plan && <>
       {plan.risks.map(risk => <div key={risk.goal_id} className="week-risk">
         <button type="button" className="text-button" onClick={() => onSelect(risk.goal_id)}>{risk.goal}</button>
+        {risk.effort && <p>近 4 周有 {risk.effort.weeks} 周记录了用时，共 {risk.effort.minutes} 分钟，周进度变化不足 1 个百分点。可先核对进度，再调整下一步。</p>}
         {risk.stalled && <span>连续 7 天没有进展，建议缩小下一步或调整期限。</span>}
         {risk.postponed.map((a, index) => <div key={index}>「{a.title}」已顺延 {a.times} 次。可在「今日」缩小这一步。</div>)}
       </div>)}
@@ -73,18 +76,32 @@ export default function WeeklyPlan({ week, reload, onSelect }) {
         <h3>下周计划 · {plan.start.slice(5)} 至 {plan.end.slice(5)}</h3>
         {!items && plan.suggestions.length > 0 && <button type="button" disabled={busy} onClick={() => {
           setMessage('')
-          setItems(plan.suggestions.map(item => ({ ...item, selected: true })))
+          setItems(plan.suggestions.map(item => ({ ...item, suggested: item.minutes, selected: true })))
         }}>生成下周计划</button>}
       </div>
-      <small className="muted">{plan.load.count ? `根据近期完成量，每天建议 ${plan.load.count} 项。` : '历史样本不足，先按每天 1 项建议。'}
-        每个目标最多新增一步，优先处理停滞、顺延和落后的目标。{plan.limit == null ? '未设时间上限。' : `每日预算 ${plan.limit} 分钟。`}确认前不会写入待办。</small>
+      <Check label="根据近 8 周记录调整草案" checked={adaptive} disabled={busy || !!items}
+        onChange={e => { setAdaptive(e.target.checked); setMessage('') }} />
+      <small className="muted">
+        {adaptive && '同一星期几有至少 3 个完成日时，按当天完成量建议项数。记录完整的日期满 3 天后，优先安排在用时充足的日子。'}
+        {adaptive ? '样本不足时' : '按基础规则'}每天建议 {plan.load.count || 1} 项。
+        {plan.limit == null ? '未设时间上限。' : '每日预算 ' + plan.limit + ' 分钟。'}
+        每个目标最多新增一步，确认前不会写入待办。
+      </small>
       <div className="week-days">
         {days.map(day => <div key={day.date} className={day.over ? 'is-over' : ''}>
           <small>{day.label} · {day.date.slice(5)}</small>
           <strong>{day.count} 项</strong>
           <small>{day.minutes} 分钟</small>
+          {adaptive && <small className="day-capacity">建议 {day.capacity.count} 项
+            {day.capacity.minutes != null && ' · 约 ' + day.capacity.minutes + ' 分钟'}</small>}
         </div>)}
       </div>
+      {adaptive && days.some(d => d.capacity.days >= 3) && <details className="week-evidence">
+        <summary>查看建议依据</summary>
+        {days.filter(d => d.capacity.days >= 3).map(d => <p key={d.date}>{d.label}有 {d.capacity.days} 个完成日，
+          其中 {d.capacity.recorded} 天完整记录了用时。</p>)}
+        <p>项数和用时都取中位数。用时仅供参考，手动设置的预算仍是上限。</p>
+      </details>}
       {plan.existing.length > 0 && <div className="week-existing">
         <strong>已有安排</strong>
         {plan.existing.map((item, i) => <div key={i}>{item.date.slice(5)} · {item.title} · {item.minutes ? item.minutes + ' 分钟' : '未计时'}</div>)}
@@ -96,6 +113,10 @@ export default function WeeklyPlan({ week, reload, onSelect }) {
           <label className="week-choice"><input type="checkbox" disabled={busy} checked={item.selected}
             onChange={e => edit(item.goal_id, { selected: e.target.checked })} />
             <strong>{item.goal}</strong><small className="muted">{item.reason}</small></label>
+          {item.calibration && <small className="muted week-calibration">
+            原估 {item.calibration.base} 分钟，同目标 {item.calibration.days} 天的相近任务通常用时 {item.calibration.typical} 分钟。
+            建议 {item.suggested} 分钟，最多调整到原估的两倍，最少保留一半。
+          </small>}
           <input aria-label={item.goal + '的待办'} disabled={!item.selected || busy} value={item.title}
             required maxLength={256} onChange={e => edit(item.goal_id, { title: e.target.value })} />
           <select aria-label={item.goal + '的日期'} disabled={!item.selected || busy} value={item.date}

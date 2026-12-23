@@ -68,29 +68,8 @@ def follow_up(rows, today):
         if end > today:
             pending += 1
             continue
-        if status is None:
-            result = "deleted"
-        elif status == "done" and done_at:
-            result = "done" if row.day <= done_at.date() < end else "late"
-        else:
-            result = "unknown" if status == "done" else "unfinished"
-        completed += result == "done"
-        start = row.decision_context or {}
-        plan = start.get("plan", row.plan)
-        actual = start.get("actual", row.actual)
-        expected = start.get("expected", row.expected)
-        after = by_day.get(end)
-        item = {"day": row.day, "end": end, "title": row.suggestion,
-                "source": start.get("source", "unknown"), "baseline": "decision" if start else "snapshot",
-                "result": result, "change": None, "gap_change": None, "reason": None}
-        if not after:
-            item["reason"] = "missing"
-        elif any(plan.get(key) != after.plan.get(key) for key in ("tracking", "unit", "target", "deadline")):
-            item["reason"] = "changed"
-        else:
-            item["change"] = round(after.actual - actual, 1)
-            if expected is not None and after.expected is not None:
-                item["gap_change"] = round(item["change"] - (after.expected - expected), 1)
+        item = outcome(row, status, done_at, by_day.get(end))
+        completed += item["result"] == "done"
         outcomes.append(item)
     return {"items": outcomes, "pending": pending, "completed": completed,
             "rate": round(100 * completed / len(outcomes), 1) if outcomes else None}
@@ -101,3 +80,31 @@ def stalled(goal, observations):
     return (goal["tracking"] != "habit" and goal["status"] == "active"
             and goal["progress"] < 1 and len(observations) == 7
             and all(n == round(goal["progress"] * 100, 1) for n in observations))
+
+
+def outcome(row, status, done_at, after):
+    """Compare one accepted decision with its exact D+7 observation."""
+    end = row.day + dt.timedelta(days=7)
+    if status is None:
+        result = "deleted"
+    elif status == "done" and done_at:
+        result = "done" if row.day <= done_at.date() < end else "late"
+    else:
+        result = "unknown" if status == "done" else "unfinished"
+    start = row.decision_context or {}
+    plan = start.get("plan", row.plan)
+    actual = start.get("actual", row.actual)
+    expected = start.get("expected", row.expected)
+    item = {"day": row.day, "end": end, "title": row.suggestion,
+            "source": start.get("source", "unknown"), "baseline": "decision" if start else "snapshot",
+            "result": result, "change": None, "gap_change": None, "reason": None}
+    if not after:
+        item["reason"] = "missing"
+    elif any(plan.get(key) != after.plan.get(key) for key in ("tracking", "unit", "target", "deadline")):
+        item["reason"] = "changed"
+    else:
+        item["change"] = round(after.actual - actual, 1)
+        if expected is not None and after.expected is not None:
+            item["gap_change"] = round(item["change"] - (after.expected - expected), 1)
+    item["tracking"] = plan.get("tracking", "unknown")
+    return item

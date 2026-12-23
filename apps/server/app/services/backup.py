@@ -70,7 +70,8 @@ def export_snapshot(target: Path, user_id: int, knowledge_dir: Path, database: P
     # （不能从 engine.url 反推：Windows 反斜杠路径会被 SQLAlchemy 编码/改写）
     if database is None:
         database = Path(settings.database_url.removeprefix("sqlite+aiosqlite:///"))
-    temporary = target.with_suffix(f".{uuid.uuid4().hex}.partial")
+    # Keep SQLite and its journal below Windows path limits even for nested verified exports.
+    temporary = target.with_name(f"{uuid.uuid4().hex}.partial")
     try:
         with closing(_open_snapshot(database)) as live, closing(sqlite3.connect(temporary)) as snapshot:
             live.execute("BEGIN")

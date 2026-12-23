@@ -56,20 +56,21 @@ class WeekItem(BaseModel):
 
 
 class WeekSelection(BaseModel):
+    adaptive: bool = True
     start: dt.date
     items: list[WeekItem] = Field(min_length=1, max_length=35)
 
 
 @router.get("/next-week")
-async def next_week(user: User = Depends(get_current_user), db: AsyncSession = Depends(get_db)):
-    return await weekly.preview(db, user.id, dt.date.today())
+async def next_week(adaptive: bool = True, user: User = Depends(get_current_user), db: AsyncSession = Depends(get_db)):
+    return await weekly.preview(db, user.id, dt.date.today(), adaptive)
 
 
 @router.post("/next-week")
 async def confirm_week(body: WeekSelection, user: User = Depends(get_current_user),
                        db: AsyncSession = Depends(get_db)):
     try:
-        return await weekly.confirm(db, user.id, dt.date.today(), body.start, body.items)
+        return await weekly.confirm(db, user.id, dt.date.today(), body.start, body.items, body.adaptive)
     except weekly.PlanConflict as exc:
         raise HTTPException(409, str(exc)) from exc
 

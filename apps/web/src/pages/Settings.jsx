@@ -7,6 +7,7 @@ import { Icon } from '../components/Icon.jsx'
 import { Check, Field } from '../components/Field.jsx'
 import { Notice } from '../components/Feedback.jsx'
 import { Segmented } from '../components/Segmented.jsx'
+import RecoveryCheck from '../components/RecoveryCheck.jsx'
 import { GrowthSettings } from '../components/GrowthPicker.jsx'
 import { CATEGORIES } from '../lib/format.js'
 
@@ -658,6 +659,7 @@ export default function Settings() {
             <Notice notice={backupNotice}>
               {backupNotice?.download && <> <a href={backupNotice.download} download className="inline-link">重新下载</a></>}
             </Notice>
+            <RecoveryCheck key={growthRevision} busy={backupBusy} setBusy={setBackupBusy} />
             {isAdmin && backupCfg && <>
               <h3 className="sub-heading">自动备份</h3>
               <Check label="每天 02:30 自动备份全部账户（每个账户保留最近 14 份）"

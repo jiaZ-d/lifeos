@@ -6,7 +6,6 @@ import types
 
 import pytest
 from asgi_lifespan import LifespanManager
-from httpx import ASGITransport, AsyncClient
 from sqlalchemy import update
 from sqlalchemy.ext.asyncio import async_sessionmaker, create_async_engine
 
@@ -18,43 +17,7 @@ from app.main import app, run_daily_jobs
 from app.models import Action, Entry, Goal, GoalSnapshot
 from app.services import llm
 
-
-@pytest.fixture
-async def acceptance_client(tmp_path, monkeypatch):
-    path = tmp_path / "acceptance.sqlite3"
-    files = tmp_path / "files"
-    backups = tmp_path / "backups"
-    backups.mkdir()
-    url = f"sqlite+aiosqlite:///{path}"
-    engine = create_async_engine(url)
-    monkeypatch.setattr(database, "engine", engine)
-    monkeypatch.setattr(database, "SessionLocal", async_sessionmaker(engine, expire_on_commit=False))
-    monkeypatch.setattr(settings, "database_url", url)
-    monkeypatch.setattr(settings, "files_dir", files)
-    monkeypatch.setattr(knowledge, "KNOWLEDGE_DIR", files / "knowledge")
-    monkeypatch.setattr(stats, "BACKUP_DIR", backups)
-    async with LifespanManager(app):
-        async with AsyncClient(transport=ASGITransport(app=app), base_url="http://test") as client:
-            yield client
-    await engine.dispose()
-
-
-async def register(client, name):
-    response = await client.post("/api/auth/register", json={"username": name, "password": "Acceptance-pass-123"})
-    response.raise_for_status()
-    return {"Authorization": f"Bearer {response.json()['token']}"}
-
-
-async def post(client, headers, path, **kwargs):
-    response = await client.post(path, headers=headers, **kwargs)
-    assert response.is_success, response.text
-    return response.json()
-
-
-async def get(client, headers, path):
-    response = await client.get(path, headers=headers)
-    assert response.is_success, response.text
-    return response.json()
+from .acceptance import acceptance_client, get, post, register
 
 
 async def test_projection_respects_consent_and_isolates_cache(acceptance_client, monkeypatch):

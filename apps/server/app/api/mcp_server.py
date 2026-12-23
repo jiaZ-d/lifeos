@@ -23,7 +23,7 @@ from ..models import Action, ActionStatus, ApiToken, McpAuditLog, User
 router = APIRouter()
 
 PROTOCOL_VERSION = "2025-06-18"
-SERVER_INFO = {"name": "LifeOS", "version": "1.8.0"}
+SERVER_INFO = {"name": "LifeOS", "version": "1.9.0"}
 
 UNAUTH_MESSAGE = "未授权：请在 MCP 客户端配置 LifeOS 的登录令牌（Bearer token）"
 

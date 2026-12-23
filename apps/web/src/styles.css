@@ -440,6 +440,8 @@ button.disclosure:hover:not(:disabled) { background: var(--bg-soft); }
 .md input[type='checkbox'] { margin-right: 6px; vertical-align: middle; }
 
 .chart { width: 100%; }
+/* Keep the canvas wrapper within the card while ECharts handles a viewport resize. */
+.chart > div:first-child { max-width: 100%; }
 .heatmap-scroll { overflow-x: auto; }
 .heatmap-scroll .chart { min-width: 564px; }
 
@@ -986,3 +988,14 @@ button.kb-note-open:hover:not(:disabled) { background: var(--card-soft); }
   .action-item.done .action-check { flex-basis: 130px; }
   .execution .segmented button { padding-inline: 10px; }
 }
+
+/* 自适应周计划与复盘 */
+.week-calibration { grid-column: 1 / -1; }
+.week-days .day-capacity { border-top: 1px solid var(--border); padding-top: 4px; }
+.week-evidence, .impact-group { font-size: var(--text-sm); }
+.week-evidence summary, .impact summary { cursor: pointer; color: var(--primary); font-weight: 600; }
+.week-evidence p { margin-top: 5px; }
+.impact, .recovery-check { overflow-wrap: anywhere; }
+.impact-groups { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(100%, 230px), 1fr)); gap: 16px; margin-top: 12px; }
+.impact-group h3, .recovery-check h3 { font-size: var(--text-md); }
+.impact-group > div { padding: 8px 0; border-top: 1px solid var(--border); margin-top: 5px; }
