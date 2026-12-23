@@ -361,7 +361,9 @@ async def decompose_task(
             degraded = True
         for item in plan[:months]:
             offset = int(item.get("month_offset") or len(created) + 1)
-            month_date = start.replace(day=1) + dt.timedelta(days=30 * (offset - 1))
+            # The plan uses one-based calendar months, including the current month.
+            years, month = divmod(start.month - 1 + offset - 1, 12)
+            month_date = dt.date(start.year + years, month + 1, 1)
             ct = Task(
                 user_id=user.id, goal_id=t.goal_id, parent_task_id=t.id,
                 granularity=Granularity.month,

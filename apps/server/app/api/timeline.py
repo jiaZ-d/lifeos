@@ -332,7 +332,9 @@ async def generate_report(
     label = {"week": "周报", "month": "月报", "year": "年报"}[body.period_type]
     system = (
         f"你是个人助理。基于用户的记录事实,写一份{label},Markdown 格式,包含:概述、"
-        "按分类的要点、亮点与不足、下期建议。只输出 JSON:{\"report\":str}。"
+        "按分类的要点、亮点与不足、下期建议。输入仅包含用户允许分析的记录，摘录可能不完整。"
+        "不要根据缺失记录推断用户的活跃度、习惯或其他领域的投入。样本不足时说明局限，"
+        "只对已记录的事项给出可核对的下一步。只输出 JSON:{\"report\":str}。"
     )
     user_msg = f"周期:{facts['period']}\n分类统计:{facts['category_counts']}\n记录数:{facts['total_entries']}\n记录摘录:\n{facts['sample'] or '(该周期无记录)'}"
     try:

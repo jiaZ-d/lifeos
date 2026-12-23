@@ -1,4 +1,5 @@
 """Tests for: horizon projections, goal suggestions + apply, task decompose."""
+import datetime as dt
 import uuid
 from pathlib import Path
 
@@ -78,6 +79,19 @@ async def test_suggest_and_apply_goal(client):
     # year->month chain exists (degraded path builds year level; with LLM absent only
     # first level + template; month exists only if year produced children via LLM).
     assert all(t["goal_id"] for t in tasks if t["goal_id"] is not None)
+
+
+async def test_month_plan_uses_calendar_months(client):
+    auth = await _auth(client)
+    expected = [dt.date.today().replace(day=1)]
+    for _ in range(11):
+        expected.append((expected[-1] + dt.timedelta(days=32)).replace(day=1))
+    task = (await client.post("/api/tasks", json={
+        "title": "跨月计划", "granularity": "year", "due_date": str(expected[-1]),
+    }, headers=auth)).json()
+    response = await client.post(f"/api/tasks/{task['id']}/decompose", json={}, headers=auth)
+    assert response.is_success and response.json()["degraded"]
+    assert [child["due_date"] for child in response.json()["children"]] == [str(d) for d in expected]
 
 
 async def test_decompose_task_progressive(client):

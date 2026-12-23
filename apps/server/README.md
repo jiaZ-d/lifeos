@@ -46,6 +46,25 @@ try {
 }
 ```
 
+### 真实模型验收
+
+`app/tests/test_llm_real.py` 的 6 组测试会调用当前配置的真实模型并消耗额度。默认测试仍会排除这些用例。需要测真实模型时，先按上面的隔离步骤创建 `$testServer` 和 `$python`，再从仓库根目录执行以下命令。测试通过路径读取原配置，密钥不写入隔离目录。传给模型的内容来自合成账户。后台定时器暂停，由用例按设置时间直接触发调度任务。
+
+```powershell
+$previous = $env:LIFEOS_TEST_LLM_CONFIG
+$env:LIFEOS_TEST_LLM_CONFIG = (Resolve-Path -LiteralPath 'config/llm_config.json').Path
+Push-Location $testServer
+try {
+    & $python -m pytest -q -s -m llm_real --tb=line --show-capture=no app/tests/test_llm_real.py
+    if ($LASTEXITCODE -ne 0) { throw "真实模型测试退出码 $LASTEXITCODE" }
+} finally {
+    Pop-Location
+    $env:LIFEOS_TEST_LLM_CONFIG = $previous
+}
+```
+
+检查输出中 6 组均为通过。没有配置密钥时会跳过，不能计为通过。每次完整运行通常需要 10 次真实生成，接口重试可能增加调用次数。连接测试会检查首次生成与第二次缓存命中，其他流程会校验生成来源和结果结构。模型每次输出可能不同，建议另行抽查事实和建议是否符合输入。
+
 ### 浏览器验收
 
 已安装 Chrome 且后端虚拟环境可用时，可以从仓库根目录执行自动验收。首次运行需安装 Python 版 Playwright。脚本使用独立的 Chrome 会话、随机回环端口和 `.tmp-run` 下的临时目录，退出时自动清理。运行前请移除当前终端中的 `LIFEOS_*` 环境变量。
