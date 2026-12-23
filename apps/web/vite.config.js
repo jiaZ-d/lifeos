@@ -16,6 +16,7 @@ export default defineConfig({
           react: ['react', 'react-dom', 'react-router-dom'],
           markdown: ['marked', 'dompurify'],
           vditor: ['vditor'],
+          zrender: ['zrender'],
         },
       },
     },

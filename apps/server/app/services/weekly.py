@@ -135,9 +135,49 @@ async def confirm(db, uid, today, start, items, adaptive=True):
         used[item.date] += item.minutes
         if plan["limit"] is not None and used[item.date] > plan["limit"]:
             raise PlanConflict(f"{item.date:%m-%d} 超出每日预算，请调整时间")
+        calibration = option["calibration"]
+        base = calibration["base"] if calibration else option["minutes"]
+        if item.suggested_minutes is not None and item.suggested_minutes != option["minutes"]:
+            raise PlanConflict("建议时长已变化，请重新生成后核对")
         pending.append(Action(user_id=uid, task_id=item.task_id,
+                              week_start=start, week_base_minutes=base, week_suggested_minutes=option["minutes"],
                               goal_id=None if item.task_id else item.goal_id,
                               title=item.title.strip(), minutes=item.minutes, date=item.date))
     db.add_all(pending)
     await db.commit()
     return {"created": [a.id for a in pending]}
+
+
+async def retrospective(db, uid, today, weeks_ago):
+    """Only confirmed plans are attributable. Keep rescheduled actions in their first week."""
+    start = today - dt.timedelta(days=today.weekday(), weeks=weeks_ago)
+    end = start + dt.timedelta(days=6)
+    rows = await db.scalars(select(Action).where(
+        Action.user_id == uid, Action.week_start == start).order_by(Action.original_date, Action.id))
+    items = []
+    errors = {"base": 0, "suggested": 0, "confirmed": 0}
+    samples = 0
+    for action in rows:
+        done = action.status == ActionStatus.done
+        finished = action.done_at.date() if done and action.done_at else None
+        if finished:
+            result = "done" if finished <= end else "late"
+        elif done:
+            result = "unknown"
+        elif action.status == ActionStatus.given_up:
+            result = "given_up"
+        else:
+            result = "unfinished"
+        estimates = {"base": action.week_base_minutes, "suggested": action.week_suggested_minutes,
+                     "confirmed": action.original_minutes}
+        if finished and action.actual_minutes and all(estimates.values()):
+            samples += 1
+            for key, value in estimates.items():
+                errors[key] += abs(value - action.actual_minutes)
+        items.append({"id": action.id, "title": action.title, "original_date": action.original_date,
+                      "date": action.date, "finished": finished, "result": result,
+                      "actual_minutes": action.actual_minutes if finished else None, **estimates})
+    return {"start": start, "end": end, "items": items, "total": len(items),
+            "completed": sum(i["result"] == "done" for i in items),
+            "moved": sum(i["date"] != i["original_date"] for i in items),
+            "samples": samples, "mae": {k: round(v / samples, 1) if samples else None for k, v in errors.items()}}

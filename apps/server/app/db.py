@@ -50,19 +50,26 @@ async def init_db() -> None:
             "actions": {
                 "auto_planned_on": "DATE", "original_date": "DATE",
                 "original_minutes": "INTEGER", "actual_minutes": "INTEGER",
+                "week_start": "DATE", "week_base_minutes": "INTEGER", "week_suggested_minutes": "INTEGER",
             },
             "goal_snapshots": {"decision_context": "JSON", "scheduled": "BOOLEAN NOT NULL DEFAULT 0"},
             "goals": {"tracking": "VARCHAR(16) NOT NULL DEFAULT 'plan'", "target": "FLOAT",
                       "current_value": "FLOAT NOT NULL DEFAULT 0", "unit": "VARCHAR(16)"},
             "reports": {"source": "VARCHAR(16)"},
             "daily_summaries": {"source": "VARCHAR(16)"},
-            "entries": {"request_id": "VARCHAR(64)"},
+            "entries": {"request_id": "VARCHAR(64)", "goal_id": "INTEGER REFERENCES goals(id) ON DELETE SET NULL"},
+            "knowledge_notes": {"goal_id": "INTEGER REFERENCES goals(id) ON DELETE SET NULL"},
         }
         for table, fields in additions.items():
             existing = (await conn.execute(text(f"PRAGMA table_info({table})"))).fetchall()
             for name, declaration in fields.items():
                 if not _has_column(existing, name):
                     await conn.execute(text(f"ALTER TABLE {table} ADD COLUMN {name} {declaration}"))
+            if table in ("entries", "knowledge_notes", "actions") and _has_column(existing, "user_id"):
+                key = "week_start" if table == "actions" else "goal_id"
+                await conn.execute(text(
+                    f"CREATE INDEX IF NOT EXISTS ix_{table}_user_{key} ON {table}(user_id, {key})"
+                ))
         checkpoint_columns = (await conn.execute(text("PRAGMA table_info(backup_checkpoints)"))).fetchall()
         for obsolete in ("pending_destination", "retry_at"):
             if _has_column(checkpoint_columns, obsolete):

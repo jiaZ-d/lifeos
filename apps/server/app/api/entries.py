@@ -15,7 +15,8 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from .. import schemas
 from ..auth import get_current_user
 from ..db import get_db
-from ..models import Entry, EntryCategory, PrivacySetting, User
+from ..models import Entry, EntryCategory, Goal, PrivacySetting, User
+from .tasks import _owned
 from ..services import crypto, entry_index
 
 router = APIRouter(prefix="/api/entries", tags=["entries"])
@@ -29,7 +30,7 @@ def _category_values(categories: list[str]) -> list[EntryCategory]:
 
 def _to_out(e: Entry) -> schemas.EntryOut:
     return schemas.EntryOut(
-        id=e.id,
+        id=e.id, goal_id=None if e.is_private else e.goal_id,
         categories=e.categories or [],
         primary_category=e.primary_category.value if e.primary_category else "",
         title=e.title,
@@ -51,6 +52,10 @@ async def create_entry(
     user: User = Depends(get_current_user),
     db: AsyncSession = Depends(get_db),
 ):
+    if body.goal_id is not None:
+        if body.is_private:
+            raise HTTPException(422, "私密记录不能关联目标")
+        await _owned(db, Goal, body.goal_id, user)
     cats = _category_values(body.categories)
     dek = None
     if body.is_private:
@@ -81,7 +86,7 @@ async def create_entry(
         payload = {k: None for k in PRIVATE_NULLABLE}
 
     e = Entry(
-        user_id=user.id, request_id=body.request_id,
+        user_id=user.id, request_id=body.request_id, goal_id=body.goal_id,
         categories=body.categories,
         primary_category=cats[0],
         is_private=body.is_private,
@@ -100,7 +105,7 @@ async def create_entry(
         await db.refresh(user)
         original = await db.scalar(select(Entry).where(
             Entry.user_id == user.id, Entry.request_id == body.request_id))
-        if original is None or original.is_private != body.is_private:
+        if original is None or original.is_private != body.is_private or original.goal_id != body.goal_id:
             raise HTTPException(409, "请求标识冲突，请核对记录")
         prior = (json.loads(crypto.decrypt_payload(dek, original.encrypted_blob)) if body.is_private
                  else {k: getattr(original, k) for k in submitted})
@@ -115,6 +120,7 @@ async def create_entry(
 
 @router.get("", response_model=list[schemas.EntryOut])
 async def list_entries(
+    entry_id: int | None = Query(default=None, gt=0),
     category: str | None = None,
     tag: str | None = None,
     start: dt.date | None = None,
@@ -126,6 +132,8 @@ async def list_entries(
 ):
     """Timeline. Category filter uses primary_category (statistic scope, P0-2)."""
     q = select(Entry).where(Entry.user_id == user.id)
+    if entry_id is not None:
+        q = q.where(Entry.id == entry_id)
     if category:
         q = q.where(Entry.primary_category == EntryCategory(category))
     if tag:
@@ -432,6 +440,10 @@ async def update_entry(
     if e is None:
         raise HTTPException(status.HTTP_404_NOT_FOUND, "Entry not found")
 
+    if body.goal_id is not None:
+        if e.is_private:
+            raise HTTPException(422, "私密记录不能关联目标")
+        await _owned(db, Goal, body.goal_id, user)
     updates = body.model_dump(exclude_unset=True, exclude={"pin", "expected_updated_at"})
     if e.is_private:
         if not pin:

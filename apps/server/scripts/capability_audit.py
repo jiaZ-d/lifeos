@@ -75,7 +75,8 @@ async def measure(client, uid):
 
         timings = {}
         for route in ["today", "entries", "goals", "board?dimension=goal", "growth",
-                      "stats/heatmap", "stats/trend", "stats/execution?days=90", "stats/review-impact", "goals/next-week", "timeline?view=year"]:
+                      "stats/heatmap", "stats/trend", "stats/execution?days=90", "stats/review-impact", "goals/next-week",
+                      "today/focus", "goals/weekly-results", "timeline?view=year"]:
             samples = []
             for _ in range(6):
                 start = time.perf_counter()
@@ -198,6 +199,10 @@ async def exercise(client):
     result["nightly"] = {"accounts": 15, "reported": len(backup["files"]), "errors": backup["errors"],
                          "present": sum((backup_auto.backups_dir() / f).exists() for f in backup["files"])}
     result["median_ms"] = await measure(client, uid)
+    start = time.perf_counter()
+    recovery = await call("POST", "stats/recovery-check")
+    result["large_restore"] = {"ok": recovery["ok"], "counts": recovery.get("counts", {}),
+                               "seconds": round(time.perf_counter() - start, 2)}
     return result
 
 
@@ -288,6 +293,8 @@ def check_results(data):
         "thinking_off": data["thinking_off"] == {"ai_generated": True, "new_calls": 1},
         "growth_restore": growth["before"] == growth["after"],
         "local_backup": data["local_backup"] == {"files": 2, "verified": 2},
+        "large_restore": data["large_restore"]["ok"] and all(
+            data["large_restore"]["counts"].get(table) == 10000 for table in ("entries", "actions")),
         "nightly": not backup["errors"] and backup["present"] == backup["reported"] == backup["accounts"],
     }
 

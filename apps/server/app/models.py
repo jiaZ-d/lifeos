@@ -99,6 +99,7 @@ class Entry(Base):
 
     id: Mapped[int] = mapped_column(primary_key=True)
     user_id: Mapped[int] = mapped_column(ForeignKey("users.id"), index=True)
+    goal_id: Mapped[int | None] = mapped_column(ForeignKey("goals.id", ondelete="SET NULL"))
     categories: Mapped[list] = mapped_column(JSON, default=list)          # P0-2 multi
     primary_category: Mapped[EntryCategory] = mapped_column(Enum(EntryCategory))
     title: Mapped[str | None] = mapped_column(String(256), nullable=True)
@@ -226,6 +227,10 @@ class Action(Base):
     original_minutes: Mapped[int | None] = mapped_column(
         Integer, default=lambda ctx: ctx.get_current_parameters()["minutes"])
     actual_minutes: Mapped[int | None] = mapped_column(Integer)
+    # Immutable provenance for actions explicitly accepted from a weekly preview.
+    week_start: Mapped[dt.date | None] = mapped_column(Date)
+    week_base_minutes: Mapped[int | None] = mapped_column(Integer)
+    week_suggested_minutes: Mapped[int | None] = mapped_column(Integer)
     auto_planned_on: Mapped[dt.date | None] = mapped_column(Date)
     growth_earned_on: Mapped[dt.date | None] = mapped_column(Date, nullable=True)
     postpone_count: Mapped[int] = mapped_column(Integer, default=0)
@@ -368,6 +373,7 @@ class KnowledgeNote(Base):
 
     id: Mapped[int] = mapped_column(primary_key=True)
     user_id: Mapped[int] = mapped_column(ForeignKey("users.id"), index=True)
+    goal_id: Mapped[int | None] = mapped_column(ForeignKey("goals.id", ondelete="SET NULL"))
     folder_id: Mapped[int] = mapped_column(ForeignKey("knowledge_folders.id"))
     title: Mapped[str] = mapped_column(String(256))
     content_md: Mapped[str] = mapped_column(Text, default="")

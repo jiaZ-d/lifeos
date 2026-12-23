@@ -2,6 +2,7 @@ import React, { useEffect, useState } from 'react'
 import { Link, useSearchParams } from 'react-router-dom'
 import { api } from '../api.js'
 import WeeklyPlan from '../components/WeeklyPlan.jsx'
+import { GoalMaterials } from '../components/GoalLinks.jsx'
 import GoalReview, { gapText } from '../components/GoalReview.jsx'
 import { Page } from '../components/Page.jsx'
 import { ConfirmModal, MenuItem, MoreMenu } from '../components/Modal.jsx'
@@ -28,8 +29,12 @@ export default function Goals() {
   const [addedGoal, setAddedGoal] = useState(null)
   const [busy, setBusy] = useState(null)
   const [params] = useSearchParams()
+  const [materialsId, setMaterialsId] = useState(() => Number(params.get('materials')) || null)
   const [reviewId, setReviewId] = useState(() => Number(params.get('review')) || null)
   const [week, setWeek] = useState(null)
+  useEffect(() => {
+    if (!loading && materialsId) scrollToGoal(materialsId)
+  }, [loading, materialsId])
   const scrollToGoal = id => document.getElementById('goal-' + id)?.scrollIntoView({ block: 'center' })
   useEffect(() => {
     if (!loading && reviewId) scrollToGoal(reviewId)
@@ -250,7 +255,7 @@ export default function Goals() {
         <EmptyState title="还没有目标">创建第一个目标，就可以为它安排今日待办。</EmptyState>
       </div>}
 
-      {goals.length > 0 && <WeeklyReview reload={load} goals={goals} week={week} onSelect={id => {
+      {goals.length > 0 && <WeeklyReview initialOpen={params.get('week') === 'next'} reload={load} goals={goals} week={week} onSelect={id => {
         setReviewId(id)
         scrollToGoal(id)
       }} />}
@@ -277,6 +282,10 @@ export default function Goals() {
               </Disclosure>
               {/* 已完成的目标不再提供「加到今日 / 拆解计划」，只保留重新打开和删除 */}
               <div className="goal-actions">
+                <button type="button" className="text-button" aria-expanded={materialsId === g.id}
+                  onClick={() => setMaterialsId(materialsId === g.id ? null : g.id)}>
+                  {materialsId === g.id ? '收起资料' : '关联资料'}
+                </button>
                 <button type="button" className="text-button" aria-expanded={reviewId === g.id}
                   onClick={() => setReviewId(reviewId === g.id ? null : g.id)}>
                   {reviewId === g.id ? '收起复盘' : '进度复盘'}
@@ -307,6 +316,7 @@ export default function Goals() {
                 <span className="muted goal-percent">{percent}%</span>
               </div>
             </div>
+            {materialsId === g.id && <GoalMaterials goal={g} />}
             {reviewId === g.id && <GoalReview goal={g} reload={load} />}
             {nextAction?.id === g.id && <form className="action-form panel-soft" onSubmit={addNextAction}>
               <input autoFocus aria-label="第一步待办" placeholder="写下一个今天可完成的行动"
@@ -347,15 +357,15 @@ export default function Goals() {
 }
 
 
-function WeeklyReview({ goals, week, onSelect, reload }) {
-  const [opened, setOpened] = useState(false)
+function WeeklyReview({ goals, week, onSelect, reload, initialOpen }) {
+  const [opened, setOpened] = useState(initialOpen)
   if (!week) return <p className="muted">暂时无法读取近 7 天的复盘记录。</p>
   const counts = Object.values(week)
   const sum = key => counts.reduce((total, item) => total + item[key], 0)
   const active = goals.filter(g => g.status === 'active')
   const gaps = active.filter(g => g.gap < 0)
   const sorted = [...active].sort((a, b) => (a.gap ?? 0) - (b.gap ?? 0))
-  return <details className="card review-week" onToggle={event => {
+  return <details className="card review-week" open={initialOpen || undefined} onToggle={event => {
     if (event.target === event.currentTarget && event.currentTarget.open) setOpened(true)
   }}>
     <summary>近 7 天回顾 · {gaps.length} 个目标落后 · 已采纳 {sum('accepted')} 项，完成 {sum('done')} 项</summary>

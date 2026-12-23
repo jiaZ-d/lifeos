@@ -45,8 +45,8 @@ export default function WeeklyPlan({ week, reload, onSelect }) {
     try {
       const result = await api.post(url, {
         start: plan.start, adaptive: plan.adaptive,
-        items: selected.map(({ goal_id, task_id, title, date, minutes }) =>
-          ({ goal_id, task_id, title: title.trim(), date, minutes: Number(minutes) })),
+        items: selected.map(({ goal_id, task_id, title, date, minutes, suggested }) =>
+          ({ goal_id, task_id, title: title.trim(), date, minutes: Number(minutes), suggested_minutes: suggested })),
       })
       setItems(null)
       setMessage(`已加入下周待办 ${result.created.length} 项，到当天会在「今日」显示。`)

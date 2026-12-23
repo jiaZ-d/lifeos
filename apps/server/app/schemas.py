@@ -51,6 +51,7 @@ class PinChangeIn(BaseModel):
 # ---------- entries ----------
 
 class EntryIn(BaseModel):
+    goal_id: int | None = Field(default=None, gt=0)
     request_id: str | None = Field(default=None, pattern=r"^[a-f0-9]{32}$")
     categories: list[Category] = Field(min_length=1)
     title: str | None = None
@@ -64,6 +65,7 @@ class EntryIn(BaseModel):
 
 
 class EntryUpdateIn(BaseModel):
+    goal_id: int | None = Field(default=None, gt=0)
     expected_updated_at: dt.datetime | None = None
     categories: list[Category] | None = None
     title: str | None = None
@@ -76,6 +78,7 @@ class EntryUpdateIn(BaseModel):
 
 
 class EntryOut(BaseModel):
+    goal_id: int | None = Field(default=None, gt=0)
     id: int
     categories: list[str]
     primary_category: str

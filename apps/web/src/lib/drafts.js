@@ -26,7 +26,7 @@ export function otherDrafts(key) {
     return Object.keys(localStorage)
       .filter(k => k !== key && k.startsWith(prefix) && k.endsWith(suffix))
       .map(k => ({ key: k, data: readDraft(k, null) }))
-      .filter(item => item.data?.form || item.data?.tabs?.length)
+      .filter(item => item.data?.form || item.data?.tabs?.length || (suffix === ':quick' && item.data?.text?.trim()))
       .sort((a, b) => (b.data.savedAt || 0) - (a.data.savedAt || 0))
   } catch {
     return []

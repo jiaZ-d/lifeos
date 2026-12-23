@@ -1,7 +1,8 @@
 import React, { useEffect, useLayoutEffect, useRef, useState } from 'react'
+import { GoalField, GoalLink, useGoalOptions } from '../components/GoalLinks.jsx'
 import DraftShelf from '../components/DraftShelf.jsx'
 import { draftKey, readDraft, writeDraft } from '../lib/drafts.js'
-import { useBlocker, useOutletContext } from 'react-router-dom'
+import { useBlocker, useOutletContext, useSearchParams } from 'react-router-dom'
 import KnowledgeEditor, { KnowledgeArticle } from '../components/KnowledgeEditor.jsx'
 import { Page } from '../components/Page.jsx'
 import { Icon } from '../components/Icon.jsx'
@@ -21,6 +22,7 @@ function hasChanges(tab, content = tab?.draft?.content_md ?? '') {
   if (!tab?.draft) return false
   // baseline：编辑器初始化时对「已保存内容」做 Markdown 规范化后的回读值。
   // 直接拿存储原文比较会把规范化差异误判成修改（打开编辑就弹「放弃修改？」）。
+  if ((tab.draft.goal_id ?? null) !== (tab.note?.goal_id ?? null)) return true
   const titleChanged = tab.draft.title !== (tab.note?.title || '')
   const folderChanged = Boolean(tab.note && tab.draft.folder_id !== tab.note.folder_id)
   if (tab.baseline != null) return titleChanged || folderChanged || content !== tab.baseline
@@ -120,6 +122,10 @@ function CollectionActions({ id, name, open, disabled, onToggle, onClose, childr
 }
 
 export default function Knowledge() {
+  const [params] = useSearchParams()
+  const goals = useGoalOptions()
+  const linkedNote = Number(params.get('note')) || null
+  const openedNote = useRef(null)
   const [tree, setTree] = useState(null)
   const [scope, setScope] = useState('recent')
   const [query, setQuery] = useState('')
@@ -309,11 +315,19 @@ export default function Knowledge() {
     fetchNote(key, item.id)
   }
 
+  useEffect(() => {
+    if (!tree || !linkedNote || busy || openedNote.current === linkedNote) return
+    openedNote.current = linkedNote
+    const requested = notes.find(n => n.id === linkedNote)
+    if (requested) openNote(requested)
+    else setMessage({ text: '关联的笔记不存在。', error: true })
+  }, [tree, linkedNote, busy])
+
   const startEdit = () => {
     setMode('edit')
     updateTab(activeKey, (tab) => ({
       ...tab, baseline: null,
-      draft: { title: note.title, content_md: note.content_md, folder_id: note.folder_id },
+      draft: { title: note.title, content_md: note.content_md, folder_id: note.folder_id, goal_id: note.goal_id },
     }))
     setMessage(null)
   }
@@ -656,6 +670,8 @@ export default function Knowledge() {
                   <div className="kb-compose-fields">
                     <input aria-label="笔记标题" placeholder="笔记标题" autoFocus value={draft.title} maxLength={256}
                       onChange={(event) => setDraft({ ...draft, title: event.target.value })} disabled={saving} />
+                    <GoalField goals={goals} value={draft.goal_id} disabled={busy}
+                      onChange={goal_id => setDraft(current => ({ ...current, goal_id }))} />
                     <label>笔记本
                       <select value={draft.folder_id} disabled={busy}
                         onChange={(event) => setDraft({ ...draft, folder_id: Number(event.target.value) })}>
@@ -690,6 +706,7 @@ export default function Knowledge() {
                   <header className="kb-document-heading">
                     <p className="muted">{location ? `${location.domain} / ${location.name}` : ''}</p>
                     <h2>{note.title}</h2>
+                    <GoalLink goals={goals} id={note.goal_id} />
                     <p className="muted">更新于 <time dateTime={note.updated_at}>{UPDATED.format(new Date(note.updated_at))}</time></p>
                   </header>
                   <KnowledgeArticle content={note.content_md} />

@@ -1,5 +1,6 @@
 import React, { useEffect, useLayoutEffect, useRef, useState } from 'react'
-import { useBlocker, useOutletContext } from 'react-router-dom'
+import { useBlocker, useOutletContext, useSearchParams } from 'react-router-dom'
+import { GoalField, GoalLink, useGoalOptions } from '../components/GoalLinks.jsx'
 import DraftShelf from '../components/DraftShelf.jsx'
 import { draftKey, newId, readDraft, writeDraft } from '../lib/drafts.js'
 import { api, getToken } from '../api.js'
@@ -30,6 +31,9 @@ function attachmentName(rel) {
 
 export default function Records() {
   const account = useOutletContext()
+  const goals = useGoalOptions()
+  const [params, setParams] = useSearchParams()
+  const linkedId = Number(params.get('entry')) || null
   const key = draftKey(account, 'records')
   const [restored] = useState(() => {
     const saved = readDraft(key, null)
@@ -64,7 +68,7 @@ export default function Records() {
   const [searching, setSearching] = useState(false)
 
   const formCategory = editing?.primary_category || cat
-  const meaningful = Boolean(pendingId || editing || form.title || form.content || form.tags || form.mood !== 3 ||
+  const meaningful = Boolean(pendingId || editing || form.goal_id || form.title || form.content || form.tags || form.mood !== 3 ||
     Object.values(extra).some((value) => value !== '' && value != null) || !aiAllowed)
   const privateForm = isPrivate || editing?.is_private
   const unprotected = Boolean((meaningful && (privateForm || !draftSaved)) || file || busy)
@@ -97,18 +101,23 @@ export default function Records() {
   const load = async () => {
     setEntriesLoading(true)
     try {
-      setEntries(await api.get(`/api/entries?category=${cat}&limit=50`))
+      setEntries(await api.get(linkedId ? '/api/entries?entry_id=' + linkedId : `/api/entries?category=${cat}&limit=50`))
     } catch (error) {
       setMsg({ text: error.message, error: true })
     } finally {
       setEntriesLoading(false)
     }
   }
-  useEffect(() => { load() }, [cat])
+  useEffect(() => { load() }, [cat, linkedId])
+  useEffect(() => {
+    if (linkedId && !entriesLoading) document.getElementById('linked-record')?.scrollIntoView({ block: 'center' })
+  }, [linkedId, entriesLoading])
 
   const pickCat = (c) => {
-    if (c === cat || busy || pendingId) return
-    if ((editing || file || privateForm) && meaningful && !window.confirm('切换分类会放弃当前编辑，确定切换？')) return
+    if (busy || pendingId) return
+    if (c !== cat && (editing || file || privateForm) && meaningful && !window.confirm('切换分类会放弃当前编辑，确定切换？')) return
+    if (linkedId) setParams({}, { replace: true })
+    if (c === cat) return
     if (editing) resetForm()
     setCat(c)
     setExtra({ ...EXTRA_TEMPLATES[c] })
@@ -139,7 +148,7 @@ export default function Records() {
     setPin('')
     setForm({
       title: entry.title || '', content: entry.content || '', mood: entry.mood ?? 3,
-      tags: (entry.tags || []).join(' '),
+      tags: (entry.tags || []).join(' '), goal_id: entry.goal_id ?? null,
     })
     setExtra({ ...EXTRA_TEMPLATES[entry.primary_category], ...(entry.extra_json || {}) })
     setIsPrivate(entry.is_private)
@@ -169,6 +178,7 @@ export default function Records() {
     try {
       const fields = {
         categories: editing ? editing.categories : [cat],
+        goal_id: privateForm ? null : form.goal_id ?? null,
         title: form.title || null,
         content: form.content || null,
         mood: editing ? (form.mood || null) : form.mood,
@@ -204,7 +214,8 @@ export default function Records() {
       setSearchQ('')
       setSearchPin('')
       resetForm()
-      await load()
+      if (linkedId && !editing) setParams({}, { replace: true })
+      else await load()
     } catch (ex) {
       setMsg({ text: ex.message, error: true })
     } finally {
@@ -281,6 +292,7 @@ export default function Records() {
               </select>
             </Field>
           </div>
+          {!privateForm && <GoalField goals={goals} value={form.goal_id} onChange={goal_id => setForm({ ...form, goal_id })} />}
           <Field label="内容">
             <textarea placeholder="记录内容…" value={form.content}
               onChange={(e) => setForm({ ...form, content: e.target.value })} />
@@ -325,7 +337,10 @@ export default function Records() {
           : meaningful ? '草稿已保存在本机浏览器。' : '公开记录会自动保留本地草稿。'}{file && ' 附件不会保存到草稿。'}</p>
       </form>
 
-      <section className="card">
+      <section className="card" id="linked-record">
+        {linkedId && <div className="section-heading"><strong>来自目标资料</strong>
+          <button type="button" className="text-button" onClick={() => { setSearchResult(null); setParams({}, { replace: true }) }}>返回分类列表</button>
+        </div>}
         <form className="list-toolbar" onSubmit={search} role="search" aria-label="搜索记录">
           <input type="search" aria-label="搜索关键词" placeholder="全文搜索（中文建议至少三个字）" value={searchQ}
             onChange={(e) => setSearchQ(e.target.value)} />
@@ -353,6 +368,7 @@ export default function Records() {
                 <div className="head">
                   {e.categories.map((c) => <span key={c} className={`badge cat cat-${c}`}>{CATEGORY_CN[c] || c}</span>)}
                   {e.is_private && <span className="badge warn"><Icon name="lock" size={12} />私密</span>}
+                  {!e.is_private && <GoalLink goals={goals} id={e.goal_id} />}
                   {!e.ai_allowed && <span className="badge">AI 不可用</span>}
                   <b>{e.is_private && !decrypted ? '私密记录' : ((decrypted?.title ?? e.title) || '(无标题)')}</b>
                 </div>
@@ -393,7 +409,7 @@ export default function Records() {
           )
         })}
         {!entriesLoading && list.length === 0 && <EmptyState>
-          {searchResult ? '没有匹配的记录。' : `还没有${CATEGORY_CN[cat]}记录，从上面写下第一条。`}
+          {searchResult ? '没有匹配的记录。' : linkedId ? '关联的记录不存在。' : `还没有${CATEGORY_CN[cat]}记录，从上面写下第一条。`}
         </EmptyState>}
       </section>
 

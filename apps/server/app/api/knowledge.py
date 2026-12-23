@@ -17,7 +17,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from ..auth import get_current_user, get_current_user_or_cookie
 from ..config import settings
 from ..db import get_db
-from ..models import KnowledgeDomain, KnowledgeFolder, KnowledgeNote, User
+from ..models import Goal, KnowledgeDomain, KnowledgeFolder, KnowledgeNote, User
 from .tasks import _owned  # reuse ownership helper (task-agnostic by model)
 
 router = APIRouter(prefix="/api/knowledge", tags=["knowledge"])
@@ -32,12 +32,14 @@ class FolderMoveIn(BaseModel):
 
 
 class NoteIn(BaseModel):
+    goal_id: int | None = Field(default=None, gt=0)
     folder_id: int
     title: str = Field(min_length=1, max_length=256)
     content_md: str = ""
 
 
 class NoteUpdateIn(BaseModel):
+    goal_id: int | None = Field(default=None, gt=0)
     expected_updated_at: dt.datetime | None = None
     title: str | None = Field(default=None, min_length=1, max_length=256)
     content_md: str | None = None
@@ -265,8 +267,10 @@ async def create_note(
     body: NoteIn, user: User = Depends(get_current_user), db: AsyncSession = Depends(get_db)
 ):
     await _owned(db, KnowledgeFolder, body.folder_id, user)
+    if body.goal_id is not None:
+        await _owned(db, Goal, body.goal_id, user)
     n = KnowledgeNote(
-        user_id=user.id, folder_id=body.folder_id,
+        user_id=user.id, goal_id=body.goal_id, folder_id=body.folder_id,
         title=body.title, content_md=body.content_md,
     )
     db.add(n)
@@ -282,7 +286,7 @@ async def get_note(
     n = await _owned(db, KnowledgeNote, note_id, user)
     return {
         "id": n.id, "folder_id": n.folder_id, "title": n.title,
-        "content_md": n.content_md,
+        "content_md": n.content_md, "goal_id": n.goal_id,
         "created_at": n.created_at.isoformat(), "updated_at": n.updated_at.isoformat(),
     }
 
@@ -296,6 +300,10 @@ async def update_note(
 ):
     n = await _owned(db, KnowledgeNote, note_id, user)
     data = body.model_dump(exclude_none=True, exclude={"expected_updated_at"})
+    if "goal_id" in body.model_fields_set:
+        if body.goal_id is not None:
+            await _owned(db, Goal, body.goal_id, user)
+        data["goal_id"] = body.goal_id
     if "folder_id" in data:
         await _owned(db, KnowledgeFolder, data["folder_id"], user)
     stmt = update(KnowledgeNote).where(

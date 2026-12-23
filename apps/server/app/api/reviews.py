@@ -3,7 +3,7 @@ import datetime as dt
 import json
 from typing import Literal
 
-from fastapi import APIRouter, Depends, HTTPException
+from fastapi import APIRouter, Depends, HTTPException, Query
 from pydantic import BaseModel, Field
 from sqlalchemy import select, update
 from sqlalchemy.ext.asyncio import AsyncSession
@@ -48,6 +48,7 @@ async def review_week(user: User = Depends(get_current_user), db: AsyncSession =
 
 
 class WeekItem(BaseModel):
+    suggested_minutes: int | None = Field(default=None, ge=1, le=240, strict=True)
     goal_id: int
     task_id: int | None = None
     date: dt.date
@@ -59,6 +60,12 @@ class WeekSelection(BaseModel):
     adaptive: bool = True
     start: dt.date
     items: list[WeekItem] = Field(min_length=1, max_length=35)
+
+
+@router.get("/weekly-results")
+async def week_results(weeks_ago: int = Query(1, ge=0, le=52), user: User = Depends(get_current_user),
+                       db: AsyncSession = Depends(get_db)):
+    return await weekly.retrospective(db, user.id, dt.date.today(), weeks_ago)
 
 
 @router.get("/next-week")

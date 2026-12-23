@@ -60,7 +60,7 @@ function Habits({ habits }) {
   </div>
 }
 
-export default function ExecutionReview({ onTimeChange }) {
+export default function ExecutionReview({ onTimeChange, revision }) {
   const [days, setDays] = useState(30)
   const [page, setPage] = useState(1)
   const [refresh, setRefresh] = useState(0)
@@ -74,7 +74,7 @@ export default function ExecutionReview({ onTimeChange }) {
       .then(result => { if (active) setData(result) })
       .catch(err => { if (active) setError(err.message) })
     return () => { active = false }
-  }, [days, page, refresh])
+  }, [days, page, refresh, revision])
   const t = data?.totals
   const s = data?.schedule
   return <section className="card execution" aria-label="执行分析">
@@ -110,7 +110,7 @@ export default function ExecutionReview({ onTimeChange }) {
           {data.items.map(item => <div key={item.id} className="row">
             <div className="grow">{item.title}<br /><small className="muted">{item.done_at.slice(0, 10)}
               {item.original_minutes > 0 && ' · 首次预计 ' + item.original_minutes + ' 分钟'}</small></div>
-            <ActualTime action={item} onSaved={() => { retry(); onTimeChange() }} />
+            <ActualTime action={item} onSaved={onTimeChange} />
           </div>)}
           {data.pages > 1 && <div className="row">
             <button className="ghost" disabled={data.page <= 1} onClick={() => setPage(data.page - 1)}>上一页</button>

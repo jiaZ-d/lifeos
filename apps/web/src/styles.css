@@ -999,3 +999,40 @@ button.kb-note-open:hover:not(:disabled) { background: var(--card-soft); }
 .impact-groups { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(100%, 230px), 1fr)); gap: 16px; margin-top: 12px; }
 .impact-group h3, .recovery-check h3 { font-size: var(--text-md); }
 .impact-group > div { padding: 8px 0; border-top: 1px solid var(--border); margin-top: 5px; }
+
+/* 今日工作台 */
+.quick-capture { display: grid; gap: 10px; padding-bottom: 12px; border-bottom: 1px solid var(--border); }
+.quick-capture .segmented { justify-self: start; }
+.quick-capture fieldset { display: grid; gap: 9px; padding: 0; border: 0; }
+.capture-line { display: grid; grid-template-columns: minmax(0, 1fr) auto; gap: 8px; }
+.capture-line input { width: 100%; min-width: 0; }
+.capture-options, .capture-preview { display: flex; gap: 6px 8px; align-items: center; flex-wrap: wrap; }
+.capture-options :is(input, select) { min-width: 0; padding: 6px 8px; font-size: var(--text-sm); }
+.capture-options > label, .goal-field { display: flex; align-items: center; gap: 6px; min-width: 0; max-width: 100%; color: var(--muted); font-size: var(--text-sm); }
+.goal-field select { flex: 1; max-width: 340px; min-width: 0; }
+.capture-options .goal-field { flex: 1 1 165px; }
+.capture-preview { justify-content: space-between; padding: 2px 8px; font-size: var(--text-sm); background: var(--primary-weak); border-radius: var(--radius-sm); }
+.capture-preview span { flex: 1 1 140px; }
+.capture-preview, .today-focus, .goal-ref, .material-row, .week-results { overflow-wrap: anywhere; }
+.today-focus { font-size: var(--text-sm); }
+.focus-goal { display: grid; gap: 5px; }
+.focus-goal strong { font-size: var(--text-md); }
+.focus-goal p { color: var(--warn); }
+.focus-goal progress { width: 100%; height: 6px; accent-color: var(--primary); }
+.focus-footer, .focus-goal + .focus-goal { border-top: 1px solid var(--border); padding-top: 12px; }
+.goal-ref { font-size: var(--text-sm); }
+.material-row { display: grid; align-items: center; grid-template-columns: auto minmax(0, 1fr) auto; gap: 10px; padding: 7px; border-radius: var(--radius-sm); }
+.material-row:hover { background: var(--primary-weak); }
+.material-row > span:nth-child(2) { color: var(--primary); }
+.week-errors { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 8px; }
+.week-errors > div, .week-result-row { display: grid; gap: 5px; }
+.week-errors strong { color: var(--primary); font-variant-numeric: tabular-nums; }
+.week-results summary { cursor: pointer; color: var(--primary); font-weight: 600; }
+.week-result-row { padding: 12px 0; border-bottom: 1px solid var(--border); font-size: var(--text-sm); }
+@media (max-width: 600px) {
+  .capture-options { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); }
+  .capture-options > input, .capture-options > select { width: 100%; }
+  .capture-options .goal-field { grid-column: 1 / -1; }
+  .capture-options > label select { flex: 1; }
+  .week-errors > div { font-size: var(--text-sm); }
+}

@@ -33,7 +33,7 @@ export default function DraftShelf({ storageKey }) {
     {items.map(({ key, data }) => <div className="row" key={key}>
       <span className="grow">{data.tabs
         ? data.tabs.map(tab => tab.draft?.title || '无标题笔记').join('、').slice(0, 48)
-        : (data.form.title || data.form.content || '无标题记录').slice(0, 48)}</span>
+        : (data.text || data.form?.title || data.form?.content || '无标题记录').slice(0, 48)}</span>
       {data.savedAt && <small>{new Date(data.savedAt).toLocaleString('zh-CN')}</small>}
       <button type="button" className="ghost" onClick={() => transfer(key, false)}>在此恢复</button>
       <button type="button" className="text-button destructive" onClick={() => transfer(key, true)}>删除草稿</button>

@@ -13,11 +13,14 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from ..auth import get_current_user
 from ..db import get_db
+from ..services import workspace
 from ..services.progress import Progress, goal_list
 from ..services.planning import AUTO_PLAN_TIME, budget_summary, preview, recommended_load, rollover, run_auto_plan
 from ..models import (
     Action,
     ActionStatus,
+    Entry,
+    KnowledgeNote,
     Goal,
     GoalStatus,
     GoalSnapshot,
@@ -142,6 +145,25 @@ async def list_goals(user: User = Depends(get_current_user), db: AsyncSession = 
     return await goal_list(db, user.id)
 
 
+@router.get("/goals/options")
+async def goal_options(user: User = Depends(get_current_user), db: AsyncSession = Depends(get_db)):
+    rows = await db.execute(select(Goal.id, Goal.title, Goal.status).where(
+        Goal.user_id == user.id).order_by(Goal.created_at.desc()))
+    return [dict(row._mapping) for row in rows]
+
+
+@router.get("/goals/{goal_id}/materials")
+async def goal_materials(goal_id: int, page: int = Query(1, ge=1, le=1000000),
+                         user: User = Depends(get_current_user), db: AsyncSession = Depends(get_db)):
+    await _owned(db, Goal, goal_id, user)
+    return await workspace.materials(db, user.id, goal_id, page)
+
+
+@router.get("/today/focus")
+async def today_focus(user: User = Depends(get_current_user), db: AsyncSession = Depends(get_db)):
+    return await workspace.focus(db, user.id, dt.date.today())
+
+
 @router.put("/goals/{goal_id}")
 async def update_goal(
     goal_id: int,
@@ -170,6 +192,9 @@ async def delete_goal(
     await db.execute(update(Action).where(Action.goal_id == g.id, Action.user_id == user.id)
                      .values(goal_id=None))
     await db.execute(sa_delete(Task).where(Task.user_id == user.id, Task.goal_id == g.id))
+    for model in (Entry, KnowledgeNote):
+        await db.execute(update(model).where(model.user_id == user.id, model.goal_id == g.id)
+                         .values(goal_id=None))
     await db.delete(g)
     await db.commit()
     return {"ok": True}

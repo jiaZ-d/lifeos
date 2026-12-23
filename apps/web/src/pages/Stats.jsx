@@ -1,7 +1,8 @@
 import React, { useEffect, useRef, useState } from 'react'
-import { Link } from 'react-router-dom'
+import { Link, useSearchParams } from 'react-router-dom'
 import { api } from '../api.js'
 import { Page } from '../components/Page.jsx'
+import WeekResults from '../components/WeekResults.jsx'
 import ReviewImpact from '../components/ReviewImpact.jsx'
 import ExecutionReview from '../components/ExecutionReview.jsx'
 import { Stat } from '../components/Stat.jsx'
@@ -67,6 +68,8 @@ function Trend({ trend }) {
 }
 
 export default function Stats() {
+  const [params] = useSearchParams()
+  const weekFirst = params.get('view') === 'week'
   const [revision, setRevision] = useState(0)
   const [data, setData] = useState({ heatmap: null, trend: null, proc: null })
   const [loading, setLoading] = useState(true)
@@ -91,13 +94,17 @@ export default function Stats() {
   }
   useEffect(() => { load() }, [])
 
+  const refresh = () => setRevision(n => n + 1)
+  const weekly = <WeekResults revision={revision} onTimeChange={refresh} />
   const sum = data.trend?.summary
   const proc = data.proc
   const none = !data.heatmap && !data.trend && !data.proc
 
   return (
     <Page title="统计" desc="对照时间投入和目标进展，调整接下来的计划。">
-      <ExecutionReview onTimeChange={() => setRevision(n => n + 1)} />
+      {weekFirst && weekly}
+      <ExecutionReview revision={revision} onTimeChange={refresh} />
+      {!weekFirst && weekly}
       <ReviewImpact revision={revision} />
       <Notice notice={notice} />
       {loading && <Loading label="正在加载统计…" />}

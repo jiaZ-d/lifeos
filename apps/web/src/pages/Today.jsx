@@ -2,6 +2,8 @@ import React, { useEffect, useState } from 'react'
 import { Link } from 'react-router-dom'
 import { api } from '../api.js'
 import ActualTime from '../components/ActualTime.jsx'
+import QuickCapture from '../components/QuickCapture.jsx'
+import TodayFocus from '../components/TodayFocus.jsx'
 import PlanBudget from '../components/PlanBudget.jsx'
 import { Page } from '../components/Page.jsx'
 import { ConfirmModal, PromptModal } from '../components/Modal.jsx'
@@ -11,15 +13,21 @@ import { Stat } from '../components/Stat.jsx'
 import { GrowthPicker } from '../components/GrowthPicker.jsx'
 import { Callout, EmptyState, Loading, Notice } from '../components/Feedback.jsx'
 import { Check } from '../components/Field.jsx'
-import { MINUTES_OPTIONS, formatDateCN, localDate, summaryBody } from '../lib/format.js'
-import { parseQuickInput, RECURRENCE_CN } from '../lib/parse.js'
+import { formatDateCN, summaryBody } from '../lib/format.js'
+import { RECURRENCE_CN } from '../lib/parse.js'
 
 export default function Today() {
   const [data, setData] = useState(null)
   const [growth, setGrowth] = useState(null)
-  const [title, setTitle] = useState('')
-  const [minutes, setMinutes] = useState(0)
-  const [recurrence, setRecurrence] = useState('')
+  const [focus, setFocus] = useState(undefined)
+  const [retry, setRetry] = useState(0)
+  useEffect(() => {
+    if (!data) return
+    let active = true
+    api.get('/api/today/focus').then(result => { if (active) setFocus(result) })
+      .catch(() => { if (active) setFocus(null) })
+    return () => { active = false }
+  }, [data, retry])
   const [autoReview, setAutoReview] = useState(false)
   const [summarySource, setSummarySource] = useState(null)
   const [summary, setSummary] = useState('')
@@ -90,25 +98,6 @@ export default function Today() {
     }
   }
 
-  const add = (event) => {
-    event.preventDefault()
-    const parsed = parseQuickInput(title)
-    if (!parsed.title) return
-    const useMinutes = minutes || parsed.minutes || 0
-    const useRecurrence = recurrence || parsed.recurrence || null
-    const useDate = parsed.date
-    run(async () => {
-      await api.post('/api/actions', {
-        title: parsed.title, minutes: useMinutes, recurrence: useRecurrence,
-        ...(useDate && { date: useDate }),
-      })
-      setTitle('')
-      setRecurrence('')
-      if (useDate && useDate !== localDate()) return `已添加到 ${useDate} 的待办，可在当天查看。`
-      return useRecurrence ? '已添加，完成后会自动生成下一次。' : undefined
-    })
-  }
-
   const autoPlanNow = () => run(async () => {
     const result = await api.post('/api/today/auto-plan')
     return result.created.length
@@ -155,7 +144,7 @@ export default function Today() {
 
   return (
     <div className="today-page">
-      <Page title="今日" desc={formatDateCN(data.date)} actions={
+      <Page title="今日工作台" desc={formatDateCN(data.date)} actions={
         <button type="button" className="ghost" onClick={askNotify}>
           <Icon name="bell" />待办提醒
         </button>
@@ -223,21 +212,7 @@ export default function Today() {
           </div>
           {data.budget && <PlanBudget key={JSON.stringify([data.date, data.budget, actions.map(a => a.id)])}
             budget={data.budget} recommendation={data.recommendation} busy={busy} run={run} />}
-          <form className="action-form" onSubmit={add}>
-            <input aria-label="待办名称" placeholder="接下来要做什么？（支持“明天 45分钟 每天”）" maxLength={256} value={title}
-              onChange={(event) => setTitle(event.target.value)} />
-            <select aria-label="预计用时" value={minutes} onChange={(event) => setMinutes(+event.target.value)}>
-              <option value={0}>不限时</option>
-              {MINUTES_OPTIONS.map((m) => <option key={m} value={m}>{m} 分钟</option>)}
-            </select>
-            <select aria-label="循环" value={recurrence} onChange={(event) => setRecurrence(event.target.value)}>
-              <option value="">不重复</option>
-              <option value="daily">每天</option>
-              <option value="weekly">每周</option>
-              <option value="monthly">每月</option>
-            </select>
-            <button disabled={busy || !title.trim()}>添加待办</button>
-          </form>
+          <QuickCapture today={data.date} goals={focus?.active} busy={busy} run={run} />
           {actions.map((action, index) => (
             <div className={`action-item ${action.status === 'done' ? 'done' : ''}`} key={action.id}>
               <label className="action-check">
@@ -275,6 +250,7 @@ export default function Today() {
         </section>
 
         <div className="today-aside stack">
+          <TodayFocus data={focus} retry={() => setRetry(n => n + 1)} />
           <section className="card">
             <div className="section-heading">
               <h2>今日小结 {summary && <span className="badge">

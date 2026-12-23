@@ -1,4 +1,4 @@
-"""Upgrade v1.5 through v1.8 databases and import their archives using disposable source copies."""
+"""Upgrade v1.5 through v1.9 databases and import their archives using disposable source copies."""
 import asyncio
 import os
 from pathlib import Path
@@ -9,7 +9,7 @@ import tempfile
 import zipfile
 
 ROOT = Path(__file__).resolve().parents[3]
-BASELINES = {"v1.5": "f476397", "v1.6": "303204a", "v1.7": "cf300d7", "v1.8": "d177bc6"}
+BASELINES = {"v1.5": "f476397", "v1.6": "303204a", "v1.7": "cf300d7", "v1.8": "d177bc6", "v1.9": "2153b7a"}
 
 
 async def exercise(root: Path, stage: str, version: str):
@@ -40,11 +40,19 @@ async def exercise(root: Path, stage: str, version: str):
             decision = await call("POST", url + "/decision", json={
                 "day": review["day"], "decision": "accepted", "title": "Original action",
             })
-            if version == "v1.8":
+            if version in ("v1.8", "v1.9"):
                 path = f"actions/{decision['action_id']}"
                 await call("POST", path + "/complete")
                 await call("PUT", path + "/actual", json={"minutes": 27})
-            sync = await call("POST", "stats/backup-now" if version in ("v1.7", "v1.8") else "stats/backup-sync")
+            if version == "v1.9":
+                await call("POST", "auth/pin/setup", json={"pin": "812590"})
+                await call("POST", "entries", json={"content": "Private", "categories": ["study"],
+                                                    "pin": "812590", "is_private": True})
+                await call("POST", "entries", json={"title": "Legacy", "categories": ["study"]})
+                domain = await call("POST", "knowledge/domains", json={"name": "Legacy"})
+                folder = await call("POST", f"knowledge/domains/{domain['id']}/folders", json={"name": "Folder"})
+                await call("POST", "knowledge/notes", json={"folder_id": folder["id"], "title": "Old note"})
+            sync = await call("POST", "stats/backup-now" if version in ("v1.7", "v1.8", "v1.9") else "stats/backup-sync")
             assert not sync["errors"]
             shutil.copyfile(DATA_DIR / "backups" / sync["files"][0], root / "old.db")
         else:
@@ -67,11 +75,18 @@ async def exercise(root: Path, stage: str, version: str):
                 assert today["budget"]["limit"] is None
                 assert [a["title"] for a in today["actions"]] == ["Original action"]
                 action = today["actions"][0]
-                if version == "v1.8":
+                if version in ("v1.8", "v1.9"):
                     assert action["original_date"] == action["date"]
                     assert action["original_minutes"] == 15 and action["actual_minutes"] == 27
                 else:
                     assert all(action[key] is None for key in ("original_date", "original_minutes", "actual_minutes"))
+                assert (await call("GET", "goals/weekly-results?weeks_ago=0"))["total"] == 0
+                if version == "v1.9":
+                    entries = await call("GET", "entries")
+                    assert len(entries) == 2 and sum(e["is_private"] for e in entries) == 1
+                    assert all(e.get("goal_id") is None for e in entries)
+                    note = (await call("GET", "knowledge/recent"))[0]
+                    assert (await call("GET", f"knowledge/notes/{note['id']}"))["goal_id"] is None
                 assert (await call("GET", "stats/review-impact"))["pending"] == 1
                 assert (await call("POST", "stats/recovery-check"))["ok"]
                 assert (await call("GET", "stats/execution"))["schedule"]["due"] == 0

@@ -21,17 +21,18 @@ V2_TABLES = ("rewards", "reward_redemptions", "custom_achievements", "goal_snaps
 MAX_BYTES = 256 * 1024 * 1024
 OPTIONAL_PREFERENCES = "growth_preferences"
 TABLES = (
-    "entries", "goals", "tasks", "actions", "projections", "reports", "daily_summaries",
+    "goals", "entries", "tasks", "actions", "projections", "reports", "daily_summaries",
     "privacy_settings", "auto_plan_logs", "user_keys", "knowledge_domains",
     "knowledge_folders", "knowledge_notes", OPTIONAL_PREFERENCES, *V2_TABLES,
 )
 REFERENCES = {
+    "entries": {"goal_id": "goals"},
     "reward_redemptions": {"reward_id": "rewards"},
     "goal_snapshots": {"goal_id": "goals", "action_id": "actions"},
     "tasks": {"goal_id": "goals", "parent_task_id": "tasks"},
     "actions": {"task_id": "tasks", "goal_id": "goals"},
     "knowledge_folders": {"domain_id": "knowledge_domains"},
-    "knowledge_notes": {"folder_id": "knowledge_folders"},
+    "knowledge_notes": {"folder_id": "knowledge_folders", "goal_id": "goals"},
 }
 
 
@@ -60,9 +61,9 @@ def _source_user(conn: sqlite3.Connection) -> int:
 
 
 def _copy_rows(live: sqlite3.Connection, snapshot: sqlite3.Connection, table: str, user_id: int) -> None:
-    rows = live.execute(f'SELECT * FROM "{table}" WHERE user_id = ?', (user_id,)).fetchall()
-    if rows:
-        snapshot.executemany(f'INSERT INTO "{table}" VALUES ({",".join("?" for _ in rows[0])})', rows)
+    rows = live.execute(f'SELECT * FROM "{table}" WHERE user_id = ?', (user_id,))
+    placeholders = ",".join("?" for _ in rows.description)
+    snapshot.executemany(f'INSERT INTO "{table}" VALUES ({placeholders})', rows)
 
 
 def export_snapshot(target: Path, user_id: int, knowledge_dir: Path, database: Path | None = None) -> None:
@@ -194,8 +195,11 @@ async def restore_snapshot(path: Path, db: AsyncSession, user_id: int, knowledge
                         continue
                     raise BackupError("备份缺少必要的数据表")
                 parent_links = []
+                insert_row = None
                 for row in snapshot.execute(f'SELECT * FROM "{table}" WHERE user_id=?', (owner,)):
                     values = {k: row[k] for k in row.keys() if k in columns and k != "id"}
+                    if table == "entries" and "goal_id" in values and values.get("is_private"):
+                        values["goal_id"] = None
                     if table == "actions":
                         # A restored action is user-selected, never part of this installation's undo batch.
                         values.pop("auto_planned_on", None)
@@ -211,16 +215,16 @@ async def restore_snapshot(path: Path, db: AsyncSession, user_id: int, knowledge
                                          {"owner": user_id})
                     if table == "knowledge_notes":
                         values["content_md"] = pattern.sub(replace_image, values["content_md"])
-                    column_sql = ", ".join('"' + key + '"' for key in values)
-                    result = await db.execute(text(
-                        f'INSERT INTO "{table}" ({column_sql}) '
-                        f'VALUES ({",".join(f":{k}" for k in values)})'
-                    ), values)
+                    if insert_row is None:
+                        column_sql = ", ".join('"' + key + '"' for key in values)
+                        insert_row = text(f'INSERT INTO "{table}" ({column_sql}) '
+                                          f'VALUES ({",".join(f":{k}" for k in values)})')
+                    result = await db.execute(insert_row, values)
                     if "id" in row.keys():
                         ids[table][row["id"]] = result.lastrowid
                     if parent is not None:
                         parent_links.append((result.lastrowid, parent))
-                    if table == "entries":
+                    if table == "entries" and values.get("attachments") not in (None, "null", "[]"):
                         rels = []
                         for rel in json.loads(values.get("attachments") or "null") or []:
                             parts = rel.split("/")
@@ -238,12 +242,7 @@ async def restore_snapshot(path: Path, db: AsyncSession, user_id: int, knowledge
                 _restore_file(snapshot, f"knowledge/{owner}/{old_name}",
                               knowledge_dir / str(user_id) / new_name, files_written)
         from . import entry_index
-        from ..models import Entry
-        from sqlalchemy import select
-
-        entries = await db.scalars(select(Entry).where(Entry.user_id == user_id, Entry.is_private.is_(False)))
-        for entry in entries:
-            await entry_index.upsert(db, entry.id, entry)
+        await entry_index.rebuild_account(db, user_id)
         await db.commit()
     except BaseException:
         await db.rollback()
