@@ -55,7 +55,7 @@ def summary_candidates(day: dt.date):
 async def build_daily_summary_text(
     db: AsyncSession, user: User, day: dt.date, *, automatic: bool = False,
 ) -> tuple[str, dict]:
-    entries = (await db.scalars(_public_entries(user.id, day))).all()
+    entries = (await db.scalars(_public_entries(user.id, day).order_by(Entry.created_at, Entry.id))).all()
     if not automatic:
         entries = await scope.filter_ai_entries(db, user.id, entries)
     lines = [
@@ -63,7 +63,7 @@ async def build_daily_summary_text(
         for e in entries
     ]
     # 关联今日待办完成情况(需求:小结须包含已完成的待办)
-    actions = (await db.scalars(_actions(user.id, day))).all()
+    actions = (await db.scalars(_actions(user.id, day).order_by(Action.id))).all()
     done_actions = [a for a in actions if a.status.value == "done"]
     debt_actions = [a for a in actions if a.status.value == "debt"]
     action_lines = [f"✓ {a.title}" for a in done_actions]
@@ -124,7 +124,7 @@ def goal_review(goals: list[dict], day: dt.date) -> list[str]:
         if goal["tracking"] == "plan" and not goal["task_count"] and not goal["direct_total"]:
             detail += "，建议先拆出一个可执行步骤"
         rows.append((priority, f"- {goal['title']}：{detail}"))
-    return [line for _, line in sorted(rows, key=lambda row: -row[0])]
+    return [line for _, line in sorted(rows, key=lambda row: (-row[0], row[1]))]
 
 
 async def ensure_daily_summary(

@@ -9,17 +9,20 @@ import datetime as dt
 import hashlib
 import json
 import logging
+import math
 
 from sqlalchemy import delete as sa_delete
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from ..config import load_llm_config, save_llm_config, settings
+from ..config import load_llm_config, settings
 from ..models import LLMCache
+from . import prompts
 
 log = logging.getLogger("lifeos.llm")
 
-PROMPT_VERSION = "v1"
+PROMPT_VERSION = "v2"
+TEMPERATURE = 0.0
 
 
 class LLMUnavailable(Exception):
@@ -41,7 +44,7 @@ def _cache_key(func: str, payload: dict, messages: list[dict], owner: tuple) -> 
     cfg = _runtime()
     raw = json.dumps(
         {"function": func, "payload": payload, "messages": messages, "owner": owner,
-         "version": PROMPT_VERSION, "endpoint": cfg["base_url"],
+         "version": PROMPT_VERSION, "temperature": TEMPERATURE, "endpoint": cfg["base_url"],
          "model": cfg["model"], "thinking": cfg["thinking"]},
         ensure_ascii=False,
         sort_keys=True,
@@ -87,7 +90,7 @@ async def _cache_put(_db: AsyncSession, key: str, response: dict) -> None:
 
 async def _call_glm(messages: list[dict], force_json: bool) -> str:
     """Async openai-SDK call against the configured OpenAI-compatible endpoint."""
-    from openai import AsyncOpenAI
+    from openai import APIStatusError, AsyncOpenAI
 
     cfg = _runtime()
     if not cfg["api_key"]:
@@ -95,7 +98,7 @@ async def _call_glm(messages: list[dict], force_json: bool) -> str:
     client = AsyncOpenAI(
         api_key=cfg["api_key"], base_url=cfg["base_url"], timeout=settings.llm_timeout_seconds
     )
-    kwargs: dict = {"model": cfg["model"], "messages": messages}
+    kwargs: dict = {"model": cfg["model"], "messages": messages, "temperature": TEMPERATURE}
     # 思考强度(智谱 GLM 混合推理/OpenAI 兼容端点,实测两种参数均生效):
     # off -> thinking.type=disabled;low/medium/high -> reasoning_effort
     thinking = cfg.get("thinking") or "default"
@@ -105,7 +108,15 @@ async def _call_glm(messages: list[dict], force_json: bool) -> str:
         kwargs["reasoning_effort"] = thinking
     if force_json:
         kwargs["response_format"] = {"type": "json_object"}
-    resp = await client.chat.completions.create(**kwargs)
+    async with client:
+        try:
+            resp = await client.chat.completions.create(**kwargs)
+        except APIStatusError as exc:
+            # Some compatible reasoning models accept only their default temperature.
+            if exc.status_code not in (400, 422) or "temperature" not in str(exc).lower():
+                raise
+            kwargs.pop("temperature")
+            resp = await client.chat.completions.create(**kwargs)
     return resp.choices[0].message.content or ""
 
 
@@ -117,10 +128,63 @@ def set_api_key(key: str | None) -> None:
     _API_KEY = key
 
 
+def _validate_plan(func: str, data: dict, payload: dict) -> None:
+    """Normalize legacy list keys and validate plans before caching or persistence."""
+    if func == "goal_next_step":
+        title = data.get("action")
+        if not isinstance(title, str) or not 1 <= len(title.strip()) <= 60:
+            raise ValueError("action 需为 1 至 60 字的待办标题")
+        return
+    if func == "month_plan":
+        field = "plan"
+        items = data.get(field, data.get("tasks"))
+        minimum = maximum = payload["m"]
+    elif func == "gen_tasks":
+        field = "tasks"
+        items = data.get(field) or data.get("task_list") or data.get("items")
+        minimum, maximum = 2, 4
+    elif func == "gen_actions":
+        field = "actions"
+        items = data.get(field) or data.get("action_list") or data.get("items")
+        minimum, maximum = 2, 6
+    elif func == "goal_suggestions":
+        field = "suggestions"
+        items = data.get(field)
+        minimum = maximum = 3
+    else:
+        return
+    if not isinstance(items, list) or not minimum <= len(items) <= maximum:
+        raise ValueError(f"{field} 的项数应在 {minimum} 至 {maximum} 之间")
+    seen = set()
+    for index, item in enumerate(items, 1):
+        title = item.get("title") if isinstance(item, dict) else None
+        if not isinstance(title, str) or not 1 <= len(title.strip()) <= 256 or title.strip() in seen:
+            raise ValueError("标题不得为空、重复或超过 256 字")
+        seen.add(title.strip())
+        if func == "gen_actions":
+            if type(item.get("minutes")) is not int or not 15 <= item["minutes"] <= 60:
+                raise ValueError("minutes 需为 15 至 60 的整数")
+        elif func in ("gen_tasks", "month_plan"):
+            if type(item.get("priority")) is not int or item["priority"] not in (1, 2, 3):
+                raise ValueError("priority 需为 1、2 或 3")
+            hours = item.get("estimate_hours")
+            if type(hours) not in (int, float) or not 0 < hours < math.inf:
+                raise ValueError("estimate_hours 需为正数")
+            offset = item.get("month_offset")
+            if func == "month_plan" and (type(offset) is not int or offset != index):
+                raise ValueError("month_offset 必须从 1 开始连续递增")
+        elif func == "goal_suggestions":
+            if item.get("dimension") not in ("growth", "career", "health", "finance", "relationship"):
+                raise ValueError("dimension 需为约定的目标维度")
+            if not isinstance(item.get("description"), str) or not item["description"].strip():
+                raise ValueError("description 需给出验收条件")
+    data[field] = items
+
+
 async def generate_json(func: str, system: str, user: str, payload: dict, db: AsyncSession) -> dict:
     """Cached, retrying JSON generation. Raises LLMUnavailable on final failure."""
     messages = [
-        {"role": "system", "content": system},
+        {"role": "system", "content": prompts.RULES + "\n" + system},
         {"role": "user", "content": user},
     ]
     owner = db.info.get("llm_user")
@@ -130,27 +194,30 @@ async def generate_json(func: str, system: str, user: str, payload: dict, db: As
         if cached is not None:
             return {**cached, "_cached": True}
     last_error: Exception | None = None
+    original = messages[0]["content"]
     for attempt in range(settings.llm_max_retries + 1):
         try:
             text = await _call_glm(messages, force_json=True)
-            data = json.loads(text)
-            if not isinstance(data, dict):
-                raise ValueError("Expected a JSON object")
-            if key:
-                await _cache_put(db, key, data)
-            return {**data, "_cached": False}
         except LLMUnavailable:
             raise
-        except Exception as exc:  # parse error / network error -> retry with feedback
+        except Exception as exc:
+            # Retry transport errors without adding exception details to the prompt.
             last_error = exc
-            log.warning("llm attempt %d failed: %s", attempt + 1, exc)
-            messages.append({"role": "assistant", "content": str(exc)[:500]})
-            messages.append(
-                {
-                    "role": "user",
-                    "content": f"上一次输出不符合 JSON Schema 要求({exc})。请重新输出,只输出合法 JSON。",
-                }
-            )
+            log.warning("llm request %d failed: %s", attempt + 1, type(exc).__name__)
+            continue
+        try:
+            data = json.loads(text)
+            if not isinstance(data, dict):
+                raise ValueError("只输出一个 JSON 对象")
+            _validate_plan(func, data, payload)
+        except ValueError as exc:
+            last_error = exc
+            reason = "仅返回合法 JSON" if isinstance(exc, json.JSONDecodeError) else str(exc)
+            messages = [{"role": "system", "content": original + "\n请修正格式。" + reason}, messages[1]]
+            continue
+        if key:
+            await _cache_put(db, key, data)
+        return {**data, "_cached": False}
     raise LLMUnavailable(f"LLM failed after retries: {last_error}")
 
 
@@ -160,9 +227,9 @@ GRANULARITY_CN = {"year": "年度", "month": "月度", "week": "周"}
 
 # Granularity-specific guidance so year/month/week tasks differ in scope (issue #3)
 GRANULARITY_GUIDE = {
-    "year": "年度任务=阶段性里程碑成果(如'完成认证考试'、'发布产品1.0'),不写日常动作",
-    "month": "月度任务=本月要交付的具体成果(如'完成前三章学习并做完练习题'),比年度任务小、比周任务大,不写'每周…'这种周期性表述",
-    "week": "周任务=本周可完成的 Specific 行动块(如'刷完两套真题并复盘错题'),以'完成/产出'开头,不与月任务重复",
+    "year": "每项对应一项年度里程碑，不写日常动作",
+    "month": "每项写本月可交付的阶段成果，不写每周重复事项",
+    "week": "每项写本周能完成的具体交付物，以“完成”或“产出”开头",
 }
 
 
@@ -175,20 +242,11 @@ async def generate_tasks(
     parent_context: str | None = None,
 ) -> list[dict]:
     guide = GRANULARITY_GUIDE.get(granularity, "")
-    system = (
-        "你是目标管理专家。基于用户目标与现状,生成任务草稿。只输出 JSON:"
-        '{"tasks":[{"title":str,"priority":1|2|3,"estimate_hours":number,"due_hint":str}]}'
-        "。任务数量 2-4 个,标题具体、可验收。\n"
-        f"本粒度要求:{guide}。\n"
-        "各粒度任务不得互相重复:年度=里程碑,月度=阶段成果,周=具体行动块。"
-    )
+    system = prompts.tasks(GRANULARITY_CN.get(granularity, granularity), guide)
     parent_line = f"\n上级任务(拆解来源,子任务必须是对它的具体化展开,不得照抄):{parent_context}" if parent_context else ""
     user = f"目标:{goal_title}\n说明:{goal_description or '无'}\n粒度:{GRANULARITY_CN.get(granularity, granularity)}{parent_line}\n现状:{profile_summary or '无记录'}"
     data = await generate_json("gen_tasks", system, user, {"goal": goal_title, "g": granularity, "p": parent_context or ""}, db)
-    tasks = data.get("tasks") or data.get("task_list") or data.get("items") or []
-    if isinstance(tasks, list):
-        return tasks
-    return []
+    return data["tasks"]
 
 
 async def generate_month_plan(
@@ -197,40 +255,27 @@ async def generate_month_plan(
     """Year task -> monthly PROGRESS PLAN from now to the expected completion,
     循序渐进: early months lay foundations (lower load), later months advance
     and sprint (higher load), cumulative progress tracking the timeline."""
-    system = (
-        f"你是计划专家。把年度任务拆解为从当前月份到预期完成月份共 {months} 个月的**月度进度规划**。"
-        "要求循序渐进:第1个月从打基础、低强度起步;中间月份逐步进阶加大投入;"
-        "最后1-2个月冲刺收尾并验收成果。累计进度随时间推进(如 10%→30%→60%→100%)。"
-        "只输出 JSON:"
-        '{"plan":[{"month_offset":1,"title":"第1月:…(基础起步),累计进度约10%","priority":1|2|3,"estimate_hours":number}]}'
-        "。month_offset 从 1 连续递增到 " + str(months) + ";title 以'第N月:'开头;"
-        "estimate_hours 也应循序渐进(前少后多);各月成果递进,不得重复。"
-    )
+    system = prompts.month_plan(months)
     user = f"目标:{goal_title}\n年度任务:{parent_title}\n月数:{months}(当前月=第1月,最后一个月=预期完成月)\n现状:{profile_summary or '无记录'}"
     data = await generate_json(
         "month_plan", system, user, {"goal": goal_title, "m": months}, db
     )
-    return data.get("plan", data.get("tasks", []))
+    return data["plan"]
 
 
 async def generate_goal_suggestions(db: AsyncSession, report: dict, horizon_years: int) -> list[dict]:
     """Based on a projection report, suggest goals the user could set (issue #2)."""
-    system = (
-        "你是人生规划教练。基于未来推演报告,建议用户应当设定的目标(3-5 个),"
-        "每个目标给出:标题、一句话说明、维度。只输出 JSON:"
-        '{"suggestions":[{"title":str,"description":str,"dimension":"growth|career|health|finance|relationship"}]}'
-        f"。目标应针对报告中的关键变量与改善路线,时间跨度与推演期({horizon_years} 年)匹配,部分目标可以是 1 年内可起步的。"
-    )
+    system = prompts.goal_suggestions(horizon_years)
     user_msg = (
         f"改善路线:{report.get('improved', '')}\n"
-        f"关键变量:{report.get('key_variables', [])}\n"
-        f"外部趋势:{report.get('external_trends', {})}\n"
+        f"关键变量:{prompts.canonical(report.get('key_variables', []))}\n"
+        f"外部趋势:{prompts.canonical(report.get('external_trends', {}))}\n"
         f"健康基线:{report.get('radar', {}).get('health', '')}"
     )
     data = await generate_json(
-        "goal_suggestions", system, user_msg, {"h": horizon_years, "kv": str(report.get("key_variables", []))[:100]}, db
+        "goal_suggestions", system, user_msg, {"h": horizon_years}, db
     )
-    return data.get("suggestions", [])
+    return data["suggestions"]
 
 
 def fallback_goal_suggestions(report: dict, horizon_years: int) -> list[dict]:
@@ -249,17 +294,10 @@ def fallback_goal_suggestions(report: dict, horizon_years: int) -> list[dict]:
 async def generate_actions(
     db: AsyncSession, task_title: str, preference: str
 ) -> list[dict]:
-    system = (
-        "你是任务拆解专家。把任务拆解为每日行动,每个行动 15-60 分钟、可勾选。只输出 JSON:"
-        '{"actions":[{"title":str,"minutes":int}]}'
-        "。行动数量 2-6 个。"
-    )
+    system = prompts.ACTIONS
     user = f"任务:{task_title}\n日程偏好:{preference or '无'}"
     data = await generate_json("gen_actions", system, user, {"task": task_title}, db)
-    actions = data.get("actions") or data.get("action_list") or data.get("items") or []
-    if isinstance(actions, list):
-        return actions
-    return []
+    return data["actions"]
 
 
 def _first_string(data: dict, keys: list[str], min_len: int = 20) -> str | None:
@@ -279,13 +317,7 @@ def _first_string(data: dict, keys: list[str], min_len: int = 20) -> str | None:
 async def generate_daily_summary(
     db: AsyncSession, entries_text: str, facts: dict
 ) -> tuple[str, bool]:
-    system = (
-        "你是个人助理。基于用户当天的记录和待办完成情况写一段 100-200 字的今日小结,"
-        "Markdown 格式:先总结已完成的待办(✓ 项),再概括当天记录要点,语气温和具体。"
-        "如有目标进度数据，只针对最紧迫的偏差提出明天可验证的一步，不臆测原因。"
-        "系统会另附目标偏差明细。正文写 3 至 4 句，约 120 字，避免重复统计、空泛鼓励或推断未记录的情况。"
-        '只输出 JSON:{"summary": str}——summary 键之外不得添加任何其他键,不要输出日期、统计等额外字段。'
-    )
+    system = prompts.DAILY
     try:
         digest = hashlib.sha256(entries_text.encode()).hexdigest()[:16]
         data = await generate_json("daily_summary", system, entries_text, {"digest": digest}, db)

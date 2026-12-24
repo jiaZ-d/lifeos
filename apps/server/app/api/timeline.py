@@ -12,7 +12,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from ..auth import get_current_user
 from ..db import get_db
 from ..models import Action, ActionStatus, Entry, Report, User
-from ..services import llm, scope
+from ..services import llm, prompts, scope
 
 router = APIRouter(prefix="/api/timeline", tags=["timeline"])
 
@@ -268,7 +268,7 @@ async def _collect_facts(db: AsyncSession, user: User, start: dt.date, end: dt.d
                 Entry.user_id == user.id,
                 Entry.created_at >= dt.datetime.combine(start, dt.time.min).astimezone(),
                 Entry.created_at < dt.datetime.combine(end, dt.time.min).astimezone(),
-            )
+            ).order_by(Entry.created_at, Entry.id)
         )
     ).scalars().all()
     entries = await scope.filter_ai_entries(db, user.id, entries)
@@ -330,13 +330,8 @@ async def generate_report(
     facts = await _collect_facts(db, user, start, end, body.period_type)
 
     label = {"week": "周报", "month": "月报", "year": "年报"}[body.period_type]
-    system = (
-        f"你是个人助理。基于用户的记录事实,写一份{label},Markdown 格式,包含:概述、"
-        "按分类的要点、亮点与不足、下期建议。输入仅包含用户允许分析的记录，摘录可能不完整。"
-        "不要根据缺失记录推断用户的活跃度、习惯或其他领域的投入。样本不足时说明局限，"
-        "只对已记录的事项给出可核对的下一步。只输出 JSON:{\"report\":str}。"
-    )
-    user_msg = f"周期:{facts['period']}\n分类统计:{facts['category_counts']}\n记录数:{facts['total_entries']}\n记录摘录:\n{facts['sample'] or '(该周期无记录)'}"
+    system = prompts.period_report(label)
+    user_msg = f"周期:{facts['period']}\n分类统计:{prompts.canonical(facts['category_counts'])}\n记录数:{facts['total_entries']}\n记录摘录:\n{facts['sample'] or '(该周期无记录)'}"
     try:
         data = await llm.generate_json(f"report_{body.period_type}", system, user_msg, {"k": key}, db)
         content = data.get("report")

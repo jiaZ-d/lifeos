@@ -11,7 +11,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from ..auth import get_current_user
 from ..db import get_db
 from ..models import Entry, Goal, GoalStatus, Projection, Task, User
-from ..services import health, llm, scope
+from ..services import health, llm, prompts, scope
 
 router = APIRouter(prefix="/api/projections", tags=["projections"])
 
@@ -58,24 +58,15 @@ async def create_projection(
     cold_start = personal.get("observed_days", 0) < 14
 
     h = body.horizon_years
-    system = (
-        f"你是人生规划推演专家。综合个人现状(含用户已设定的目标)、社会趋势、行业趋势、健康基线,"
-        f"输出未来 {h} 年的推演。只输出 JSON:"
-        '{"maintained":str,"improved":str,"radar":{"health":[num,num],"finance":[num,num],'
-        '"career":[num,num],"relationship":[num,num],"growth":[num,num]},'
-        f'"milestones":[{{"year":str,"personal":str,"industry":str}},...],'
-        '"key_variables":[str,str,str],"external_trends":{"society":str,"industry":str},"confidence":"high|medium|low"}'
-        f"。radar 数值为 [现状, {h} 年后预测],1-10。说明每条路径的假设、可观察变化和本周可验证的一步，避免预测疾病风险。milestones 覆盖 {h} 年内合理节点"
-        f"(如 {h}>=3 时给 1/{max(2, h//3)}/{h} 年等,不要固定 10 年)。"
-    )
+    system = prompts.projection(h, cold_start)
     user_msg = (
         f"推演年数:{h} 年\n"
-        f"现状问卷:{body.questionnaire}\n"
-        f"社会趋势:{body.society_trend or '由你基于知识判断'}\n"
-        f"行业:{body.industry or '未提供'},岗位:{body.role or '未提供'},年限:{body.industry_years or '未知'}\n"
+        f"现状问卷:{prompts.canonical(body.questionnaire)}\n"
+        f"社会趋势:{body.society_trend or '未提供'}\n"
+        f"行业:{body.industry or '未提供'},岗位:{body.role or '未提供'},年限:{body.industry_years if body.industry_years is not None else '未知'}\n"
     )
     if body.use_personal_data:
-        user_msg += f"个人现状:{personal}\n用户已设定的目标:{referenced_goals}\n健康基线:{health_base}\n"
+        user_msg += f"个人现状:{prompts.canonical(personal)}\n用户已设定的目标:{referenced_goals}\n健康基线:{prompts.canonical(health_base)}\n"
     if cold_start:
         user_msg += "个人观察不足。基于问卷和情景假设，confidence=low。"
     payload = {"industry": body.industry, "cold": cold_start, "h": h}

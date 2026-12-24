@@ -127,6 +127,9 @@ async def test_real_automatic_summary_and_monthly_report(live, acceptance_client
     report = await get(client, auth, "/api/timeline/reports/month/" + month)
     assert report["source"] == "ai" and report["content_md"] == json.loads(live[-1][1])["report"]
     assert "借阅" in report["content_md"]
+    assert [line.strip() for line in report["content_md"].splitlines() if line.startswith("## ")] == [
+        "## 概述", "## 分类要点", "## 亮点与不足", "## 下期一步",
+    ]
     print("PASS AI monthly report and scope", len(report["content_md"]), "characters", flush=True)
 
 
@@ -155,13 +158,14 @@ async def test_real_projection_and_suggestions(live, acceptance_client):
     assert live and not result["degraded"] and result["cold_start"]
     report = result["report"]
     assert report["confidence"] == "low" and report["maintained"] and report["improved"]
-    assert report["milestones"] and report["key_variables"]
+    assert [m["year"] for m in report["milestones"]] == ["第1年", "第2年", "第3年"]
+    assert len(report["key_variables"]) == 3
     for key in ("career", "growth", "finance", "health", "relationship"):
         values = report["radar"][key]
         assert len(values) == 2 and all(1 <= v <= 10 for v in values)
     suggestion = await post(client, auth, f"{url}/{result['id']}/suggest-goals", json={"horizon_years": 3})
     options = suggestion["suggestions"]
-    assert not suggestion["degraded"] and 3 <= len(options) <= 5
+    assert not suggestion["degraded"] and len(options) == 3
     assert (await get(client, auth, url))[0]["suggestions"] == options
     assert not await get(client, auth, "/api/goals")
     applied = await post(client, auth, url + "/apply-suggestion", json={**options[0], "with_tasks": False})

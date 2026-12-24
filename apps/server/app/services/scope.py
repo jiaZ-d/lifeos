@@ -38,7 +38,7 @@ async def ai_visible_entries(db: AsyncSession, user_id: int) -> list[Entry]:
                 Entry.user_id == user_id,
                 Entry.is_private == False,  # noqa: E712
                 Entry.ai_allowed == True,  # noqa: E712
-            )
+            ).order_by(Entry.created_at, Entry.id)
         )
     ).scalars().all()
     return await filter_ai_entries(db, user_id, entries)

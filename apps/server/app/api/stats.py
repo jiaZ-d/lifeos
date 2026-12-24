@@ -22,7 +22,7 @@ from ..auth import get_admin_user, get_current_user, get_current_user_or_cookie
 from ..config import DATA_DIR
 from ..db import get_db
 from ..models import Action, ActionStatus, Entry, EntryCategory, User
-from ..services import backup, entry_index, llm, long_term
+from ..services import backup, entry_index, llm, long_term, prompts
 from ..services.execution import execution_review
 from ..services.insights import review_impact
 from . import knowledge
@@ -190,7 +190,7 @@ async def weekly_report(user: User = Depends(get_current_user), db: AsyncSession
     week_ago = now - dt.timedelta(days=7)
     actions = (
         await db.execute(
-            select(Action).where(Action.user_id == user.id, Action.done_at >= week_ago)
+            select(Action).where(Action.user_id == user.id, Action.done_at >= week_ago).order_by(Action.id)
         )
     ).scalars().all()
     done = [a for a in actions if a.status == ActionStatus.done]
@@ -202,7 +202,7 @@ async def weekly_report(user: User = Depends(get_current_user), db: AsyncSession
     try:
         data = await llm.generate_json(
             "weekly",
-            "你是效率教练。基于事实写 150 字以内周报,含完成情况、拖延点、下周建议。只输出 JSON:{\"report\":str}",
+            prompts.WEEKLY,
             facts,
             {"w": facts[:100]},
             db,

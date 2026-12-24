@@ -1,6 +1,5 @@
 """Goal review, explicit model suggestions and atomic accept/ignore decisions."""
 import datetime as dt
-import json
 from typing import Literal
 
 from fastapi import APIRouter, Depends, HTTPException, Query
@@ -11,7 +10,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from ..auth import get_current_user
 from ..db import get_db
 from ..models import Action, GoalSnapshot, User
-from ..services import llm, reviews, weekly
+from ..services import llm, prompts, reviews, weekly
 from ..services.progress import goal_list
 
 router = APIRouter(prefix="/api/goals", tags=["goal-review"])
@@ -108,8 +107,8 @@ async def review(goal_id: int, ai: bool = False, user: User = Depends(get_curren
                  "history": [{k: row[k] for k in ("day", "actual", "expected")} for row in history[-8:]]}
         try:
             data = await llm.generate_json(
-                "goal_next_step", '基于目标进展建议今天能完成的一步，具体可验证。只输出 JSON {"action":"待办标题，60字内"}。',
-                json.dumps(facts, ensure_ascii=False), {"day": day.isoformat()}, db)
+                "goal_next_step", prompts.GOAL_STEP,
+                prompts.canonical(facts), {"day": day.isoformat()}, db)
             if isinstance(data.get("action"), str) and data["action"].strip():
                 suggestion = data["action"].strip()[:256]
                 source = "ai"
