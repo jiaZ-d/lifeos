@@ -1,5 +1,6 @@
 import React, { useEffect, useState } from 'react'
 import { Link } from 'react-router-dom'
+import { ReviewEvidence, ReviewScope } from './ReviewEvidence.jsx'
 import DateInput from './DateInput.jsx'
 import { api } from '../api.js'
 
@@ -70,9 +71,12 @@ export default function GoalReview({ goal, reload }) {
   const [busy, setBusy] = useState(false)
   const [error, setError] = useState('')
   const [feedback, setFeedback] = useState('')
+  const [checked, setChecked] = useState([])
+  const [generating, setGenerating] = useState(false)
 
   async function refresh(ai = false, operation = null) {
     setBusy(true)
+    setGenerating(ai)
     setError('')
     setFeedback('')
     try {
@@ -80,14 +84,23 @@ export default function GoalReview({ goal, reload }) {
         await operation()
         await reload()
       }
-      const result = await api.post(url + '/review' + (ai ? '?ai=true' : ''), {})
+      const entries = ai ? (data?.evidence?.entries || []).filter(e => checked.includes(e.id))
+        .map(({ id, version }) => ({ id, version })) : []
+      const result = await api.post(url + '/review' + (ai ? '?ai=true' : ''), { entries })
       setData(result)
-      setTitle(result.suggestion)
+      setChecked(result.selected_ids || [])
+      if (!ai || result.source === 'ai' || title === data?.suggestion) setTitle(result.suggestion)
       if (ai && result.source === 'local') setFeedback('模型未返回有效建议，已保留本地建议。')
       else if (operation && !result.decision) setFeedback('进度已更新。')
     } catch (e) {
+      if (ai && (e.status === 409 || e.status === 404)) {
+        setChecked([])
+        setData(null)
+        setTitle('')
+      }
       setError(e.message)
     } finally {
+      setGenerating(false)
       setBusy(false)
     }
   }
@@ -95,7 +108,7 @@ export default function GoalReview({ goal, reload }) {
   const save = event => {
     event.preventDefault()
     refresh(false, () => api.put(url, {
-      deadline: deadline || null, ...(goal.tracking === 'numeric' && { current_value: Number(value) }),
+      version: goal.version, deadline: deadline || null, ...(goal.tracking === 'numeric' && { current_value: Number(value) }),
     }))
   }
   const decide = decision => refresh(false, () => api.post(url + '/review/decision', {
@@ -118,6 +131,7 @@ export default function GoalReview({ goal, reload }) {
             : '预计进度按创建日至截止日线性估算。当天快照可更新，过去的快照保持不变。'}</div>
           {data.stagnant && <span className="badge warn">连续 7 天进度未变化，建议缩小下一步</span>}
         </div>
+        <ReviewEvidence data={data} />
         {goal.status === 'active' && <form className="row review-form" onSubmit={save}>
           {goal.tracking === 'numeric' && <label>当前累计值（{goal.unit || '单位'}）
             <input required type="number" min="0" max="1000000000000" step="any" value={value}
@@ -133,12 +147,14 @@ export default function GoalReview({ goal, reload }) {
             <label>{data.source === 'ai' ? 'AI 建议' : '本地建议'} · 可编辑
               <input aria-label="复盘建议" maxLength={256} value={title} disabled={busy}
                 onChange={e => setTitle(e.target.value)} /></label>
+            <ReviewScope data={data} busy={busy} checked={checked} setChecked={setChecked} />
+            {generating && <div role="status">正在生成建议并核对引用…</div>}
             <div className="row">
               <button disabled={busy || !title.trim()} onClick={() => decide('accepted')}>采纳并加入今日</button>
               <button className="ghost" disabled={busy} onClick={() => refresh(true)}>AI 调整建议</button>
               <button className="text-button" disabled={busy} onClick={() => decide('ignored')}>今天忽略</button>
             </div>
-            <small className="muted">采纳后新增一条 15 分钟待办。点击 AI 调整会向配置的模型发送此目标、下一任务及近期进度。</small>
+            <small className="muted">采纳后新增一条 15 分钟待办，不会自动更改目标进度。</small>
           </div>}
       </div>
       <History history={data.history} today={data.day} followUp={data.follow_up} />

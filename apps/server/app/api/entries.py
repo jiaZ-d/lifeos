@@ -6,20 +6,21 @@ import json
 import re
 from pathlib import Path
 
-from fastapi import APIRouter, Depends, File, Form, HTTPException, Query, Response, UploadFile, status
+from fastapi import Depends, File, Form, HTTPException, Query, Response, UploadFile, status
 from pydantic import BaseModel, Field
-from sqlalchemy import select, text, update
+from sqlalchemy import select, text, tuple_, update
 from sqlalchemy.exc import IntegrityError, OperationalError
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from ..route_group import RouteGroup
 from .. import schemas
 from ..auth import get_current_user
 from ..db import get_db
-from ..models import Entry, EntryCategory, Goal, PrivacySetting, User
+from ..models import Entry, EntryCategory, Goal, PrivacySetting, User, version_timestamp
 from .tasks import _owned
-from ..services import crypto, entry_index
+from ..services import crypto, entry_index, storage
 
-router = APIRouter(prefix="/api/entries", tags=["entries"])
+router = RouteGroup(prefix="/api/entries", tags=["entries"])
 
 PRIVATE_NULLABLE = ("title", "content", "mood", "tags", "extra_json")  # clarify-3
 
@@ -28,7 +29,7 @@ def _category_values(categories: list[str]) -> list[EntryCategory]:
     return [EntryCategory(c) for c in categories]
 
 
-def _to_out(e: Entry) -> schemas.EntryOut:
+def _to_out(e) -> schemas.EntryOut:
     return schemas.EntryOut(
         id=e.id, goal_id=None if e.is_private else e.goal_id,
         categories=e.categories or [],
@@ -118,37 +119,98 @@ async def create_entry(
     return _to_out(e)
 
 
+# Neither the journal nor public searches need the private ciphertext, the
+# idempotency key or ORM identity tracking.
+_ENTRY_COLUMNS = tuple(Entry.__table__.c[name] for name in schemas.EntryOut.model_fields)
+
+
 @router.get("", response_model=list[schemas.EntryOut])
 async def list_entries(
     entry_id: int | None = Query(default=None, gt=0),
-    category: str | None = None,
+    category: EntryCategory | None = None,
     tag: str | None = None,
     start: dt.date | None = None,
     end: dt.date | None = None,
-    limit: int = Query(default=50, le=200),
-    offset: int = 0,
+    limit: int = Query(default=50, ge=1, le=200),
+    offset: int = Query(default=0, ge=0),
+    before: dt.datetime | None = None,
+    before_id: int | None = Query(None, ge=1, le=2**63 - 1),
     user: User = Depends(get_current_user),
     db: AsyncSession = Depends(get_db),
 ):
     """Timeline. Category filter uses primary_category (statistic scope, P0-2)."""
-    q = select(Entry).where(Entry.user_id == user.id)
+    if (before is None) != (before_id is None) or (before is not None and (offset or entry_id)):
+        raise HTTPException(422, "连续翻页需要上页末条记录的时间和编号，请勿同时指定偏移量或单条记录")
+    q = select(*_ENTRY_COLUMNS).where(Entry.user_id == user.id)
+    if before is not None:
+        q = q.where(tuple_(Entry.created_at, Entry.id) < (before, before_id))
     if entry_id is not None:
         q = q.where(Entry.id == entry_id)
     if category:
-        q = q.where(Entry.primary_category == EntryCategory(category))
+        q = q.where(Entry.primary_category == category)
     if tag:
         q = q.where(Entry.tags.contains([tag]))
     if start:
         q = q.where(Entry.created_at >= start)
     if end:
         q = q.where(Entry.created_at < end + dt.timedelta(days=1))
-    q = q.order_by(Entry.created_at.desc()).limit(limit).offset(offset)
-    return [_to_out(e) for e in (await db.execute(q)).scalars().all()]
+    q = q.order_by(Entry.created_at.desc(), Entry.id.desc()).limit(limit).offset(offset)
+    return [_to_out(e) for e in (await db.execute(q))]
 
 
 class SearchIn(BaseModel):
     q: str = Field(min_length=1, max_length=120)
     pin: str | None = Field(default=None, max_length=32)
+    limit: int | None = Field(default=None, ge=1, le=100, strict=True)
+    after_id: int | None = Field(default=None, ge=1, le=2**63 - 1, strict=True)
+    compact: bool = False
+
+
+_SEARCH_FIELDS = ", ".join(f"e.{col.name}" for col in _ENTRY_COLUMNS)
+
+
+async def public_hits(db, uid, q, body):
+    # Apply account and privacy filters *before* LIMIT. Let FTS5 walk rowids
+    # in order and stop as soon as a page and its single lookahead are found.
+    fields = ("e.id, e.title, CASE WHEN coalesce(e.title, '') = '' THEN substr(e.content, 1, 32) END AS content"
+              if body.compact else _SEARCH_FIELDS)
+    params = {"uid": uid, "after": body.after_id or 0, "count": body.limit + 1 if body.limit else -1}
+
+    async def fetch(source, condition, order):
+        statement = text(f"SELECT {fields} FROM {source} WHERE e.user_id=:uid AND e.is_private=0 "
+                         f"AND {condition} ORDER BY {order} LIMIT :count")
+        if body.compact:
+            return [dict(r) for r in (await db.execute(statement, params)).mappings()]
+        typed = statement.columns(*_ENTRY_COLUMNS)
+        if body.limit:
+            rows = await db.execute(typed, params)
+            return [_to_out(item).model_dump(mode="json") for item in rows]
+        items = []
+        rows = await db.stream(typed, params)
+        try:
+            async for batch in rows.partitions(256):
+                items.extend(_to_out(item).model_dump(mode="json") for item in batch)
+        finally:
+            await rows.close()
+        return items
+
+    if len(q) >= 3:
+        params["phrase"] = '"' + q.replace('"', '""') + '"'
+        try:
+            results = await fetch(
+                "entries_fts CROSS JOIN entries AS e ON e.id=entries_fts.rowid",
+                "entries_fts MATCH :phrase AND entries_fts.rowid>:after", "entries_fts.rowid",
+            )
+            if results:
+                return results
+        except OperationalError as exc:
+            # Early databases may not have initialized the optional index yet.
+            if "fts" not in str(exc.orig).lower():
+                raise
+            await db.rollback()
+    params["term"] = "%" + q.replace("!", "!!").replace("%", "!%").replace("_", "!_") + "%"
+    return await fetch("entries AS e", "e.id>:after AND (e.title LIKE :term ESCAPE '!' "
+                       "OR e.content LIKE :term ESCAPE '!')", "e.id")
 
 
 @router.post("/search")
@@ -156,57 +218,35 @@ async def search_entries(
     body: SearchIn,
     user: User = Depends(get_current_user),
     db: AsyncSession = Depends(get_db),
-):
+) -> dict:
     """FTS5 search (trigram, >=3 chars; shorter falls back to LIKE).
     Private entries are searched only in-session over decrypted set (clarify-5),
     which requires the PIN; otherwise they are skipped. The PIN travels in the
     request body so it never reaches URLs or access logs."""
     q, pin = body.q.strip(), body.pin
-    await entry_index.ensure(db)
-    ids: list[int] = []
-    if len(q) >= 3:
-        # a quoted phrase keeps "-", ":" and friends from being read as FTS5 operators
-        phrase = '"' + q.replace('"', '""') + '"'
-        try:
-            rows = await db.execute(
-                text("SELECT rowid FROM entries_fts WHERE entries_fts MATCH :m"), {"m": phrase}
-            )
-            ids = [r[0] for r in rows]
-        except OperationalError:  # any other syntax the index rejects: fall through to LIKE
-            await db.rollback()
-            ids = []
-    if not ids:
-        like = "%" + q.replace("\\", "\\\\").replace("%", "\\%").replace("_", "\\_") + "%"
-        rows = await db.execute(
-            text(
-                "SELECT id FROM entries WHERE user_id=:u AND is_private=0 "
-                "AND (title LIKE :l ESCAPE '\\' OR content LIKE :l ESCAPE '\\')"
-            ),
-            {"u": user.id, "l": like},
-        )
-        ids = [r[0] for r in rows]
-
-    items = (
-        await db.execute(
-            select(Entry).where(Entry.id.in_(ids), Entry.user_id == user.id, Entry.is_private == False)  # noqa: E712
-        )
-    ).scalars().all()
+    if (body.compact and pin) or (body.limit is None and (body.compact or body.after_id is not None)):
+        raise HTTPException(422, "精简搜索仅限公开记录，分页和精简搜索必须指定每页条数")
+    uid = user.id
+    items = await public_hits(db, uid, q, body)
+    cursor = None
+    if body.limit is not None and len(items) > body.limit:
+        items.pop()
+        cursor = items[-1]["id"]
 
     decrypted: list[dict] = []
     if pin:
         keys = (
             await db.execute(
-                text("SELECT * FROM user_keys WHERE user_id = :u"), {"u": user.id}
+                text("SELECT * FROM user_keys WHERE user_id = :u"), {"u": uid}
             )
         ).mappings().first()
         if keys and crypto.verify_pin(pin, keys["pin_verify_salt"], keys["pin_verify_hash"]):
             dek = crypto.unwrap_dek(keys["wrapped_dek"], pin, keys["kek_salt"])
-            priv = (
-                await db.execute(
-                    select(Entry).where(Entry.user_id == user.id, Entry.is_private == True)  # noqa: E712
-                )
-            ).scalars().all()
-            for p in priv:
+            priv = await db.stream_scalars(
+                select(Entry).where(Entry.user_id == uid, Entry.is_private.is_(True))
+                .execution_options(yield_per=64)
+            )
+            async for p in priv:
                 try:
                     data = json.loads(crypto.decrypt_payload(dek, p.encrypted_blob))
                 except Exception:
@@ -222,7 +262,8 @@ async def search_entries(
                             "extra_json": data.get("extra_json"),
                         }
                     )
-    return {"results": [_to_out(e).model_dump(mode="json") for e in items], "private_hits": decrypted}
+    return {"results": items, "private_hits": decrypted,
+            **({"next_after": cursor} if body.limit is not None else {})}
 
 
 @router.post("/unlock/{entry_id}", response_model=schemas.EntryOut)
@@ -276,7 +317,9 @@ async def upload_attachment(
     if e is None:
         raise HTTPException(status.HTTP_404_NOT_FOUND, "Entry not found")
 
-    raw = await file.read()
+    if not file.filename or any(c in file.filename for c in "/\\:\x00"):
+        raise HTTPException(400, "无效的附件名称")
+    encrypted = None
     prefix = upload_id or _uuid.uuid4().hex
     stored_name = f"{prefix}_{file.filename}"
     rel_dir = Path(cfg.files_dir) / str(user.id) / str(entry_id)
@@ -290,21 +333,26 @@ async def upload_attachment(
         if keys is None or not crypto.verify_pin(pin or "", keys["pin_verify_salt"], keys["pin_verify_hash"]):
             raise HTTPException(status.HTTP_401_UNAUTHORIZED, "Wrong PIN")
         dek = crypto.unwrap_dek(keys["wrapped_dek"], pin, keys["kek_salt"])
-        raw = _encrypt_bytes(dek, raw)
-    # Lock only after reading the upload. Recheck the attachment list inside the write transaction.
-    await db.execute(text("UPDATE entries SET id=id WHERE id=:id AND user_id=:uid"),
-                     {"id": entry_id, "uid": user.id})
-    await db.refresh(e)
-    if upload_id:
-        prior = next((rel for rel in e.attachments or [] if Path(rel).name.startswith(prefix + "_")), None)
-        if prior:
-            return {"ok": True, "path": prior, "name": file.filename}
-    out_path.write_bytes(raw)
-
-    rel = f"{user.id}/{entry_id}/{stored_name}"
-    e.attachments = list(e.attachments or []) + [rel]
-    await db.commit()
-    return {"ok": True, "path": rel, "name": file.filename}
+        encrypted = _encrypt_bytes(dek, await file.read())
+    # Stage outside the SQLite write lock and recheck idempotency inside it.
+    async with storage.staged_upload(file, rel_dir, encrypted=encrypted) as temp:
+        locked = await db.execute(text("UPDATE entries SET id=id WHERE id=:id AND user_id=:uid"),
+                                  {"id": entry_id, "uid": user.id})
+        if not locked.rowcount:
+            raise HTTPException(404, "Entry not found")
+        was_private = e.is_private
+        await db.refresh(e)
+        if was_private != e.is_private:
+            raise HTTPException(409, "记录的隐私状态已变化，请重试")
+        if upload_id:
+            prior = next((rel for rel in e.attachments or [] if Path(rel).name.startswith(prefix + "_")), None)
+            if prior:
+                return {"ok": True, "path": prior, "name": file.filename}
+        temp.replace(out_path)
+        rel = f"{user.id}/{entry_id}/{stored_name}"
+        e.attachments = list(e.attachments or []) + [rel]
+        await db.commit()
+        return {"ok": True, "path": rel, "name": file.filename}
 
 
 def _encrypt_bytes(dek: bytes, data: bytes) -> bytes:
@@ -461,6 +509,7 @@ async def update_entry(
         updates["encrypted_blob"] = crypto.encrypt_payload(dek, json.dumps(data, ensure_ascii=False).encode())
     if body.categories:
         updates["primary_category"] = EntryCategory(body.categories[0])
+    updates["updated_at"] = version_timestamp(e.updated_at)
     stmt = update(Entry).where(
         Entry.id == entry_id, Entry.user_id == user.id,
         Entry.updated_at == (body.expected_updated_at or e.updated_at),

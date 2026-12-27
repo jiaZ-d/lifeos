@@ -90,9 +90,9 @@ export default function ExecutionReview({ onTimeChange, revision }) {
     {error ? <div className="notice error" role="alert">执行分析加载失败，{error}
       <button type="button" className="text-button" onClick={retry}>重试</button></div>
       : !data ? <Loading label="正在分析执行情况…" /> : <>
-        <p className="muted">{data.since} 至 {data.today} · 按完成日统计，未记录的用时留空。</p>
+        <p className="muted">{data.since} 至 {data.today} · 实际投入按当天记录累计，包含未完成的待办。其余完成数据按完成日统计，未记用时留空。</p>
         <div className="stat-grid">
-          <Stat label="实际投入" value={t.minutes ?? '—'} unit="分钟" />
+          <Stat label="实际投入" value={data.effort_minutes ?? '—'} unit="分钟" />
           <Stat label="已记用时 / 已完成" value={t.recorded} total={t.done} unit="项" />
           <Stat label="用时偏差" value={t.bias == null ? '—' : signed(t.bias) + '%'} />
           <Stat label="按期完成率" value={s.due ? Math.round(1000 * s.on_time / s.due) / 10 + '%' : '—'} />

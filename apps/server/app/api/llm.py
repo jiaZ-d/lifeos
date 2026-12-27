@@ -3,18 +3,20 @@ from __future__ import annotations
 
 import datetime as dt
 
-from fastapi import APIRouter, Depends, HTTPException, status
+from fastapi import Depends, HTTPException, status
 from pydantic import BaseModel, Field
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from ..route_group import RouteGroup
 from ..auth import get_admin_user, get_current_user
 from ..db import get_db
 from ..models import Goal, Granularity, Task, User
 from ..services import llm, scope
 from ..services.summaries import build_daily_summary_text, ensure_daily_summary
+from . import plan_writes
 
-router = APIRouter(prefix="/api/llm", tags=["llm"])
+router = RouteGroup(prefix="/api/llm", tags=["llm"])
 
 
 class GenTasksIn(BaseModel):
@@ -22,11 +24,13 @@ class GenTasksIn(BaseModel):
     granularity: Granularity
     profile_summary: str | None = None
     force_refresh: bool = False
+    apply: bool = False
 
 
 class GenActionsIn(BaseModel):
     task_id: int
     preference: str | None = None
+    apply: bool = False
 
 
 async def _profile_summary(db: AsyncSession, user: User) -> str:
@@ -52,16 +56,20 @@ async def generate_tasks(
         raise HTTPException(status.HTTP_404_NOT_FOUND, "Goal not found")
     profile = body.profile_summary or await _profile_summary(db, user)
     try:
-        tasks = await llm.generate_tasks(db, goal.title, goal.description or "", body.granularity.value, profile)
-        cached = any(t.get("_cached") for t in tasks if isinstance(t, dict))
+        tasks, cached = await llm.generate_task_batch(
+            db, goal.title, goal.description or "", body.granularity.value, profile
+        )
+        result = {"tasks": tasks, "degraded": False, "cached": cached}
     except llm.LLMUnavailable as exc:
         tasks = llm.fallback_tasks(goal.title, body.granularity.value)
-        cached = False
-        degraded = True
-        return {"tasks": tasks, "degraded": True, "cached": False, "error": str(exc)}
-    else:
-        degraded = False
-    return {"tasks": tasks, "degraded": degraded, "cached": cached}
+        result = {"tasks": tasks, "degraded": True, "cached": False, "error": str(exc)}
+    if body.apply:
+        batch = [Task(user_id=user.id, goal_id=goal.id, granularity=body.granularity,
+                      title=item["title"].strip()[:256], priority=item["priority"],
+                      estimate_hours=item["estimate_hours"]) for item in tasks]
+        created = await plan_writes.save_tasks(db, goal, batch)
+        result.update(created=len(created), skipped=len(batch) - len(created))
+    return result
 
 
 @router.post("/generate-actions")
@@ -73,17 +81,18 @@ async def generate_actions(
     ).scalar_one_or_none()
     if task is None:
         raise HTTPException(status.HTTP_404_NOT_FOUND, "Task not found")
+    day = dt.date.today()
     try:
         actions = await llm.generate_actions(db, task.title, body.preference or "")
         degraded = False
     except llm.LLMUnavailable:
-        actions = [
-            {"title": f"第一步:{task.title[:20]} 准备", "minutes": 20},
-            {"title": f"执行:{task.title[:20]}", "minutes": 45},
-            {"title": f"回顾:{task.title[:20]} 结果", "minutes": 15},
-        ]
+        actions = llm.fallback_actions(task.title)
         degraded = True
-    return {"actions": actions, "degraded": degraded}
+    result = {"actions": actions, "degraded": degraded}
+    if body.apply:
+        created = await plan_writes.save_actions(db, task, day, actions)
+        result.update(created=created, skipped=len(actions) - created)
+    return result
 
 
 class SummaryIn(BaseModel):
@@ -230,6 +239,7 @@ async def get_config(user: User = Depends(get_current_user)):
     return {
         "base_url": cfg.get("base_url") or "https://open.bigmodel.cn/api/paas/v4",
         "model": cfg.get("model") or "glm-5.3-flash",
+        "preset_models": PRESET_MODELS,
         "has_api_key": bool(key),
         "api_key_masked": masked,
         "thinking": cfg.get("thinking") if cfg.get("thinking") in THINKING_LEVELS else "default",

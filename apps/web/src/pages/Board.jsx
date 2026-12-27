@@ -1,5 +1,7 @@
 import React, { useEffect, useState } from 'react'
+import { Link, useSearchParams } from 'react-router-dom'
 import { api } from '../api.js'
+import { GoalField } from '../components/GoalLinks.jsx'
 import { Page } from '../components/Page.jsx'
 import { Icon } from '../components/Icon.jsx'
 import { Segmented } from '../components/Segmented.jsx'
@@ -7,6 +9,7 @@ import { ConfirmModal, MenuItem, MoreMenu, PromptModal } from '../components/Mod
 import { Field } from '../components/Field.jsx'
 import DateInput from '../components/DateInput.jsx'
 import { Loading, Notice } from '../components/Feedback.jsx'
+import { usePlanDialog } from '../components/PlanDialog.jsx'
 import { formatDate } from '../lib/format.js'
 
 const COLUMNS = [['backlog', '未开始'], ['doing', '进行中'], ['done', '已完成']]
@@ -14,12 +17,18 @@ const DIMENSIONS = [['goal', '目标'], ['sub', '子目标'], ['month', '月度�
 const DIMENSION_CN = Object.fromEntries(DIMENSIONS)
 const GRAN_OF = { goal: 'year', sub: 'year', month: 'month', week: 'week' }
 const PRIORITY_CN = { 1: '高优先', 3: '低优先' } // 2 是默认值，不额外标注
-const EMPTY_FORM = { title: '', due: '', priority: 2 }
+const EMPTY_FORM = { title: '', due: '', priority: 2, goal: null, parent: null }
 
 export default function Board() {
   const [dimension, setDimension] = useState('week')
   const [board, setBoard] = useState(null)
-  const [busy, setBusy] = useState(null)
+  const [params, setParams] = useSearchParams()
+  const filter = Number(params.get('goal')) || null
+  const [goals, setGoals] = useState([])
+  const [parents, setParents] = useState([])
+  const activeGoals = goals?.filter(g => g.status === 'active')
+  const byGoal = new Map(goals?.map(g => [g.id, g]))
+  const url = '/api/board?dimension=' + dimension + (filter ? '&goal_id=' + filter : '')
   const [notice, setNotice] = useState(null) // { text, error? }
   // 新建/编辑共用一个弹窗：editing 为 null 时是新建
   const [formOpen, setFormOpen] = useState(false)
@@ -28,34 +37,52 @@ export default function Board() {
   const [deleting, setDeleting] = useState(null)
 
   useEffect(() => {
+    let live = true
+    api.get('/api/goals/options').then(items => { if (live) setGoals(items) })
+      .catch(() => { if (live) setGoals(null) })
+    return () => { live = false }
+  }, [formOpen])
+
+  useEffect(() => {
+    if (!formOpen || editing || dimension === 'sub') return
+    let live = true
+    setParents([])
+    api.get('/api/tasks').then(tasks => {
+      if (live) setParents(tasks.filter(t => t.status !== 'done' && (t.granularity === 'year' ||
+        (dimension === 'week' && t.granularity === 'month'))))
+    }).catch(() => { if (live) setParents(null) })
+    return () => { live = false }
+  }, [dimension, formOpen, editing])
+
+  useEffect(() => {
     let active = true
     setBoard(null)
-    api.get(`/api/board?dimension=${dimension}`).then((result) => {
+    api.get(url).then((result) => {
       if (active) setBoard(result)
     }).catch((error) => {
       if (active) setNotice({ text: error.message, error: true })
     })
     return () => { active = false }
-  }, [dimension])
+  }, [url])
 
-  const refresh = async () => setBoard(await api.get(`/api/board?dimension=${dimension}`))
+  const refresh = async () => setBoard(await api.get(url))
 
-  const guard = async (operation, feedback) => {
+  const guard = async (operation) => {
     setNotice(null)
     try {
-      await operation()
+      const feedback = await operation()
       await refresh()
-      if (feedback) setNotice({ text: feedback })
+      if (typeof feedback === 'string') setNotice({ text: feedback })
     } catch (error) {
       setNotice({ text: error.message, error: true })
     }
   }
 
-  const move = (card, to) => guard(() => api.put(`/api/tasks/${card.id}`, { status: to }))
+  const move = (card, to) => guard(() => api.put(`/api/tasks/${card.id}`, { status: to, version: card.version }))
 
   const openAdd = () => {
     setEditing(null)
-    setForm(EMPTY_FORM)
+    setForm({ ...EMPTY_FORM, goal: filter })
     setFormOpen(true)
   }
 
@@ -68,15 +95,19 @@ export default function Board() {
 
   const submitForm = async () => {
     const payload = { title: form.title.trim(), priority: form.priority, due_date: form.due || null }
+    if (!payload.title) throw new Error('请填写任务标题。')
     if (editing) {
-      await api.put(`/api/tasks/${editing.id}`, payload)
+      await api.put(`/api/tasks/${editing.id}`, { ...payload, version: editing.version })
       await refresh()
       setFormOpen(false)
       setNotice({ text: '已保存修改。' })
     } else {
-      await api.post('/api/tasks', { granularity: GRAN_OF[dimension], ...payload })
-      await refresh()
+      await api.post('/api/tasks', { granularity: GRAN_OF[dimension], goal_id: form.goal, parent_task_id: form.parent, ...payload })
       setFormOpen(false)
+      if (filter && filter !== form.goal) setParams(form.goal ? { goal: form.goal } : {})
+      else {
+        try { await refresh() } catch { setNotice({ text: '已添加，刷新后可查看新任务。' }); return }
+      }
       setNotice({ text: `已在「${DIMENSION_CN[dimension]}」添加。` })
     }
   }
@@ -90,35 +121,21 @@ export default function Board() {
     })
   }
 
-  const genActions = async (card) => {
-    setBusy(card.id)
-    await guard(async () => {
-      const r = await api.post('/api/llm/generate-actions', { task_id: card.id })
-      for (const a of r.actions) {
-        await api.post('/api/actions', { task_id: card.id, title: a.title, minutes: a.minutes ?? 30 })
-      }
-      return r.degraded ? 'AI 不可用，已用模板拆解' : `已拆解为 ${r.actions.length} 个每日待办`
-    })
-    setBusy(null)
-  }
-
-  const decompose = async (card, target) => {
-    setBusy(card.id)
-    await guard(async () => {
-      const r = await api.post(`/api/tasks/${card.id}/decompose`)
-      return r.degraded
-        ? `AI 不可用，已按模板生成 ${r.children.length} 条${target}（时间顺序、循序渐进）`
-        : `已生成 ${r.children.length} 条${target}`
-    })
-    setBusy(null)
-  }
+  const plan = usePlanDialog({ reload: refresh, setNotice })
 
   return (
-    <Page title="看板" desc="切换计划层级，查看进展与下一步。">
+    <Page title="看板" desc="切换计划层级，查看进展与下一步。" actions={plan.historyButton}>
+      {plan.dialog}
       <div className="toolbar">
         <Segmented label="计划层级" options={DIMENSIONS} value={dimension} onChange={setDimension} />
+        {(goals?.length > 0 || filter) && <select aria-label="按目标筛选" value={filter || ''}
+          onChange={e => setParams(e.target.value ? { goal: e.target.value } : {})}>
+          <option value="">全部目标</option>
+          {filter && !byGoal.has(filter) && <option value={filter}>已选目标</option>}
+          {goals?.map(g => <option key={g.id} value={g.id}>{g.title}{g.status === 'paused' ? '（已暂停）' : ''}</option>)}
+        </select>}
         {dimension !== 'goal' && (
-          <button type="button" onClick={openAdd}>
+          <button type="button" disabled={!!filter && byGoal.get(filter)?.status !== 'active'} onClick={openAdd}>
             <Icon name="plus" />新建{DIMENSION_CN[dimension]}
           </button>
         )}
@@ -141,7 +158,8 @@ export default function Board() {
                 // 叶子任务的进度非 0 即 100，和所在列重复，不显示进度条。
                 const derived = c.derived && dimension !== 'goal'
                 const manual = !c.derived && dimension !== 'goal'
-                const active = manual && key !== 'done'
+                const owner = byGoal.get(c.goal_id)
+                const active = manual && key !== 'done' && (!owner || owner.status === 'active')
                 return (
                   <div className="kcard" key={c.id}>
                     <div className="kcard-head">
@@ -150,7 +168,13 @@ export default function Board() {
                         ? <span className="badge">由下层推导</span>
                         : PRIORITY_CN[c.priority] && <span className="badge">{PRIORITY_CN[c.priority]}</span>}
                     </div>
+                    {owner && <Link className="inline-link" to={'/goals?goal=' + owner.id}>
+                      {dimension === 'goal' ? '查看目标' : owner.title}{owner.status === 'paused' ? ' · 已暂停'
+                        : owner.status === 'done' ? ' · 目标已完成' : dimension === 'goal' && key === 'done' ? ' · 计划已完成，待确认交付' : ''}
+                    </Link>}
                     {c.parent_title && <div className="muted kcard-parent">↳ {c.parent_title}</div>}
+                    {c.sessions_done > 0 && <small className="muted">已推进 {c.sessions_done} 次{active && ' · 交付后请点完成'}</small>}
+                    {c.needs_confirmation && key !== 'done' && <small className="muted">已退回，保留原有步骤记录</small>}
                     {(c.derived || dimension === 'goal') && <div className="progress" role="img"
                       aria-label={`完成度 ${Math.round((c.progress || 0) * 100)}%`}>
                       <div style={{ width: `${(c.progress || 0) * 100}%` }} /></div>}
@@ -160,16 +184,16 @@ export default function Board() {
                       {key === 'doing' && <button type="button" className="text-button" onClick={() => move(c, 'done')}>完成</button>}
                       {key === 'done' && <button type="button" className="text-button" onClick={() => move(c, 'backlog')}>退回</button>}
                       {active && dimension === 'week' && (
-                        <button type="button" className="text-button" disabled={busy === c.id} onClick={() => genActions(c)}>
-                          <Icon name="sparkle" />{busy === c.id ? '拆解中…' : 'AI 拆解待办'}
+                        <button type="button" className="text-button" onClick={() => plan.open(c, 'action')}>
+                          <Icon name="sparkle" />AI 拆解待办
                         </button>)}
                       {active && dimension === 'month' && (
-                        <button type="button" className="text-button" disabled={busy === c.id} onClick={() => decompose(c, '周任务')}>
-                          <Icon name="sparkle" />{busy === c.id ? '生成中…' : '拆解为周任务'}
+                        <button type="button" className="text-button" onClick={() => plan.open(c, 'week')}>
+                          <Icon name="sparkle" />拆解为周任务
                         </button>)}
                       {active && dimension === 'sub' && (
-                        <button type="button" className="text-button" disabled={busy === c.id} onClick={() => decompose(c, '月度规划')}>
-                          <Icon name="sparkle" />{busy === c.id ? '生成中…' : '拆解为月度规划'}
+                        <button type="button" className="text-button" onClick={() => plan.open(c, 'month')}>
+                          <Icon name="sparkle" />拆解为月度规划
                         </button>)}
                       <MoreMenu label={`「${c.title}」的更多操作`}>
                         <MenuItem onClick={() => openEdit(c)}>修改</MenuItem>
@@ -192,6 +216,21 @@ export default function Board() {
           <input autoFocus required maxLength={256} value={form.title}
             onChange={(e) => setForm({ ...form, title: e.target.value })} />
         </Field>
+        {!editing && <>
+          <GoalField goals={activeGoals ?? null} value={form.goal}
+            onChange={goal => setForm({ ...form, goal, parent: null })} />
+          {byGoal.get(form.goal)?.tracking === 'plan' && !byGoal.get(form.goal)?.task_count &&
+            byGoal.get(form.goal)?.direct_total > 0 &&
+            <small className="muted">添加后按任务树计算进度。直接完成的步骤会单独保留。</small>}
+          {dimension !== 'sub' && (parents ? <Field label="上级任务">
+            <select aria-label="上级任务" value={form.parent || ''}
+              onChange={e => setForm({ ...form, parent: Number(e.target.value) || null })}>
+              <option value="">独立任务</option>
+              {parents.filter(t => t.goal_id === form.goal).map(t =>
+                <option value={t.id} key={t.id}>{t.granularity === 'year' ? '子目标' : '月度规划'} · {t.title}</option>)}
+            </select>
+          </Field> : <small role="alert">暂时无法读取上级任务，可独立新建。</small>)}
+        </>}
         <div className="field">
           <span className="field-label">优先级</span>
           <Segmented label="优先级" options={[['1', '高'], ['2', '默认'], ['3', '低']]}

@@ -1,0 +1,170 @@
+import React, { useEffect, useState } from 'react'
+import { Link, useBlocker, useOutletContext } from 'react-router-dom'
+import { api } from '../api.js'
+import { draftKey, readDraft, writeDraft } from '../lib/drafts.js'
+import DraftShelf from './DraftShelf.jsx'
+import { Icon } from './Icon.jsx'
+import { Markdown } from './Markdown.jsx'
+import { Notice } from './Feedback.jsx'
+import { ConfirmModal } from './Modal.jsx'
+
+const labels = { week: '周报', month: '月报', year: '年报' }
+const sourceNames = { ai: 'AI 生成', local: '本地生成', edited: '已编辑' }
+
+export default function PeriodReport({ data, canLeave, sectionRef, back }) {
+  const { view, period_key: period, period_label: label } = data
+  const storageKey = draftKey(useOutletContext(), 'report-' + view + '-' + period)
+  const path = '/api/timeline/reports/' + view + '/' + encodeURIComponent(period)
+  const [report, setReport] = useState(null)
+  const [draft, setDraft] = useState(() => {
+    const saved = readDraft(storageKey, null)
+    return typeof saved?.form?.content === 'string' ? saved.form : null
+  })
+  const [editing, setEditing] = useState(false)
+  const [kept, setKept] = useState(true)
+  const [busy, setBusy] = useState(false)
+  const [candidate, setCandidate] = useState(null)
+  const [confirm, setConfirm] = useState('')
+  const [notice, setNotice] = useState(null)
+  const [retry, setRetry] = useState(0)
+  const unsafe = !!draft && !kept
+  const blocker = useBlocker(unsafe)
+  const stale = draft && report && draft.version !== report.version
+
+  useEffect(() => {
+    let active = true
+    api.get(path).then(saved => { if (active) setReport(saved) })
+      .catch(e => { if (active) setNotice({ text: e.message, error: true }) })
+    return () => { active = false }
+  }, [path, retry])
+
+  useEffect(() => {
+    if (!unsafe) return
+    const guard = () => window.confirm('本机草稿未能保存，切换后会丢失未保存的文字。确定离开？')
+    const warn = e => { e.preventDefault(); e.returnValue = '' }
+    canLeave.current = guard
+    window.addEventListener('beforeunload', warn)
+    return () => { canLeave.current = null; window.removeEventListener('beforeunload', warn) }
+  }, [unsafe, canLeave])
+  useEffect(() => {
+    if (blocker.state === 'blocked') {
+      if (canLeave.current?.()) blocker.proceed()
+      else blocker.reset()
+    }
+  }, [blocker, canLeave])
+
+  function changeDraft(content, version = draft?.version || report.version) {
+    const next = content == null || (content === report.content_md && version === report.version)
+      ? null : { content, version }
+    setDraft(next)
+    setKept(writeDraft(storageKey, next ? { form: next } : null))
+  }
+
+  async function run(operation) {
+    if (busy) return
+    setBusy(true)
+    setNotice(null)
+    setConfirm('')
+    try {
+      await operation()
+    } catch (e) {
+      if (e.status === 409) {
+        setCandidate(null)
+        setRetry(n => n + 1)
+      }
+      setNotice({ text: e.message, error: true })
+    } finally {
+      setBusy(false)
+    }
+  }
+
+  function generate() {
+    run(async () => {
+      const result = await api.post('/api/timeline/reports/generate', { period_type: view, period_key: period })
+      if (result.preview) {
+        if (result.version !== report.version) setReport(await api.get(path))
+        setCandidate(result)
+      } else {
+        setReport(result)
+        setNotice({ text: result.degraded ? '已在本机生成摘要。' : '已生成报告，可继续编辑。' })
+      }
+    })
+  }
+
+  function store(body) {
+    run(async () => {
+      const result = await api.put(path, body)
+      setReport(result)
+      setCandidate(null)
+      setEditing(false)
+      if (draft) changeDraft(null)
+      setNotice({ text: '已保存。' + (result.can_restore ? '可恢复上一版。' : '') })
+    })
+  }
+
+  function onConfirm() {
+    if (confirm === 'discard') {
+      changeDraft(null)
+      setEditing(false)
+      setConfirm('')
+    } else run(async () => {
+      setReport(await api.post(path + '/restore', { version: report.version }))
+      setNotice({ text: '已恢复上一版。再次恢复可以切回。' })
+    })
+  }
+
+  return <section ref={sectionRef} tabIndex={-1} className="card report" aria-label={labels[view]}>
+    <div className="report-head">
+      <div className="t"><Icon name="timeline" size={15} />{labels[view]} · {label}
+        {report?.exists && <span className="badge">{sourceNames[report.source] || '历史版本'}</span>}
+      </div>
+      {back && <button type="button" className="text-button" onClick={back}>回到本期概览 ↑</button>}
+      {!report && notice && <button className="ghost" onClick={() => setRetry(n => n + 1)}>重试</button>}
+      {report && !editing && !candidate && <div className="row">
+        {!draft && <button className="ghost" disabled={busy} onClick={generate}>
+          <Icon name="sparkle" />{busy ? '处理中…' : report.exists ? '重新生成' : 'AI 生成'}
+        </button>}
+        {(report.exists || draft) && <button className="ghost" disabled={busy} onClick={() => setEditing(true)}>
+          <Icon name="edit" />{draft ? '继续编辑草稿' : '编辑'}
+        </button>}
+        {!draft && report.can_restore && <button className="text-button" disabled={busy} onClick={() => setConfirm('restore')}>恢复上一版</button>}
+      </div>}
+    </div>
+    <p className="muted">本期共 {data.overview.entries} 条记录，当前可用于摘要的有 {data.usable_entries} 条。私密与未授权记录不参与。
+      {data.usable_entries > 0 && '生成时会向配置的模型发送获准的记录摘录和分类统计。'}</p>
+    {view === 'week' && <Link to="/goals">查看最近 7 天目标变化与采纳结果 →</Link>}
+    <Notice notice={notice} />
+    {!draft && !editing && !candidate && <DraftShelf storageKey={storageKey} />}
+    {report && editing && <div className="report-body">
+      {stale && <div className="notice" role="alert">已保存的版本有变化。请核对下方最新版，草稿仍在。
+        <button type="button" className="text-button" onClick={() => changeDraft(draft.content, report.version)}>已核对，沿用草稿</button>
+      </div>}
+      <textarea className="report-editor" aria-label="报告正文" disabled={busy} maxLength={1000000}
+        value={draft?.content ?? report.content_md} onChange={e => changeDraft(e.target.value)} />
+      <div className="edit-bar">
+        <span role="status" className="muted">{unsafe ? '本机草稿写入失败，请先保存或复制。'
+          : draft ? '草稿仅保存在此浏览器，切换周期后可继续。' : '编辑时将在此浏览器保留普通文本草稿。'}</span>
+        <div className="row">
+          {draft && <button className="text-button destructive" disabled={busy} onClick={() => setConfirm('discard')}>放弃草稿</button>}
+          <button className="ghost" disabled={busy || unsafe} onClick={() => setEditing(false)}>{draft ? '稍后再写' : '取消'}</button>
+          <button disabled={busy || !!stale || !draft} onClick={() => store({ content_md: draft.content, version: draft.version })}>保存修改</button>
+        </div>
+      </div>
+    </div>}
+    {report && (!editing || stale) && <div className="report-body">
+      {(candidate || stale) && <strong>当前保存版</strong>}
+      {report.exists ? <Markdown content={report.content_md} /> : <p className="muted">本期尚未生成{labels[view]}。</p>}
+    </div>}
+    {candidate && <div className="panel-soft report-candidate">
+      <strong>新版本预览 · {sourceNames[candidate.source]}</strong>
+      <Markdown content={candidate.content_md} />
+      <div className="row">
+        <button className="ghost" disabled={busy} onClick={() => setCandidate(null)}>保留当前版</button>
+        <button disabled={busy} onClick={() => store({ content_md: candidate.content_md, version: candidate.version, ticket: candidate.ticket })}>采用新版本</button>
+      </div>
+    </div>}
+    <ConfirmModal open={!!confirm} title={confirm === 'discard' ? '放弃这份本机草稿？' : '恢复上一版？'}
+      body={confirm === 'discard' ? '已保存的报告会保留。' : '会将当前版本与上一版互换，仅保留这两个版本。'}
+      confirm={confirm === 'discard' ? '确认放弃' : '确认恢复'} onCancel={() => setConfirm('')} onConfirm={onConfirm} />
+  </section>
+}

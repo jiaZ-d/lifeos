@@ -7,20 +7,22 @@ import uuid as _uuid
 from pathlib import Path
 from typing import Annotated
 
-from fastapi import APIRouter, Depends, File, HTTPException, Query, UploadFile, status
+from fastapi import Depends, File, HTTPException, Query, UploadFile, status
 from fastapi.responses import FileResponse
 from pydantic import BaseModel, Field, StringConstraints
-from sqlalchemy import or_, select, update
+from sqlalchemy import func, or_, select, tuple_, update
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from ..route_group import RouteGroup
 from ..auth import get_current_user, get_current_user_or_cookie
 from ..config import settings
 from ..db import get_db
-from ..models import Goal, KnowledgeDomain, KnowledgeFolder, KnowledgeNote, User
+from ..services import storage
+from ..models import Goal, KnowledgeDomain, KnowledgeFolder, KnowledgeNote, User, version_timestamp
 from .tasks import _owned  # reuse ownership helper (task-agnostic by model)
 
-router = APIRouter(prefix="/api/knowledge", tags=["knowledge"])
+router = RouteGroup(prefix="/api/knowledge", tags=["knowledge"])
 
 
 class NameIn(BaseModel):
@@ -51,7 +53,7 @@ class NoteUpdateIn(BaseModel):
 @router.get("/tree")
 async def get_tree(
     user: User = Depends(get_current_user), db: AsyncSession = Depends(get_db)
-):
+) -> list[dict]:
     """Full tree: domains -> folders -> notes(list meta only)."""
     domains = (
         await db.execute(
@@ -66,7 +68,7 @@ async def get_tree(
     notes = (
         await db.execute(
             select(KnowledgeNote.id, KnowledgeNote.folder_id, KnowledgeNote.title, KnowledgeNote.updated_at)
-            .where(KnowledgeNote.user_id == user.id).order_by(KnowledgeNote.updated_at.desc())
+            .where(KnowledgeNote.user_id == user.id).order_by(KnowledgeNote.updated_at.desc(), KnowledgeNote.id.desc())
         )
     ).all()
     notes_by_folder: dict[int, list] = {}
@@ -83,6 +85,55 @@ async def get_tree(
         {"id": d.id, "name": d.name, "folders": folders_by_domain.get(d.id, [])}
         for d in domains
     ]
+
+
+async def _note_page(db, uid, folder_id=None, before=None, before_id=None):
+    # A title page is independent of body size. A secondary id keeps ties from
+    # older backups deterministic even after a newer note is inserted.
+    n, f, d = KnowledgeNote, KnowledgeFolder, KnowledgeDomain
+    stmt = select(n.id, n.folder_id, n.title, n.updated_at, f.name.label("folder"), d.name.label("domain")).join(
+        f, (n.folder_id == f.id) & (f.user_id == uid)
+    ).join(d, (f.domain_id == d.id) & (d.user_id == uid)).where(n.user_id == uid)
+    if folder_id is not None:
+        stmt = stmt.where(n.folder_id == folder_id)
+    if before is not None:
+        stmt = stmt.where(tuple_(n.updated_at, n.id) < (before, before_id))
+    rows = (await db.execute(stmt.order_by(n.updated_at.desc(), n.id.desc()).limit(51))).mappings().all()
+    return {"notes": [dict(r) for r in rows[:50]], "has_more": len(rows) > 50}
+
+
+@router.get("/library")
+async def library(user: User = Depends(get_current_user), db: AsyncSession = Depends(get_db)) -> dict:
+    """Directory, counts and the first title page in one round trip. /tree stays unpaged."""
+    uid = user.id
+    d, f, n = KnowledgeDomain, KnowledgeFolder, KnowledgeNote
+    counts = select(n.folder_id, func.count().label("size")).where(
+        n.user_id == uid
+    ).group_by(n.folder_id).subquery()
+    query = select(d.id, d.name, f.id.label("folder_id"), f.name.label("folder"), counts.c.size).outerjoin(
+        f, (f.domain_id == d.id) & (f.user_id == uid)
+    ).outerjoin(counts, counts.c.folder_id == f.id).where(d.user_id == uid).order_by(d.id, f.id)
+    domains = {}
+    total = 0
+    for row in await db.execute(query):
+        domain = domains.setdefault(row.id, {"id": row.id, "name": row.name, "folders": []})
+        if row.folder_id is not None:
+            domain["folders"].append({"id": row.folder_id, "name": row.folder, "count": row.size or 0})
+            total += row.size or 0
+    return {"domains": list(domains.values()), "total": total, **await _note_page(db, uid)}
+
+
+@router.get("/notes")
+async def list_notes(
+    folder_id: int | None = Query(None, ge=1, le=2**63 - 1),
+    before: dt.datetime | None = None,
+    before_id: int | None = Query(None, ge=1, le=2**63 - 1),
+    user: User = Depends(get_current_user),
+    db: AsyncSession = Depends(get_db),
+) -> dict:
+    if (before is None) != (before_id is None):
+        raise HTTPException(422, "翻页需要上页末条笔记的更新时间和编号")
+    return await _note_page(db, user.id, folder_id, before, before_id)
 
 
 # ---------- domain ----------
@@ -102,39 +153,33 @@ async def recent_notes(
     limit: int = 8,
     user: User = Depends(get_current_user),
     db: AsyncSession = Depends(get_db),
-):
+) -> list[dict]:
     """最近更新的笔记(按 updated_at 倒序,含所属位置,用于快速再次打开)。"""
     limit = max(1, min(limit, 20))
-    notes = (
-        await db.execute(
-            select(KnowledgeNote)
-            .where(KnowledgeNote.user_id == user.id)
-            .order_by(KnowledgeNote.updated_at.desc())
-            .limit(limit)
-        )
-    ).scalars().all()
-    folders = {
-        f.id: f
-        for f in (
-            await db.execute(select(KnowledgeFolder).where(KnowledgeFolder.user_id == user.id))
-        ).scalars().all()
-    }
-    domains = {
-        d.id: d.name
-        for d in (
-            await db.execute(select(KnowledgeDomain).where(KnowledgeDomain.user_id == user.id))
-        ).scalars().all()
-    }
-    return [
-        {
-            "id": n.id,
-            "title": n.title,
-            "updated_at": n.updated_at.isoformat(),
-            "domain": domains.get(folders[n.folder_id].domain_id, "") if n.folder_id in folders else "",
-            "folder": folders[n.folder_id].name if n.folder_id in folders else "",
-        }
-        for n in notes
-    ]
+    return [dict(r) for r in (await db.execute(note_lookup(user.id, "", limit))).mappings()]
+
+
+def note_lookup(uid, term, limit, *, compact=False, cursor=None):
+    # Reading a handful of titles never needs all note bodies, folders or domains.
+    n = KnowledgeNote
+    title_hit = n.title.icontains(term, autoescape=True) if term else None
+    cols = [n.id, n.title, KnowledgeFolder.name.label("folder")]
+    if not compact:
+        cols.extend([KnowledgeNote.updated_at, KnowledgeDomain.name.label("domain")])
+        if term:
+            cols.extend([n.folder_id, title_hit.label("title_hit")])
+    query = select(*cols).select_from(KnowledgeNote).join(
+        KnowledgeFolder, (KnowledgeNote.folder_id == KnowledgeFolder.id) & (KnowledgeFolder.user_id == uid)
+    ).where(KnowledgeNote.user_id == uid)
+    if not compact:
+        query = query.join(KnowledgeDomain, (KnowledgeFolder.domain_id == KnowledgeDomain.id)
+                           & (KnowledgeDomain.user_id == uid))
+    if term:
+        query = query.where(or_(title_hit, n.content_md.icontains(term, autoescape=True)))
+        if cursor is not None:
+            query = query.where(tuple_(title_hit, n.updated_at, n.id) < cursor)
+        query = query.order_by(title_hit.desc())
+    return query.order_by(KnowledgeNote.updated_at.desc(), KnowledgeNote.id.desc()).limit(limit)
 
 
 @router.post("/domains")
@@ -226,28 +271,36 @@ async def delete_folder(
 @router.get("/search")
 async def search_notes(
     q: str = Query(min_length=1, max_length=120),
+    limit: int | None = Query(None, ge=1, le=40),
+    before_title: bool | None = None,
+    before: dt.datetime | None = None,
+    before_id: int | None = Query(None, ge=1, le=2**63 - 1),
     user: User = Depends(get_current_user),
     db: AsyncSession = Depends(get_db),
-):
+) -> list[dict] | dict:
+    cursor = (before_title, before, before_id)
+    if all(value is None for value in cursor):
+        cursor = None
+    elif limit is None or any(value is None for value in cursor):
+        raise HTTPException(422, "请同时提供页大小、标题命中标志、更新时间和笔记编号")
     term = q.strip()
     if not term:
-        return []
-    title_match = KnowledgeNote.title.icontains(term, autoescape=True)
-    body_match = KnowledgeNote.content_md.icontains(term, autoescape=True)
-    rows = (await db.execute(
-        select(
-            KnowledgeNote.id, KnowledgeNote.folder_id, KnowledgeNote.title, KnowledgeNote.updated_at, KnowledgeNote.content_md,
-            KnowledgeFolder.name.label("folder"), KnowledgeDomain.name.label("domain"),
-        )
-        .join(KnowledgeFolder, KnowledgeNote.folder_id == KnowledgeFolder.id)
-        .join(KnowledgeDomain, KnowledgeFolder.domain_id == KnowledgeDomain.id)
-        .where(KnowledgeNote.user_id == user.id, or_(title_match, body_match))
-        .order_by(title_match.desc(), KnowledgeNote.updated_at.desc(), KnowledgeNote.id.desc())
-        .limit(40)
-    )).all()
-    results = []
-    for row in rows:
-        index = row.content_md.lower().find(term.lower())
+        return [] if limit is None else {"notes": [], "next_cursor": None}
+
+    # Sort lightweight hits first. Only retrieve bodies for the visible page,
+    # in small batches so even a page of large documents has bounded memory.
+    hits = note_lookup(user.id, term, limit + 1 if limit else 40, cursor=cursor).subquery()
+    stmt = select(hits, KnowledgeNote.content_md).join(KnowledgeNote, KnowledgeNote.id == hits.c.id).order_by(
+        hits.c.title_hit.desc(), hits.c.updated_at.desc(), hits.c.id.desc()
+    )
+    rows = await db.stream(stmt.execution_options(yield_per=5))
+    results, last, next_cursor = [], None, None
+    needle = term.lower()
+    async for row in rows:
+        if limit and len(results) == limit:
+            next_cursor = last
+            break
+        index = row.content_md.lower().find(needle)
         start = max(0, index - 45)
         end = start + 120
         snippet = " ".join(row.content_md[start:end].split())
@@ -259,7 +312,10 @@ async def search_notes(
             "id": row.id, "folder_id": row.folder_id, "title": row.title, "updated_at": row.updated_at,
             "folder": row.folder, "domain": row.domain, "snippet": snippet,
         })
-    return results
+        if limit:
+            last = {"before_title": row.title_hit, "before": row.updated_at, "before_id": row.id}
+    await rows.close()
+    return results if limit is None else {"notes": results, "next_cursor": next_cursor}
 
 
 @router.post("/notes")
@@ -306,6 +362,8 @@ async def update_note(
         data["goal_id"] = body.goal_id
     if "folder_id" in data:
         await _owned(db, KnowledgeFolder, data["folder_id"], user)
+    # A restored timestamp or a process restart may be ahead of the wall clock.
+    data["updated_at"] = version_timestamp(n.updated_at)
     stmt = update(KnowledgeNote).where(
         KnowledgeNote.id == note_id, KnowledgeNote.user_id == user.id,
         KnowledgeNote.updated_at == (body.expected_updated_at or n.updated_at),
@@ -343,7 +401,11 @@ async def upload_image(
     user_dir = KNOWLEDGE_DIR / str(user.id)
     user_dir.mkdir(parents=True, exist_ok=True)
     name = f"{_uuid.uuid4().hex}_{file.filename}"
-    (user_dir / name).write_bytes(await file.read())
+    if any(c in file.filename for c in "/\\:\x00"):
+        raise HTTPException(400, "无效的图片名称")
+    # Stage one directory above the folder read by account backup.
+    async with storage.staged_upload(file, KNOWLEDGE_DIR) as temp:
+        temp.replace(user_dir / name)
     return {"ok": True, "url": f"/api/knowledge/images/{user.id}/{name}"}
 
 

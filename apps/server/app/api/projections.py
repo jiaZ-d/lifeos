@@ -3,17 +3,18 @@ from __future__ import annotations
 
 import datetime as dt
 
-from fastapi import APIRouter, Depends, HTTPException, status
+from fastapi import Depends, HTTPException, status
 from pydantic import BaseModel, Field
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from ..route_group import RouteGroup
 from ..auth import get_current_user
 from ..db import get_db
 from ..models import Entry, Goal, GoalStatus, Projection, Task, User
 from ..services import health, llm, prompts, scope
 
-router = APIRouter(prefix="/api/projections", tags=["projections"])
+router = RouteGroup(prefix="/api/projections", tags=["projections"])
 
 DISCLAIMER = "AI 生成内容,仅供参考,不构成任何投资、职业或医疗建议。"
 

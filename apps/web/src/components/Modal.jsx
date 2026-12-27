@@ -4,11 +4,13 @@ import { Icon } from './Icon.jsx'
 // 页内弹窗：全站唯一的对话框写法（确认、输入、选择）。Escape 或点击遮罩取消，焦点留在弹窗内。
 const FOCUSABLE = 'a[href], button:not([disabled]), input:not([disabled]), select:not([disabled]), textarea:not([disabled]), [tabindex]:not([tabindex="-1"])'
 
-function Overlay({ onClose, labelledBy, width = 380, children }) {
+export function Overlay({ onClose, labelledBy, width = 380, children }) {
   const card = useRef(null)
+  const closeRef = useRef(onClose)
+  closeRef.current = onClose
   useEffect(() => {
     const onKey = (event) => {
-      if (event.key === 'Escape') onClose()
+      if (event.key === 'Escape') closeRef.current()
       else if (event.key === 'Tab') {
         const items = Array.from(card.current?.querySelectorAll(FOCUSABLE) ?? [])
         if (!items.length) return
@@ -21,7 +23,7 @@ function Overlay({ onClose, labelledBy, width = 380, children }) {
     document.addEventListener('keydown', onKey)
     card.current?.querySelector(FOCUSABLE)?.focus()
     return () => document.removeEventListener('keydown', onKey)
-  }, [onClose])
+  }, [])
   return (
     <div className="modal-overlay" onMouseDown={(event) => { if (event.target === event.currentTarget) onClose() }}>
       <div className="modal-card" role="dialog" aria-modal="true" aria-labelledby={labelledBy}

@@ -1,5 +1,7 @@
 import React, { useLayoutEffect, useState } from 'react'
 import { useOutletContext } from 'react-router-dom'
+import LocalInbox from './LocalInbox.jsx'
+import { stage } from '../lib/inbox.js'
 import { api } from '../api.js'
 import { draftKey, newId, readDraft, writeDraft } from '../lib/drafts.js'
 import { CATEGORIES, CATEGORY_CN, MINUTES_OPTIONS } from '../lib/format.js'
@@ -11,15 +13,18 @@ import DateInput from './DateInput.jsx'
 
 const empty = { text: '', goal_id: null, date: '', repeat: '', minutes: '', category: '', literal: false }
 
-export default function QuickCapture({ today, goals, busy, run }) {
-  const key = draftKey(useOutletContext(), 'quick')
+export default function QuickCapture({ today, goals, busy, run, reload }) {
+  const account = useOutletContext()
+  const key = draftKey(account, 'quick')
+  const [inboxError, setInboxError] = useState('')
   const [draft, setDraft] = useState(() => readDraft(key, null) || { ...empty, requestId: newId(), mode: 'action' })
   const [saved, setSaved] = useState(true)
-  const change = patch => setDraft(current => ({ ...current, ...patch }))
+  const change = patch => setDraft(current => ({ ...current, ...patch, requestId: newId() }))
   useLayoutEffect(() => {
     setSaved(writeDraft(key, draft.text.trim() ? draft : null))
   }, [key, draft])
 
+  const inbox = draft.mode === 'inbox'
   const record = draft.mode === 'entry'
   const parsed = draft.literal ? { title: draft.text.trim() } : parseQuickInput(draft.text, new Date(today + 'T12:00:00'))
   const entry = parseRecord(draft.text)
@@ -33,7 +38,17 @@ export default function QuickCapture({ today, goals, busy, run }) {
 
   function submit(e) {
     e.preventDefault()
-    if (busy || blocked || missingGoal || !draft.text.trim()) return
+    if (busy || !draft.text.trim()) return
+    if (inbox) {
+      if (!stage(account, draft.text)) {
+        setInboxError('本机暂存失败，请先复制保留。')
+        return
+      }
+      setInboxError('')
+      setDraft({ ...empty, requestId: newId(), mode: 'inbox' })
+      return
+    }
+    if (blocked || missingGoal) return
     run(async () => {
       let message
       if (record) {
@@ -45,6 +60,7 @@ export default function QuickCapture({ today, goals, busy, run }) {
         message = '已保存到「记录 · ' + CATEGORY_CN[category] + '」。'
       } else {
         await api.post('/api/actions', {
+          request_id: draft.requestId,
           title: parsed.title, minutes, date, goal_id: draft.goal_id, recurrence: repeat === 'none' ? null : repeat,
         })
         if (date !== today) message = '已添加到 ' + date + ' 的待办。'
@@ -55,18 +71,26 @@ export default function QuickCapture({ today, goals, busy, run }) {
     })
   }
 
-  return <form className="quick-capture" onSubmit={submit}>
+  return <><form className="quick-capture" onSubmit={submit}>
     {!busy && !draft.text.trim() && <DraftShelf storageKey={key} />}
-    <Segmented label="快速添加" options={[['action', '待办'], ['entry', '随手记']]} value={draft.mode}
+    <Segmented label="快速添加" options={[['action', '待办'], ['entry', '随手记'], ['inbox', '收件箱']]} value={draft.mode}
       onChange={mode => change({ mode })} disabled={busy} />
     <fieldset disabled={busy}>
+      {inbox ? <>
+        <div className="capture-line">
+          <input aria-label="收件箱内容" placeholder="先记下来，稍后再整理" maxLength={256} value={draft.text}
+            onChange={e => change({ text: e.target.value })} />
+          <button disabled={busy || !draft.text.trim()}>暂存本机</button>
+        </div>
+        {inboxError && <small role="alert">{inboxError}</small>}
+      </> : <>
       <div className="capture-line">
         <input aria-label={record ? '随手记内容' : '待办名称'} maxLength={256} value={draft.text}
           placeholder={record ? '例如，慢跑 3 公里半小时' : '例如，下周三读书半小时'}
           onChange={e => change({ text: e.target.value })} />
         <button disabled={busy || !draft.text.trim() || blocked || !!missingGoal}>{record ? '保存记录' : '添加待办'}</button>
       </div>
-      <div className="capture-options">
+      {(record || draft.text.trim() || draft.goal_id || draft.date) && <div className="capture-options">
         {record ? <label>分类
           <select aria-label="随手记分类" value={draft.category} onChange={e => change({ category: e.target.value })}>
             <option value="">自动 · {CATEGORY_CN[category]}</option>
@@ -86,7 +110,7 @@ export default function QuickCapture({ today, goals, busy, run }) {
           </select>
         </>}
         <GoalField goals={goals} value={draft.goal_id} onChange={goal_id => change({ goal_id })} />
-      </div>
+      </div>}
       {record && <small className="muted">保存为今日非私密记录，默认不供 AI 使用。
         {timed && entry.minutes > 0 && entry.minutes <= 1440 && '同时记录用时 ' + entry.minutes + ' 分钟。'}
       </small>}
@@ -98,7 +122,10 @@ export default function QuickCapture({ today, goals, busy, run }) {
       </div>}
       {date < today && !record && <small role="alert">日期已过，请重新选择。</small>}
       {missingGoal && <small role="alert">原目标已不可用，请重新选择或取消关联。</small>}
+      </>}
       {!saved && <small role="alert">本机草稿写入失败，请及时保存。</small>}
     </fieldset>
   </form>
+    <LocalInbox goals={goals} active={inbox} reload={reload} />
+  </>
 }

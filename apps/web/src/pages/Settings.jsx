@@ -1,13 +1,13 @@
 import React, { useEffect, useRef, useState } from 'react'
-import { useLocation } from 'react-router-dom'
+import { useLocation, useOutletContext } from 'react-router-dom'
 import { api } from '../api.js'
 import { Page } from '../components/Page.jsx'
 import { ConfirmModal } from '../components/Modal.jsx'
 import { Icon } from '../components/Icon.jsx'
 import { Check, Field } from '../components/Field.jsx'
-import { Notice } from '../components/Feedback.jsx'
+import { Loading, Notice } from '../components/Feedback.jsx'
 import { Segmented } from '../components/Segmented.jsx'
-import RestoreProgress, { fileSize } from '../components/RestoreProgress.jsx'
+import RestoreProgress, { fileSize, RestoreSpace } from '../components/RestoreProgress.jsx'
 import RecoveryCheck from '../components/RecoveryCheck.jsx'
 import { GrowthSettings } from '../components/GrowthPicker.jsx'
 import { CATEGORIES } from '../lib/format.js'
@@ -46,22 +46,28 @@ export default function Settings() {
     window.history.replaceState(null, '', `#${id}`)
   }
 
-  const [privacy, setPrivacy] = useState([])
+  const [privacy, setPrivacy] = useState(null)
   const [pin, setPin] = useState({ old: '', new1: '', new2: '' })
   const [recovery, setRecovery] = useState('')
-  const [pinStatus, setPinStatus] = useState({ exists: false, recovery_enabled: false, is_admin: false })
+  const [pinStatus, setPinStatus] = useState(null)
   const [pinMsg, setPinMsg] = useState(null) // { text, error? }
   const [privacyMsg, setPrivacyMsg] = useState(null)
   const [apiKey, setApiKey] = useState('')
   const [keyMasked, setKeyMasked] = useState('')
   const [hasApiKey, setHasApiKey] = useState(false)
   const [keyRevealed, setKeyRevealed] = useState(false)
-  const [llmCfg, setLlmCfg] = useState({ base_url: '', model: '', thinking: 'default' })
+  const [llmCfg, setLlmCfg] = useState(null)
+  const [refreshingModels, setRefreshingModels] = useState(false)
+  const [savingKey, setSavingKey] = useState(false)
   const [models, setModels] = useState([])
   const [modelSource, setModelSource] = useState('preset')
   const [customModel, setCustomModel] = useState(false)
   const [llmMsg, setLlmMsg] = useState(null) // { text, error? }
-  const [isAdmin, setIsAdmin] = useState(false)
+  const { is_admin: isAdmin } = useOutletContext()
+  const selectedSection = useRef(null)
+  const [loadError, setLoadError] = useState(null)
+  const [retry, setRetry] = useState(0)
+  const waiting = (tab === 'security' && !pinStatus) || (tab === 'privacy' && !privacy) || (tab === 'ai' && !llmCfg)
   const backupInput = useRef(null)
   const [backupBusy, setBackupBusy] = useState(false)
   const [backupNotice, setBackupNotice] = useState(null) // { text, error?, download? }
@@ -81,28 +87,48 @@ export default function Settings() {
   const [tokensBusy, setTokensBusy] = useState(false)
   const [tokensMsg, setTokensMsg] = useState(null) // { text, error? }
 
-  const load = async () => {
-    setPrivacy(await api.get('/api/entries/privacy'))
-    setPinStatus(await api.get('/api/auth/pin/status'))
-    const me = await api.get('/api/auth/me')
-    setIsAdmin(me.is_admin)
-    if (me.is_admin) {
-      api.get('/api/stats/backup-settings').then(setBackupCfg).catch(() => {})
+  const load = async (signal) => {
+    const read = async (url, apply) => {
+      const data = await api.get(url, { signal })
+      if (!signal?.aborted) apply(data)
     }
-    const cfg = await api.get('/api/llm/config')
-    setLlmCfg({ base_url: cfg.base_url, model: cfg.model, thinking: cfg.thinking || 'default' })
-    setKeyMasked(cfg.api_key_masked || '')
-    setHasApiKey(!!cfg.has_api_key)
-    try {
-      const m = await api.get('/api/llm/models')
-      setModels(m.models || [])
-      setModelSource(m.source || 'preset')
-      if (cfg.model && !(m.models || []).includes(cfg.model)) setCustomModel(true)
-    } catch {
-      setModels(['glm-5.3-flash'])
-    }
+    if (tab === 'privacy') return read('/api/entries/privacy', setPrivacy)
+    if (tab === 'security') return read('/api/auth/pin/status', setPinStatus)
+    if (tab === 'backup' && isAdmin) return read('/api/stats/backup-settings', setBackupCfg)
+    if (tab !== 'ai') return
+    // Editing local options should never wait for the provider's /models endpoint.
+    return read('/api/llm/config', cfg => {
+      setLlmCfg({ base_url: cfg.base_url, model: cfg.model, thinking: cfg.thinking || 'default' })
+      setKeyMasked(cfg.api_key_masked || '')
+      setHasApiKey(!!cfg.has_api_key)
+      if (!llmCfg) {
+        setModels(cfg.preset_models || [])
+        setCustomModel(Boolean(cfg.model && !cfg.preset_models?.includes(cfg.model)))
+      }
+    })
   }
-  useEffect(() => { load().catch((error) => setLlmMsg({ text: `设置加载失败：${error.message}`, error: true })) }, [])
+  useEffect(() => {
+    const item = selectedSection.current
+    if (item) {
+      const strip = item.parentElement
+      if (strip.scrollWidth > strip.clientWidth) {
+        const left = item.getBoundingClientRect().left - strip.getBoundingClientRect().left
+        strip.scrollLeft += left - (strip.clientWidth - item.offsetWidth) / 2
+      }
+    }
+    if (tab === 'ai' && llmCfg) return
+    const notify = { security: setPinMsg, privacy: setPrivacyMsg, ai: setLlmMsg, backup: setBackupNotice }[tab]
+    if (!notify) return
+    const request = new AbortController()
+    setLoadError(null)
+    load(request.signal).catch(error => {
+      if (request.signal.aborted) return
+      const notice = { text: '设置加载失败，' + error.message, error: true }
+      if (waiting) setLoadError({ ...notice, tab })
+      else notify(notice)
+    })
+    return () => request.abort()
+  }, [tab, retry])
 
   const fetchAudit = (status = auditFilter, beforeId = null) => api.get(
     `/api/tokens/audit?limit=${AUDIT_PAGE}${status !== 'all' ? `&status=${status}` : ''}${beforeId ? `&before_id=${beforeId}` : ''}`)
@@ -230,6 +256,8 @@ export default function Settings() {
   }
 
   const saveKey = async () => {
+    if (!llmCfg || savingKey) return
+    setSavingKey(true)
     try {
       await api.put('/api/llm/config', {
         api_key: apiKey || null,
@@ -243,25 +271,34 @@ export default function Settings() {
       await load()
     } catch (ex) {
       setLlmMsg({ text: ex.message, error: true })
+    } finally {
+      setSavingKey(false)
     }
   }
 
   const testLlm = async () => {
     setLlmMsg({ text: '连通性测试中…' })
-    const r = await api.post('/api/llm/test')
-    setLlmMsg(r.ok ? { text: '连接成功，AI 服务可用' } : { text: `连接失败：${r.error}`, error: true })
+    try {
+      const r = await api.post('/api/llm/test')
+      setLlmMsg(r.ok ? { text: '连接成功，AI 服务可用' } : { text: `连接失败：${r.error}`, error: true })
+    } catch (error) {
+      setLlmMsg({ text: error.message, error: true })
+    }
   }
 
   const reloadModels = async () => {
+    if (refreshingModels) return
+    setRefreshingModels(true)
     setLlmMsg({ text: '获取模型列表中…' })
     try {
       const m = await api.get('/api/llm/models')
       setModels(m.models || [])
       setModelSource(m.source || 'preset')
-      setCustomModel(false)
       setLlmMsg({ text: m.source === 'provider' ? `已从服务商获取 ${m.models.length} 个模型` : '使用预设模型列表（未配置 Key 或服务商不支持列表接口）' })
     } catch (ex) {
       setLlmMsg({ text: ex.message, error: true })
+    } finally {
+      setRefreshingModels(false)
     }
   }
 
@@ -328,14 +365,20 @@ export default function Settings() {
   const selectBackup = async (event) => {
     const file = event.target.files[0]
     event.target.value = ''
-    if (!file) return
+    if (file) await inspectBackup(file)
+  }
+
+  const inspectBackup = async (file) => {
+    if (file.size > 256 * 1024 * 1024) {
+      setRestore(null)
+      setBackupNotice({ text: '备份不能超过 256 MiB。', error: true })
+      return
+    }
     setBackupBusy(true)
     setBackupNotice(null)
     setRestore(null)
     try {
-      const form = new FormData()
-      form.append('file', file)
-      const preview = await api.postForm('/api/stats/import/preview', form)
+      const preview = await api.putFile('/api/stats/import/preview', file)
       setRestore({ file, preview })
     } catch (error) {
       setBackupNotice({ text: error.message, error: true })
@@ -345,21 +388,24 @@ export default function Settings() {
   }
 
   const importData = async () => {
+    if (!restore || restore.stale || restore.preview.space.state === 'short') return
     setBackupBusy(true)
     setBackupNotice(null)
     try {
-      const form = new FormData()
-      form.append('file', restore.file)
       const mode = restore.preview.version ? 'restore' : 'skip'
       setRestoring(mode === 'restore')
-      const result = await api.postForm(`/api/stats/import?conflict=${mode}`, form)
+      const result = await api.putFile(`/api/stats/import?conflict=${mode}`, restore.file, restore.preview.digest)
       setBackupNotice({ text: mode === 'restore'
         ? `恢复完成。已恢复 ${result.counts.entries || 0} 条记录、${result.counts.knowledge_notes || 0} 篇笔记、${result.files} 个文件。`
         : `已导入 ${result.imported} 条公开记录，跳过 ${result.skipped} 条。` })
       setRestore(null)
       if (mode === 'restore') setGrowthRevision((version) => version + 1)
-      await load()
+      // A later refresh failure cannot undo or invalidate the successful restore.
+      if (isAdmin) load().catch(() => setBackupNotice(prev => ({
+        text: (prev?.text || '已恢复。') + ' 备份列表刷新失败，请稍后重新打开。'
+      })))
     } catch (error) {
+      if (error.status === 507) setRestore(current => current && { ...current, stale: true })
       setBackupNotice({ text: error.message, error: true })
     } finally {
       setRestoring(false)
@@ -372,7 +418,7 @@ export default function Settings() {
       <div className="settings-layout">
         <nav className="settings-nav" aria-label="设置分区">
           {SECTIONS.map(([id, name]) => (
-            <button key={id} type="button" className={tab === id ? 'active' : ''}
+            <button key={id} ref={tab === id ? selectedSection : null} type="button" className={tab === id ? 'active' : ''}
               aria-current={tab === id ? 'page' : undefined}
               onClick={() => selectTab(id)}>
               <Icon name={SECTION_ICONS[id]} />{name}
@@ -381,9 +427,14 @@ export default function Settings() {
         </nav>
 
         <div className="settings-pane">
+          {waiting && (loadError?.tab === tab
+            ? <Notice notice={loadError}>
+                <button type="button" className="text-button" onClick={() => setRetry(n => n + 1)}>重新加载设置</button>
+              </Notice>
+            : <Loading label="正在加载设置…" />)}
           {tab === 'growth' && <GrowthSettings key={growthRevision} bare />}
 
-          {tab === 'security' && <Section id="security" title="PIN 与私密数据加密">
+          {tab === 'security' && !waiting && <Section id="security" title="PIN 与私密数据加密">
             <p className="muted">
               {pinStatus.exists
                 ? 'PIN 已设置。修改需输入当前 PIN；私密数据在改 PIN 后依然可解密。'
@@ -433,7 +484,7 @@ export default function Settings() {
             <Notice notice={pinMsg} />
           </Section>}
 
-          {tab === 'privacy' && <Section id="privacy" title="分类隐私与 AI 参与范围"
+          {tab === 'privacy' && !waiting && <Section id="privacy" title="分类隐私与 AI 参与范围"
             desc="未勾选「AI 可用」的分类不会进入任何 LLM 推演或总结（与单条记录的授权取交集）。">
             {CATEGORIES.map(([k, label]) => {
               const p = privacy.find((x) => x.category === k) || {}
@@ -454,10 +505,10 @@ export default function Settings() {
             <Notice notice={privacyMsg} />
           </Section>}
 
-          {tab === 'ai' && <Section id="ai" title="AI 配置（默认智谱 GLM）">
+          {tab === 'ai' && !waiting && <Section id="ai" title="AI 配置（默认智谱 GLM）">
             {isAdmin ? (
               <>
-                <p className="muted">如使用外部模型，调用时会向该端点发送相关输入。本机备份和下周计划不调用模型。配置保存在本机 <code>config/llm_config.json</code>。建议先填 API Key，再点「刷新模型」获取该账号可用的模型。</p>
+                <p className="muted">如使用外部模型，调用时会向该端点发送相关输入。本机备份和下周计划不调用模型。配置保存在本机 <code>config/llm_config.json</code>。保存配置后，可以点「刷新模型」向服务商获取可用模型。</p>
                 <div className="field-grid">
                   <Field label="API Key" className="wide">
                     <div className="field-controls">
@@ -476,7 +527,7 @@ export default function Settings() {
                     <div className="field-controls">
                       <input placeholder="https://open.bigmodel.cn/api/paas/v4" value={llmCfg.base_url}
                         onChange={(e) => setLlmCfg({ ...llmCfg, base_url: e.target.value })} />
-                      <button type="button" className="ghost" onClick={reloadModels} title="从服务商刷新可选模型列表">刷新模型</button>
+                      <button type="button" className="ghost" disabled={refreshingModels || savingKey} onClick={reloadModels} title="从服务商刷新可选模型列表">刷新模型</button>
                     </div>
                   </Field>
                   {!customModel ? (
@@ -487,6 +538,7 @@ export default function Settings() {
                             if (e.target.value === '__custom__') { setCustomModel(true); return }
                             setLlmCfg({ ...llmCfg, model: e.target.value })
                           }}>
+                          {!models.includes(llmCfg.model) && <option value={llmCfg.model}>{llmCfg.model || '选择模型'}</option>}
                           {models.map((m) => <option key={m} value={m}>{m}</option>)}
                           <option value="__custom__">自定义模型…</option>
                         </select>
@@ -513,7 +565,7 @@ export default function Settings() {
                   </Field>
                 </div>
                 <div className="row">
-                  <button type="button" onClick={saveKey}>保存配置</button>
+                  <button type="button" onClick={saveKey} disabled={savingKey}>{savingKey ? '正在保存…' : '保存配置'}</button>
                   <button type="button" className="ghost" onClick={testLlm}>测试连接</button>
                 </div>
                 <p className="muted toolbar-hint">
@@ -638,7 +690,7 @@ export default function Settings() {
           </Section>}
 
           {tab === 'backup' && <Section id="backup" title="数据备份"
-            desc="备份只保存在本机。文件包含当前账户的记录、目标、待办、知识库、附件和设置。">
+            desc="备份只保存在本机。包含本账户的记录、目标、待办、知识库、附件和设置。浏览器草稿和待整理收件箱不进入备份。">
             <div className="row">
               <button type="button" onClick={exportData} disabled={backupBusy}><Icon name="download" />下载备份</button>
               <button type="button" className="ghost" onClick={() => backupInput.current.click()} disabled={backupBusy}>选择备份文件</button>
@@ -649,6 +701,7 @@ export default function Settings() {
               {restore.preview.version > 0 && <p className="muted">
                 备份大小 {fileSize(restore.file.size)} · {restore.preview.files} 个附件与图片，共 {fileSize(restore.preview.file_bytes)}。
               </p>}
+              <RestoreSpace plan={restore.preview.space} stale={restore.stale} />
               {restoring && <RestoreProgress />}
               {restore.preview.version === 1 && restore.preview.missing?.length > 0 &&
                 <p role="alert">旧版备份未包含完整的奖励、兑换、自定义成就或目标历史。恢复后可用余额可能偏高，请保留原实例。</p>}
@@ -656,11 +709,27 @@ export default function Settings() {
                 {restore.preview.counts.rewards} 项奖励 · {restore.preview.counts.reward_redemptions} 次兑换 ·
                 {restore.preview.counts.custom_achievements} 项自定义成就 · {restore.preview.counts.goal_snapshots} 条目标快照
               </p>}
+              {restore.preview.version >= 3 && <p className="muted">
+                {restore.preview.counts.plan_batches} 批计划与调整 · {restore.preview.counts.week_focus} 周成果计划 ·
+                {restore.preview.counts.capture_receipts} 条待办与收件箱回执 · {restore.preview.counts.focus_timers} 个计时。
+                {restore.preview.counts.focus_timers > 0 && '计时将以暂停状态恢复。'}
+              </p>}
+              {restore.preview.version >= 4 && <p className="muted">
+                {restore.preview.counts.work_sessions} 段用时 · {restore.preview.counts.week_steps} 条成果步骤关联
+              </p>}
+              {restore.preview.version === 3 &&
+                <p className="muted">旧版只保留每周最后选定的步骤和已填写的总用时，无法补回更早的步骤或分段明细。</p>}
+              {restore.preview.version > 0 && restore.preview.version < 3 &&
+                <p className="muted">旧版备份不含新版计划批次、每周成果、专注计时和收件箱回执。</p>}
               <p className="muted">{restore.preview.version
                 ? `${restore.preview.counts.entries || 0} 条记录 · ${restore.preview.counts.goals || 0} 个目标 · ${restore.preview.counts.knowledge_notes || 0} 篇笔记。请在新账户完整恢复，原 PIN 仍可解锁私密记录。`
                 : '这是旧版备份。可导入公开记录，已有记录会跳过。'}</p>
               <div className="row">
-                <button type="button" onClick={importData} disabled={backupBusy}>{restore.preview.version ? '确认恢复' : '导入公开记录'}</button>
+                <button type="button" onClick={importData}
+                  disabled={backupBusy || restore.stale || restore.preview.space.state === 'short'}>{restore.preview.version ? '确认恢复' : '导入公开记录'}</button>
+                {(restore.stale || restore.preview.space.state !== 'ready') &&
+                  <button type="button" className="ghost" onClick={() => inspectBackup(restore.file)}
+                    disabled={backupBusy}>重新检查空间</button>}
                 <button type="button" className="text-button" onClick={() => setRestore(null)} disabled={backupBusy}>取消</button>
               </div>
             </div>}

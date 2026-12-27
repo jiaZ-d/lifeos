@@ -4,18 +4,19 @@ from __future__ import annotations
 import time
 from pathlib import Path
 
-from fastapi import APIRouter, Depends, HTTPException, status
+from fastapi import Depends, HTTPException, status
 from pydantic import BaseModel, Field
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from ..route_group import RouteGroup
 from .. import schemas
 from ..auth import create_token, get_admin_user, get_current_user
 from ..db import get_db
 from ..models import User, UserKeys
 from ..services import crypto, entry_index
 
-router = APIRouter(prefix="/api/auth", tags=["auth"])
+router = RouteGroup(prefix="/api/auth", tags=["auth"])
 
 # N3: brute-force protection shared by login / pin verify / recover
 _FAILS: dict[str, list[float]] = {}
@@ -269,13 +270,14 @@ async def _delete_user_data(db: AsyncSession, user_id: int) -> None:
 
     from ..models import (
         Action, AutoPlanLog, BackupCheckpoint, DailySummary, Entry, Goal, GrowthPreference, LLMCache, PrivacySetting,
+        CaptureReceipt, FocusTimer, PlanBatch, PlanMember, WeekFocus, WeekStep, WorkSession,
         Projection, Report, Task, UserKeys, GoalSnapshot, RewardRedemption, Reward, CustomAchievement,
         KnowledgeNote, KnowledgeFolder, KnowledgeDomain, ApiToken, McpAuditLog,
     )
 
     task_ids = (await db.execute(select(Task.id).where(Task.user_id == user_id))).scalars().all()
-    for model in (BackupCheckpoint, GoalSnapshot, RewardRedemption, Reward, CustomAchievement, KnowledgeNote,
-                  KnowledgeFolder, KnowledgeDomain, ApiToken, McpAuditLog):
+    for model in (CaptureReceipt, FocusTimer, WorkSession, WeekStep, PlanMember, PlanBatch, WeekFocus, BackupCheckpoint, GoalSnapshot,
+                  RewardRedemption, Reward, CustomAchievement, KnowledgeNote, KnowledgeFolder, KnowledgeDomain, ApiToken, McpAuditLog):
         await db.execute(sa_delete(model).where(model.user_id == user_id))
     await db.execute(sa_delete(Action).where(Action.user_id == user_id))
     if task_ids:

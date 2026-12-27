@@ -2,19 +2,22 @@
 from __future__ import annotations
 
 import datetime as dt
+import hashlib
 from collections import defaultdict
 
-from fastapi import APIRouter, Depends, HTTPException, Query
-from pydantic import BaseModel
-from sqlalchemy import func, select
+from fastapi import Depends, HTTPException, Query
+from pydantic import BaseModel, Field
+from sqlalchemy import func, select, tuple_, union_all
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from ..route_group import RouteGroup
 from ..auth import get_current_user
 from ..db import get_db
 from ..models import Action, ActionStatus, Entry, Report, User
-from ..services import llm, prompts, scope
+from ..services import llm, plan_receipts, planning, prompts, scope
+from .plan_writes import lock_account
 
-router = APIRouter(prefix="/api/timeline", tags=["timeline"])
+router = RouteGroup(prefix="/api/timeline", tags=["timeline"])
 
 
 def _period_key(day: dt.date, view: str) -> str:
@@ -71,13 +74,48 @@ def _neighbors(day: dt.date, view: str) -> tuple[dt.date, dt.date]:
     return day - dt.timedelta(days=step), day + dt.timedelta(days=step)
 
 
+async def _strip_counts(db, uid, anchors, view):
+    # Each range is a covering index walk. No intermediate sort by date or
+    # conversion of up to five years of day keys into Python objects.
+    counts = []
+    for anchor in anchors:
+        start, end = _period_range(anchor, view)
+        counts.append(select(func.count()).select_from(Entry).where(
+            Entry.user_id == uid, Entry.created_at >= dt.datetime.combine(start, dt.time.min),
+            Entry.created_at < dt.datetime.combine(end, dt.time.min)))
+    return dict(zip((_period_key(a, view) for a in anchors), await db.scalars(union_all(*counts))))
+
+
+async def _period_overview(db, uid, filters, view, page, more):
+    if more:
+        # Retain category combinations so the same multi-category opt-in logic
+        # applies to counts and report generation. Never fetch hidden bodies.
+        keys = (Entry.primary_category, Entry.categories, Entry.is_private, Entry.ai_allowed)
+        rows = (await db.execute(select(
+            *keys, func.count().label("n"), func.sum(Entry.mood).label("mood"), func.count(Entry.mood).label("rated")
+        ).where(*filters).group_by(*keys))).all()
+    else:
+        rows = page
+    allowed = await scope.filter_ai_entries(db, uid, rows) if view != "day" else None
+    public = [r for r in rows if not r.is_private]
+    ratings = sum(r.rated if more else int(r.mood is not None) for r in public)
+    return {
+        "entries": sum(r.n for r in rows) if more else len(rows),
+        "categories": len({r.primary_category for r in public}),
+        "mood": sum(r.mood or 0 for r in public) / ratings if ratings else None,
+    }, None if allowed is None else sum(r.n for r in allowed) if more else len(allowed)
+
+
 @router.get("")
 async def timeline(
     view: str = Query(default="day", pattern="^(day|week|month|year)$"),
     date: dt.date | None = None,
+    limit: int | None = Query(None, ge=1, le=100),
+    after_at: dt.datetime | None = None,
+    after_id: int | None = Query(None, gt=0, le=2**63 - 1),
     user: User = Depends(get_current_user),
     db: AsyncSession = Depends(get_db),
-):
+) -> dict:
     """Entries grouped into periods; click a period to see what was done.
     Current period is centered in the strip:
     day -> ±7 days around today; week -> 8 weeks (current in middle);
@@ -102,27 +140,44 @@ async def timeline(
         anchors = [dt.date(day.year - i, 1, 1) for i in range(2, 0, -1)] + \
                   [dt.date(day.year + i, 1, 1) for i in range(0, 3)]
 
-    # counts across the whole strip (not just current period)
-    strip_first, strip_last = anchors[0], anchors[-1]
-    s_start, _ = _period_range(strip_first, view)
-    _, s_end = _period_range(strip_last, view)
-    # Keep full records and encrypted payloads out of the navigation query.
-    day_key = func.substr(Entry.created_at, 1, 10)
-    counts = defaultdict(int)
-    grouped = await db.execute(select(day_key, func.count()).where(
-        Entry.user_id == user.id, Entry.created_at >= dt.datetime.combine(s_start, dt.time.min),
-        Entry.created_at < dt.datetime.combine(s_end, dt.time.min),
-    ).group_by(day_key))
-    for date_key, count in grouped:
-        counts[_period_key(dt.date.fromisoformat(date_key), view)] += count
-
-    entries = (await db.execute(select(
-        Entry.id, Entry.categories, Entry.primary_category, Entry.title,
+    if (after_at is None) != (after_id is None) or (after_at is not None and (not limit or after_at.tzinfo)):
+        raise HTTPException(422, "请使用时间轴返回的完整翻页位置")
+    filters = (Entry.user_id == user.id, Entry.created_at >= dt.datetime.combine(start, dt.time.min),
+               Entry.created_at < dt.datetime.combine(end, dt.time.min))
+    items = select(
+        Entry.id, Entry.categories, Entry.primary_category, Entry.title, Entry.ai_allowed,
         func.substr(Entry.content, 1, 40).label("content"), Entry.mood, Entry.is_private, Entry.created_at,
-    ).where(Entry.user_id == user.id, Entry.created_at >= dt.datetime.combine(start, dt.time.min),
-            Entry.created_at < dt.datetime.combine(end, dt.time.min))
-      .order_by(Entry.created_at, Entry.id))).all()
+    ).where(*filters).order_by(Entry.created_at, Entry.id)
+    if after_at is not None:
+        items = items.where(tuple_(Entry.created_at, Entry.id) > (after_at, after_id))
+    entries = (await db.execute(items.limit(limit + 1) if limit else items)).all()
+    cursor = None
+    if limit and len(entries) > limit:
+        entries.pop()
+        cursor = {"at": entries[-1].created_at.isoformat(), "id": entries[-1].id}
 
+    def entry_dto(e) -> dict:
+        return {
+            "id": e.id,
+            "categories": e.categories or [],
+            "primary_category": e.primary_category.value if e.primary_category else "",
+            "title": "(私密记录)" if e.is_private else (e.title or (e.content or "")[:40]),
+            "mood": None if e.is_private else e.mood,
+            "is_private": e.is_private,
+            "created_at": e.created_at.isoformat(),
+        }
+
+    page = {"entries": [entry_dto(e) for e in entries]}
+    if limit:
+        page["next_cursor"] = cursor
+        if after_at is not None:
+            return page
+        page["overview"], page["usable_entries"] = await _period_overview(
+            db, user.id, filters, view, entries, bool(cursor))
+    else:
+        page["usable_entries"] = len(await scope.filter_ai_entries(db, user.id, entries)) if view != "day" else None
+
+    counts = await _strip_counts(db, user.id, anchors, view)
     periods = [
         {
             "key": _period_key(a, view),
@@ -139,17 +194,6 @@ async def timeline(
         for a in anchors
     ]
 
-    def entry_dto(e) -> dict:
-        return {
-            "id": e.id,
-            "categories": e.categories or [],
-            "primary_category": e.primary_category.value if e.primary_category else "",
-            "title": "(私密记录)" if e.is_private else (e.title or (e.content or "")[:40]),
-            "mood": None if e.is_private else e.mood,
-            "is_private": e.is_private,
-            "created_at": e.created_at.isoformat(),
-        }
-
     # day view also links that day's todos + the persisted daily summary
     todos = []
     summary_info = None
@@ -158,15 +202,16 @@ async def timeline(
 
         actions = (
             await db.execute(
-                select(Action).where(Action.user_id == user.id, Action.date == day)
+                select(Action.id, Action.title, Action.minutes, Action.reserve_date, Action.reserve_minutes,
+                       Action.status, Action.task_id).where(Action.id.in_(planning.scheduled_ids(user.id, day, day)))
             )
-        ).scalars().all()
+        ).all()
         todos = [
             {
                 "id": a.id,
                 "title": a.title,
-                "minutes": a.minutes,
-                "status": a.status.value,
+                "minutes": a.reserve_minutes if a.reserve_date == day else a.minutes,
+                "reserved": a.reserve_date == day, "status": a.status.value,
                 "task_id": a.task_id,
             }
             for a in sorted(actions, key=lambda x: (x.status != ActionStatus.done, x.id))
@@ -187,11 +232,12 @@ async def timeline(
         "anchor": day.isoformat(),
         "period_key": _period_key(day, view),
         "period_label": _period_label(start, end, view),
+        "can_review_week": view == "week" and 0 <= (dt.date.today() - start).days // 7 <= 52,
         "range": [start.isoformat(), end.isoformat()],
         "prev": prev_a.isoformat(),
         "next": next_a.isoformat(),
         "periods": periods,
-        "entries": [entry_dto(e) for e in entries],
+        **page,
         "todos": todos,
         "summary": summary_info,
     }
@@ -206,59 +252,94 @@ class ReportGenIn(BaseModel):
 
 
 class ReportUpdateIn(BaseModel):
-    content_md: str
+    content_md: str = Field(max_length=1_000_000)
+    version: str | None = Field(default=None, max_length=48)
+    ticket: str | None = Field(default=None, max_length=2048)
+
+
+class RestoreReportIn(BaseModel):
+    version: str = Field(min_length=1, max_length=48)
+
+
+async def _report(db, uid, period_type, period_key):
+    if period_type not in ("week", "month", "year"):
+        raise HTTPException(400, "period_type must be week|month|year")
+    return await db.scalar(select(Report).where(
+        Report.user_id == uid, Report.period_type == period_type, Report.period_key == period_key
+    ).execution_options(populate_existing=True))
+
+
+def _describe(row):
+    if not row:
+        return {"exists": False, "content_md": "", "ai_generated": True, "version": None, "can_restore": False}
+    version = plan_receipts.version(row)
+    return {"exists": True, "content_md": row.content_md, "source": row.source, "ai_generated": row.ai_generated,
+            "updated_at": version, "version": version, "can_restore": row.previous_content is not None}
+
+
+def _check_version(row, expected):
+    if not row or plan_receipts.version(row) != expected:
+        raise HTTPException(409, "报告已在其他页面更新，请先查看最新内容。")
+
+
+def _replace(row, content, source):
+    if row.content_md == content and row.source == source:
+        return
+    row.previous_content = row.content_md
+    row.previous_source = row.source or ("ai" if row.ai_generated else "edited")
+    row.content_md = content
+    row.ai_generated = source == "ai"
+    row.source = source
 
 
 @router.get("/reports/{period_type}/{period_key}")
 async def get_report(
-    period_type: str,
-    period_key: str,
-    user: User = Depends(get_current_user),
-    db: AsyncSession = Depends(get_db),
+    period_type: str, period_key: str,
+    user: User = Depends(get_current_user), db: AsyncSession = Depends(get_db),
 ):
-    r = (
-        await db.execute(
-            select(Report).where(
-                Report.user_id == user.id,
-                Report.period_type == period_type,
-                Report.period_key == period_key,
-            )
-        )
-    ).scalar_one_or_none()
-    if r is None:
-        return {"exists": False, "content_md": "", "ai_generated": True}
-    return {"exists": True, "content_md": r.content_md, "source": r.source, "ai_generated": r.ai_generated, "updated_at": r.updated_at.isoformat()}
+    return _describe(await _report(db, user.id, period_type, period_key))
 
 
 @router.put("/reports/{period_type}/{period_key}")
 async def update_report(
-    period_type: str,
-    period_key: str,
-    body: ReportUpdateIn,
-    user: User = Depends(get_current_user),
-    db: AsyncSession = Depends(get_db),
+    period_type: str, period_key: str, body: ReportUpdateIn,
+    user: User = Depends(get_current_user), db: AsyncSession = Depends(get_db),
 ):
-    """User edits the report in the UI; edits are persisted (ai_generated -> False)."""
-    if period_type not in ("week", "month", "year"):
-        raise HTTPException(400, "period_type must be week|month|year")
-    r = (
-        await db.execute(
-            select(Report).where(
-                Report.user_id == user.id,
-                Report.period_type == period_type,
-                Report.period_key == period_key,
-            )
-        )
-    ).scalar_one_or_none()
-    if r is None:
-        r = Report(user_id=user.id, period_type=period_type, period_key=period_key, content_md=body.content_md)
-        db.add(r)
+    source = "edited"
+    if body.ticket:
+        preview = plan_receipts.unpack(body.ticket, user)
+        if (preview.get("kind") != "report" or preview.get("period") != [period_type, period_key]
+                or preview.get("version") != body.version or not body.version
+                or preview.get("digest") != hashlib.sha256(body.content_md.encode()).hexdigest()):
+            raise HTTPException(409, "预览与待保存的报告不一致，请重新核对。")
+        source = preview["source"]
+    await lock_account(db, user.id)
+    row = await _report(db, user.id, period_type, period_key)
+    if body.version is not None:
+        _check_version(row, body.version)
+    if row is None:
+        row = Report(user_id=user.id, period_type=period_type, period_key=period_key,
+                     content_md=body.content_md, ai_generated=False, source="edited")
+        db.add(row)
     else:
-        r.content_md = body.content_md
-    r.ai_generated = False
-    r.source = "edited"
+        _replace(row, body.content_md, source)
     await db.commit()
-    return {"ok": True, "ai_generated": r.ai_generated}
+    return {"ok": True, **_describe(row)}
+
+
+@router.post("/reports/{period_type}/{period_key}/restore")
+async def restore_report(
+    period_type: str, period_key: str, body: RestoreReportIn,
+    user: User = Depends(get_current_user), db: AsyncSession = Depends(get_db),
+):
+    await lock_account(db, user.id)
+    row = await _report(db, user.id, period_type, period_key)
+    _check_version(row, body.version)
+    if row.previous_content is None:
+        raise HTTPException(409, "没有可恢复的上一版。")
+    _replace(row, row.previous_content, row.previous_source or "edited")
+    await db.commit()
+    return _describe(row)
 
 
 async def _collect_facts(db: AsyncSession, user: User, start: dt.date, end: dt.date, view: str) -> dict:
@@ -271,6 +352,7 @@ async def _collect_facts(db: AsyncSession, user: User, start: dt.date, end: dt.d
             ).order_by(Entry.created_at, Entry.id)
         )
     ).scalars().all()
+    period_count = len(entries)
     entries = await scope.filter_ai_entries(db, user.id, entries)
     cats: dict[str, int] = defaultdict(int)
     lines: list[str] = []
@@ -294,6 +376,7 @@ async def _collect_facts(db: AsyncSession, user: User, start: dt.date, end: dt.d
         "period": f"{view} {_period_key(start, view)}",
         "period_label": _period_label(start, end, view),
         "category_counts": dict(cats),
+        "period_count": period_count,
         "total_entries": len(entries),
         "sample": "\n".join(lines[:40]),
         # structured facts for the local (no-model) report
@@ -333,6 +416,8 @@ async def generate_report(
     system = prompts.period_report(label)
     user_msg = f"周期:{facts['period']}\n分类统计:{prompts.canonical(facts['category_counts'])}\n记录数:{facts['total_entries']}\n记录摘录:\n{facts['sample'] or '(该周期无记录)'}"
     try:
+        if not facts["total_entries"]:
+            raise llm.LLMUnavailable("no authorized entries")
         data = await llm.generate_json(f"report_{body.period_type}", system, user_msg, {"k": key}, db)
         content = data.get("report")
         if not isinstance(content, str) or not content.strip():
@@ -342,22 +427,20 @@ async def generate_report(
         content = llm.local_period_report(label, facts)
         degraded = True
 
-    # generate always overwrites stored version (user edited marker resets)
-    r = (
-        await db.execute(
-            select(Report).where(
-                Report.user_id == user.id,
-                Report.period_type == body.period_type,
-                Report.period_key == key,
-            )
-        )
-    ).scalar_one_or_none()
-    if r is None:
-        r = Report(user_id=user.id, period_type=body.period_type, period_key=key, content_md=content)
-        db.add(r)
-    else:
-        r.content_md = content
-    r.ai_generated = not degraded
-    r.source = "local" if degraded else "ai"
+    # Keep first-generation persistence for existing clients. Regeneration is
+    # always a candidate, including when someone saved during the model call.
+    await lock_account(db, user.id)
+    row = await _report(db, user.id, body.period_type, key)
+    source = "local" if degraded else "ai"
+    result = {"ok": True, "degraded": degraded, "facts": facts}
+    if row:
+        version = plan_receipts.version(row)
+        _, token = plan_receipts.ticket(user, kind="report", period=[body.period_type, key], version=version,
+                                        source=source, digest=hashlib.sha256(content.encode()).hexdigest())
+        return {**result, "preview": True, "content_md": content, "source": source,
+                "ticket": token, "version": version}
+    row = Report(user_id=user.id, period_type=body.period_type, period_key=key, content_md=content,
+                 source=source, ai_generated=not degraded)
+    db.add(row)
     await db.commit()
-    return {"ok": True, "content_md": r.content_md, "source": r.source, "degraded": degraded, "facts": facts}
+    return {**result, "preview": False, **_describe(row)}

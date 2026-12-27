@@ -14,8 +14,11 @@ from sqlalchemy import (
     Integer,
     String,
     Text,
+    func,
+    select,
+    text,
 )
-from sqlalchemy.orm import Mapped, mapped_column, relationship
+from sqlalchemy.orm import Mapped, column_property, mapped_column, relationship
 
 from .db import Base
 
@@ -25,6 +28,23 @@ def utcnow() -> dt.datetime:
     (design: heatmap/today stats are local-date based), so created_at must
     share that timezone for date-boundary queries to line up."""
     return dt.datetime.now().astimezone()
+
+
+_write_tick = dt.datetime.min
+
+
+def version_timestamp(previous=None) -> dt.datetime:
+    """Give versioned saves distinct local timestamps even within one OS clock tick."""
+    global _write_tick
+    wall = utcnow().replace(tzinfo=None)
+    # The local process has one SQLite writer. Remember only the clock tick,
+    # never user data or an imported future timestamp. Honor real clock resets.
+    if wall <= _write_tick < wall + dt.timedelta(seconds=1):
+        wall = _write_tick + dt.timedelta(microseconds=1)
+    _write_tick = wall
+    if previous is not None:
+        return max(wall, previous.replace(tzinfo=None) + dt.timedelta(microseconds=1))
+    return wall
 
 
 class RestoreReceipt(Base):
@@ -121,7 +141,7 @@ class Entry(Base):
     ai_allowed: Mapped[bool] = mapped_column(Boolean, default=True)        # per-entry AI opt-in
     created_at: Mapped[dt.datetime] = mapped_column(DateTime(timezone=True), default=utcnow)
     updated_at: Mapped[dt.datetime] = mapped_column(
-        DateTime(timezone=True), default=utcnow, onupdate=utcnow
+        DateTime(timezone=True), default=version_timestamp, onupdate=version_timestamp
     )
 
 
@@ -130,7 +150,7 @@ class PrivacySetting(Base):
     __table_args__ = (Index("ix_privacy_user_cat", "user_id", "category", unique=True),)
 
     id: Mapped[int] = mapped_column(primary_key=True)
-    user_id: Mapped[int] = mapped_column(ForeignKey("users.id"), index=True)
+    user_id: Mapped[int] = mapped_column(ForeignKey("users.id"))
     category: Mapped[EntryCategory] = mapped_column(Enum(EntryCategory))
     visible: Mapped[bool] = mapped_column(Boolean, default=True)
     pin_required: Mapped[bool] = mapped_column(Boolean, default=False)
@@ -162,7 +182,7 @@ class Goal(Base):
     status: Mapped[GoalStatus] = mapped_column(Enum(GoalStatus), default=GoalStatus.active)
     created_at: Mapped[dt.datetime] = mapped_column(DateTime(timezone=True), default=utcnow)
     updated_at: Mapped[dt.datetime] = mapped_column(
-        DateTime(timezone=True), default=utcnow, onupdate=utcnow
+        DateTime(timezone=True), default=version_timestamp, onupdate=version_timestamp
     )
 
     tasks: Mapped[list["Task"]] = relationship(back_populates="goal")
@@ -197,11 +217,13 @@ class Task(Base):
     estimate_hours: Mapped[float | None] = mapped_column(Float, nullable=True)
     due_date: Mapped[dt.date | None] = mapped_column(DateTime(timezone=True), nullable=True)
     status: Mapped[TaskStatus] = mapped_column(Enum(TaskStatus), default=TaskStatus.backlog)
+    # An explicit reopen overrides completion inferred from an old checklist.
+    needs_confirmation: Mapped[bool] = mapped_column(Boolean, default=False, server_default="0")
     order: Mapped[int] = mapped_column(Integer, default=0)
     completed_at: Mapped[dt.datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
     created_at: Mapped[dt.datetime] = mapped_column(DateTime(timezone=True), default=utcnow)
     updated_at: Mapped[dt.datetime] = mapped_column(
-        DateTime(timezone=True), default=utcnow, onupdate=utcnow
+        DateTime(timezone=True), default=version_timestamp, onupdate=version_timestamp
     )
 
     goal: Mapped[Goal | None] = relationship(back_populates="tasks")
@@ -213,11 +235,37 @@ class ActionStatus(str, enum.Enum):
     done = "done"
     debt = "debt"       # postponed >= 3 times (P0-6)
     given_up = "given_up"
+    waiting = "waiting"
+
+
+class WorkSession(Base):
+    """One confirmed period of work. A paused timer alone is not recorded effort."""
+    __tablename__ = "work_sessions"
+    __table_args__ = (
+        Index("ix_work_session_owner_action", "user_id", "action_id", "id"),
+        Index("ix_work_session_owner_day", "user_id", "day"),
+        Index("ix_work_session_receipt", "user_id", "request_id", unique=True,
+              sqlite_where=text("request_id IS NOT NULL")),
+    )
+
+    id: Mapped[int] = mapped_column(primary_key=True)
+    user_id: Mapped[int] = mapped_column(ForeignKey("users.id", ondelete="CASCADE"))
+    action_id: Mapped[int] = mapped_column(ForeignKey("actions.id", ondelete="CASCADE"))
+    day: Mapped[dt.date] = mapped_column(Date)
+    minutes: Mapped[int] = mapped_column(Integer)
+    note: Mapped[str | None] = mapped_column(String(256))
+    request_id: Mapped[str | None] = mapped_column(String(32))
+    payload_key: Mapped[str | None] = mapped_column(String(64))
+    created_at: Mapped[dt.datetime] = mapped_column(DateTime(timezone=True), default=utcnow)
 
 
 class Action(Base):
     __tablename__ = "actions"
-    __table_args__ = (Index("ix_actions_user_date", "user_id", "date"),)
+    __table_args__ = (
+        Index("ix_actions_user_date", "user_id", "date"),
+        Index("ix_action_occurrence", "user_id", "series_id", "occurrence", unique=True,
+              sqlite_where=text("series_id IS NOT NULL")),
+    )
 
     id: Mapped[int] = mapped_column(primary_key=True)
     user_id: Mapped[int] = mapped_column(ForeignKey("users.id"), index=True)
@@ -225,7 +273,7 @@ class Action(Base):
     goal_id: Mapped[int | None] = mapped_column(ForeignKey("goals.id"), nullable=True)
     title: Mapped[str] = mapped_column(String(256))
     minutes: Mapped[int] = mapped_column(Integer, default=30)
-    date: Mapped[dt.date] = mapped_column(Date, index=True)
+    date: Mapped[dt.date] = mapped_column(Date)
     status: Mapped[ActionStatus] = mapped_column(Enum(ActionStatus), default=ActionStatus.open)
     done_at: Mapped[dt.datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
     # Only fresh inserts have a known plan. Upgrades and raw snapshot restores leave legacy rows NULL.
@@ -238,16 +286,126 @@ class Action(Base):
     week_start: Mapped[dt.date | None] = mapped_column(Date)
     week_base_minutes: Mapped[int | None] = mapped_column(Integer)
     week_suggested_minutes: Mapped[int | None] = mapped_column(Integer)
+    week_suggested_date: Mapped[dt.date | None] = mapped_column(Date)
     auto_planned_on: Mapped[dt.date | None] = mapped_column(Date)
+    # Scheduling provenance survives edits, undo expiry and backup restoration.
+    session_only: Mapped[bool] = mapped_column(Boolean, default=False, server_default="0")
     growth_earned_on: Mapped[dt.date | None] = mapped_column(Date, nullable=True)
     postpone_count: Mapped[int] = mapped_column(Integer, default=0)
     recurrence: Mapped[str | None] = mapped_column(String(16), nullable=True)  # daily/weekly/monthly
+    series_id: Mapped[str | None] = mapped_column(String(32))
+    occurrence: Mapped[int] = mapped_column(Integer, default=0, server_default="0")
+    check_on: Mapped[dt.date | None] = mapped_column(Date)
+    wait_reason: Mapped[str | None] = mapped_column(String(256))
+    # A two-day plan keeps one action id, one eventual completion and one reward.
+    reserve_date: Mapped[dt.date | None] = mapped_column(Date)
+    reserve_minutes: Mapped[int | None] = mapped_column(Integer)
+    rollover_count: Mapped[int] = mapped_column(Integer, default=0, server_default="0")
+    # Indexed subqueries keep action lists at a constant number of round trips.
+    recorded_minutes = column_property(select(func.sum(WorkSession.minutes)).where(
+        WorkSession.user_id == user_id, WorkSession.action_id == id
+    ).correlate_except(WorkSession).scalar_subquery())
+    resume_note = column_property(select(WorkSession.note).where(
+        WorkSession.user_id == user_id, WorkSession.action_id == id
+    ).order_by(WorkSession.id.desc()).limit(1).correlate_except(WorkSession).scalar_subquery())
     created_at: Mapped[dt.datetime] = mapped_column(DateTime(timezone=True), default=utcnow)
     updated_at: Mapped[dt.datetime] = mapped_column(
-        DateTime(timezone=True), default=utcnow, onupdate=utcnow
+        DateTime(timezone=True), default=version_timestamp, onupdate=version_timestamp
     )
 
     task: Mapped[Task | None] = relationship(back_populates="actions")
+
+    def clear_reservation(self, *, merge: bool = False):
+        if merge and self.reserve_minutes:
+            self.minutes += self.reserve_minutes
+        self.reserve_date = self.reserve_minutes = None
+
+
+class PlanBatch(Base):
+    """One confirmed plan. Preview tokens are stateless and never enter a backup."""
+    __tablename__ = "plan_batches"
+    __table_args__ = (Index("ix_plan_receipt", "user_id", "batch_key", unique=True),)
+
+    id: Mapped[int] = mapped_column(primary_key=True)
+    user_id: Mapped[int] = mapped_column(ForeignKey("users.id", ondelete="CASCADE"))
+    batch_key: Mapped[str] = mapped_column(String(32))
+    kind: Mapped[str] = mapped_column(String(16))
+    source_title: Mapped[str] = mapped_column(String(256))
+    origin: Mapped[str] = mapped_column(String(16))
+    proposed: Mapped[list] = mapped_column(JSON)
+    selected: Mapped[list] = mapped_column(JSON)
+    created_at: Mapped[dt.datetime] = mapped_column(DateTime(timezone=True), default=utcnow)
+    undo_result: Mapped[dict | None] = mapped_column(JSON)
+    undone_at: Mapped[dt.datetime | None] = mapped_column(DateTime(timezone=True))
+
+
+class PlanMember(Base):
+    """Foreign keys disappear on deletion and are remapped on account restore."""
+    __tablename__ = "plan_members"
+
+    id: Mapped[int] = mapped_column(primary_key=True)
+    user_id: Mapped[int] = mapped_column(ForeignKey("users.id", ondelete="CASCADE"), index=True)
+    batch_id: Mapped[int] = mapped_column(ForeignKey("plan_batches.id", ondelete="CASCADE"), index=True)
+    position: Mapped[int] = mapped_column(Integer)
+    task_id: Mapped[int | None] = mapped_column(ForeignKey("tasks.id", ondelete="SET NULL"), index=True)
+    action_id: Mapped[int | None] = mapped_column(ForeignKey("actions.id", ondelete="SET NULL"), index=True)
+    version: Mapped[str] = mapped_column(String(64))
+
+
+class CaptureReceipt(Base):
+    """A browser submission can be retried without resurrecting a deleted item."""
+    __tablename__ = "capture_receipts"
+    __table_args__ = (Index("ix_capture_request", "user_id", "request_id", unique=True),)
+
+    id: Mapped[int] = mapped_column(primary_key=True)
+    user_id: Mapped[int] = mapped_column(ForeignKey("users.id", ondelete="CASCADE"))
+    request_id: Mapped[str] = mapped_column(String(32))
+    payload_key: Mapped[str | None] = mapped_column(String(64))
+    kind: Mapped[str] = mapped_column(String(10))
+    action_id: Mapped[int | None] = mapped_column(ForeignKey("actions.id", ondelete="SET NULL"))
+    entry_id: Mapped[int | None] = mapped_column(ForeignKey("entries.id", ondelete="SET NULL"))
+    note_id: Mapped[int | None] = mapped_column(ForeignKey("knowledge_notes.id", ondelete="SET NULL"))
+
+
+class FocusTimer(Base):
+    """One running or paused clock per account, linked to the actual action."""
+    __tablename__ = "focus_timers"
+
+    id: Mapped[int] = mapped_column(primary_key=True)
+    user_id: Mapped[int] = mapped_column(ForeignKey("users.id", ondelete="CASCADE"), unique=True)
+    action_id: Mapped[int] = mapped_column(ForeignKey("actions.id", ondelete="CASCADE"))
+    started_ms: Mapped[int | None] = mapped_column(Integer)
+    elapsed_ms: Mapped[int] = mapped_column(Integer, default=0)
+    version: Mapped[str] = mapped_column(String(32))
+
+
+class WeekFocus(Base):
+    """A single weekly outcome and the user's chosen next action."""
+    __tablename__ = "week_focus"
+    __table_args__ = (Index("ix_week_focus_user_week", "user_id", "week_start", unique=True),)
+
+    id: Mapped[int] = mapped_column(primary_key=True)
+    user_id: Mapped[int] = mapped_column(ForeignKey("users.id", ondelete="CASCADE"))
+    week_start: Mapped[dt.date] = mapped_column(Date)
+    outcome: Mapped[str] = mapped_column(String(256))
+    goal_id: Mapped[int | None] = mapped_column(ForeignKey("goals.id", ondelete="SET NULL"))
+    action_id: Mapped[int | None] = mapped_column(ForeignKey("actions.id", ondelete="SET NULL"))
+    focus_date: Mapped[dt.date] = mapped_column(Date)
+    result: Mapped[str | None] = mapped_column(String(500))
+    finished_at: Mapped[dt.datetime | None] = mapped_column(DateTime(timezone=True))
+    updated_at: Mapped[dt.datetime] = mapped_column(DateTime(timezone=True), default=version_timestamp, onupdate=version_timestamp)
+
+
+class WeekStep(Base):
+    """The set of actions the owner explicitly associates with this weekly outcome."""
+    __tablename__ = "week_steps"
+    __table_args__ = (Index("ix_week_step", "user_id", "focus_id", "action_id", unique=True),)
+
+    id: Mapped[int] = mapped_column(primary_key=True)
+    user_id: Mapped[int] = mapped_column(ForeignKey("users.id", ondelete="CASCADE"))
+    focus_id: Mapped[int] = mapped_column(ForeignKey("week_focus.id", ondelete="CASCADE"))
+    action_id: Mapped[int] = mapped_column(ForeignKey("actions.id", ondelete="CASCADE"))
+    selected_on: Mapped[dt.date] = mapped_column(Date)
 
 
 class GoalSnapshot(Base):
@@ -273,7 +431,6 @@ class Reward(Base):
     """成长值愿望清单：完成待办攒下的成长值可以兑换自定义奖励。"""
 
     __tablename__ = "rewards"
-    __table_args__ = (Index("ix_rewards_user", "user_id"),)
 
     id: Mapped[int] = mapped_column(primary_key=True)
     user_id: Mapped[int] = mapped_column(ForeignKey("users.id"), index=True)
@@ -286,7 +443,6 @@ class RewardRedemption(Base):
     """一次兑换记录：扣减的是可支配成长值，不影响称号等级。"""
 
     __tablename__ = "reward_redemptions"
-    __table_args__ = (Index("ix_redemptions_user", "user_id"),)
 
     id: Mapped[int] = mapped_column(primary_key=True)
     user_id: Mapped[int] = mapped_column(ForeignKey("users.id"), index=True)
@@ -299,7 +455,6 @@ class CustomAchievement(Base):
     """用户自定义成就：选一个指标并设目标值，达到即点亮。"""
 
     __tablename__ = "custom_achievements"
-    __table_args__ = (Index("ix_custom_ach_user", "user_id"),)
 
     id: Mapped[int] = mapped_column(primary_key=True)
     user_id: Mapped[int] = mapped_column(ForeignKey("users.id"), index=True)
@@ -342,11 +497,13 @@ class Report(Base):
     period_type: Mapped[str] = mapped_column(String(10))   # week | month | year
     period_key: Mapped[str] = mapped_column(String(16))    # e.g. 2026-W42 / 2026-10 / 2026
     content_md: Mapped[str] = mapped_column(Text)          # user-editable markdown
+    previous_content: Mapped[str | None] = mapped_column(Text)
+    previous_source: Mapped[str | None] = mapped_column(String(16))
     source: Mapped[str | None] = mapped_column(String(16))
     ai_generated: Mapped[bool] = mapped_column(Boolean, default=True)  # False after manual edit
     created_at: Mapped[dt.datetime] = mapped_column(DateTime(timezone=True), default=utcnow)
     updated_at: Mapped[dt.datetime] = mapped_column(
-        DateTime(timezone=True), default=utcnow, onupdate=utcnow
+        DateTime(timezone=True), default=version_timestamp, onupdate=version_timestamp
     )
 
 
@@ -386,7 +543,7 @@ class KnowledgeNote(Base):
     content_md: Mapped[str] = mapped_column(Text, default="")
     created_at: Mapped[dt.datetime] = mapped_column(DateTime(timezone=True), default=utcnow)
     updated_at: Mapped[dt.datetime] = mapped_column(
-        DateTime(timezone=True), default=utcnow, onupdate=utcnow
+        DateTime(timezone=True), default=version_timestamp, onupdate=version_timestamp
     )
 
 
@@ -419,7 +576,7 @@ class DailySummary(Base):
     ai_generated: Mapped[bool] = mapped_column(Boolean, default=True)
     created_at: Mapped[dt.datetime] = mapped_column(DateTime(timezone=True), default=utcnow)
     updated_at: Mapped[dt.datetime] = mapped_column(
-        DateTime(timezone=True), default=utcnow, onupdate=utcnow
+        DateTime(timezone=True), default=version_timestamp, onupdate=version_timestamp
     )
 
 
@@ -427,7 +584,6 @@ class ApiToken(Base):
     """用户在设置页生成的 MCP/API 集成令牌：只存哈希，明文仅在创建时展示一次。"""
 
     __tablename__ = "api_tokens"
-    __table_args__ = (Index("ix_api_tokens_user", "user_id"),)
 
     id: Mapped[int] = mapped_column(primary_key=True)
     user_id: Mapped[int] = mapped_column(ForeignKey("users.id"), index=True)
@@ -443,7 +599,6 @@ class McpAuditLog(Base):
     """MCP 工具调用审计：谁、何时、调了什么、结果如何；未授权尝试也记录。"""
 
     __tablename__ = "mcp_audit_logs"
-    __table_args__ = (Index("ix_mcp_audit_user", "user_id"),)
 
     id: Mapped[int] = mapped_column(primary_key=True)
     user_id: Mapped[int | None] = mapped_column(ForeignKey("users.id"), nullable=True, index=True)

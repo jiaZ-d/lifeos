@@ -16,6 +16,7 @@ const router = createBrowserRouter([
     element: <App />,
     children: [
       { index: true, element: <Today /> },
+      { path: 'agenda', lazy: page(() => import('./pages/Agenda.jsx')) },
       { path: 'records', lazy: page(() => import('./pages/Records.jsx')) },
       { path: 'timeline', lazy: page(() => import('./pages/Timeline.jsx')) },
       { path: 'knowledge', lazy: page(() => import('./pages/Knowledge.jsx')) },

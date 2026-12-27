@@ -11,6 +11,21 @@ export function fileSize(bytes) {
   return bytes < 1024 * 1024 ? Math.ceil(bytes / 1024) + ' KiB' : (bytes / 1024 / 1024).toFixed(1) + ' MiB'
 }
 
+export function RestoreSpace({ plan, stale }) {
+  const short = plan.state === 'short'
+  return <div role={short || stale ? 'alert' : 'status'}>
+    <strong>{stale ? '请重新检查本机空间' : short ? '本机空间不足'
+      : plan.state === 'unknown' ? '部分磁盘的可用空间未知' : '本机空间预计足够'}</strong>
+    {!stale && plan.volumes.map((volume, i) => <p className="muted" key={i}>
+      {volume.areas.join('、')}预计需 {fileSize(volume.required_bytes)}，
+      {volume.free_bytes == null ? '无法读取可用空间' : '可用 ' + fileSize(volume.free_bytes)}
+      {volume.short_bytes > 0 && '，还差 ' + fileSize(volume.short_bytes)}。
+    </p>)}
+    <p className="muted">按上传前的可用空间估算，每个磁盘预留 {fileSize(plan.buffer_bytes)}。
+      确认时会再次检查，写入失败会回滚。</p>
+  </div>
+}
+
 export default function RestoreProgress() {
   const [state, setState] = useState(null)
   const [paused, setPaused] = useState(false)

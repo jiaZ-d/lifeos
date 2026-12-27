@@ -7,6 +7,7 @@ from statistics import median
 from sqlalchemy import func, select
 
 from ..models import Action, ActionStatus, GoalSnapshot, Task
+from .progress import comparison_problem
 
 HISTORY_DAYS = 56
 MIN_DAYS = 3
@@ -72,8 +73,8 @@ class History:
         observations = defaultdict(list)
         for gid, actual, plan in rows:
             goal = goals[gid]
-            keys = ("tracking", "target", "unit", "deadline", "task_count")
-            if plan.get("status") == "active" and all(plan.get(k) == goal[k] for k in keys):
+            if (plan.get("status") == "active" and plan.get("task_count") == goal["task_count"]
+                    and not comparison_problem(plan, goal)):
                 observations[gid].append(actual)
         result = {}
         for gid, values in observations.items():

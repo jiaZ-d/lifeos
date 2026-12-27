@@ -13,17 +13,18 @@ import datetime as dt
 import json
 from typing import Any
 
-from fastapi import APIRouter, Request
+from fastapi import Request
 from fastapi.responses import JSONResponse, Response
 from sqlalchemy import func, select, update
 
+from ..route_group import RouteGroup
 from ..auth import API_TOKEN_PREFIX, decode_token, hash_api_token
 from ..models import Action, ActionStatus, ApiToken, McpAuditLog, User
 
-router = APIRouter()
+router = RouteGroup()
 
 PROTOCOL_VERSION = "2025-06-18"
-SERVER_INFO = {"name": "LifeOS", "version": "2.1.0"}
+SERVER_INFO = {"name": "LifeOS", "version": "2.4.0"}
 
 UNAUTH_MESSAGE = "未授权：请在 MCP 客户端配置 LifeOS 的登录令牌（Bearer token）"
 

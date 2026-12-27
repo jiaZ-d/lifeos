@@ -1,16 +1,17 @@
 """API 集成令牌（MCP 等）管理与 MCP 审计日志查询。"""
 from typing import Literal
 
-from fastapi import APIRouter, Depends, HTTPException, status
+from fastapi import Depends, HTTPException, status
 from pydantic import BaseModel, Field
 from sqlalchemy import or_, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from ..route_group import RouteGroup
 from ..auth import generate_api_token, get_current_user, hash_api_token
 from ..db import get_db
 from ..models import ApiToken, McpAuditLog, User
 
-router = APIRouter(prefix="/api/tokens", tags=["tokens"])
+router = RouteGroup(prefix="/api/tokens", tags=["tokens"])
 
 
 class TokenIn(BaseModel):

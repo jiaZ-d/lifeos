@@ -3,6 +3,7 @@ import { Link, useSearchParams } from 'react-router-dom'
 import { api } from '../api.js'
 import { Page } from '../components/Page.jsx'
 import LongTermReview from '../components/LongTermReview.jsx'
+import FourWeeks from '../components/FourWeeks.jsx'
 import WeekResults from '../components/WeekResults.jsx'
 import ReviewImpact from '../components/ReviewImpact.jsx'
 import ExecutionReview from '../components/ExecutionReview.jsx'
@@ -74,10 +75,21 @@ export default function Stats() {
     actions={<Link className="inline-link" to="/stats">返回统计 →</Link>}>
     <LongTermReview />
   </Page>
-  return <Overview weekFirst={params.get('view') === 'week'} />
+  if (params.get('view') === 'week') return <Weekly week={params.get('week')} current={params.get('current') === '1'} />
+  return <Overview week={params.get('week')} current={params.get('current') === '1'} />
 }
 
-function Overview({ weekFirst }) {
+function Weekly({ current, week }) {
+  const [revision, setRevision] = useState(0)
+  return <Page title="每周回顾" desc="核对成果、投入和改期，再安排下一周。"
+    actions={<Link className="inline-link" to="/stats">查看完整统计 →</Link>}>
+    <WeekResults key={week || String(current)} week={week} current={current}
+      revision={revision} onTimeChange={() => setRevision(n => n + 1)} />
+    <FourWeeks revision={revision} />
+  </Page>
+}
+
+function Overview({ current, week }) {
   const [revision, setRevision] = useState(0)
   const [data, setData] = useState({ heatmap: null, trend: null, proc: null })
   const [loading, setLoading] = useState(true)
@@ -103,7 +115,7 @@ function Overview({ weekFirst }) {
   useEffect(() => { load() }, [])
 
   const refresh = () => setRevision(n => n + 1)
-  const weekly = <WeekResults revision={revision} onTimeChange={refresh} />
+  const weekly = <WeekResults key={week || String(current)} week={week} current={current} revision={revision} onTimeChange={refresh} />
   const sum = data.trend?.summary
   const proc = data.proc
   const none = !data.heatmap && !data.trend && !data.proc
@@ -111,9 +123,8 @@ function Overview({ weekFirst }) {
   return (
     <Page title="统计" desc="对照时间投入和目标进展，调整接下来的计划。"
       actions={<Link className="btn" to="/stats?view=long">月度与季度回顾 →</Link>}>
-      {weekFirst && weekly}
       <ExecutionReview revision={revision} onTimeChange={refresh} />
-      {!weekFirst && weekly}
+      {weekly}
       <ReviewImpact revision={revision} />
       <Notice notice={notice} />
       {loading && <Loading label="正在加载统计…" />}

@@ -1,16 +1,18 @@
-import React, { useEffect, useState } from 'react'
+import React, { useEffect, useMemo, useState } from 'react'
 import { Link, useSearchParams } from 'react-router-dom'
 import { api } from '../api.js'
+import { newId } from '../lib/drafts.js'
 import WeeklyPlan from '../components/WeeklyPlan.jsx'
 import { GoalMaterials } from '../components/GoalLinks.jsx'
 import GoalReview, { gapText } from '../components/GoalReview.jsx'
 import { Page } from '../components/Page.jsx'
-import { ConfirmModal, MenuItem, MoreMenu } from '../components/Modal.jsx'
+import { ConfirmModal, MenuItem, MoreMenu, PromptModal } from '../components/Modal.jsx'
 import { Icon } from '../components/Icon.jsx'
 import DateInput from '../components/DateInput.jsx'
 import { Disclosure } from '../components/Disclosure.jsx'
 import { EmptyState, Loading, Notice } from '../components/Feedback.jsx'
-import { DIMENSION_CN, MINUTES_OPTIONS, deadlineHint, formatDate } from '../lib/format.js'
+import { usePlanDialog } from '../components/PlanDialog.jsx'
+import { DIMENSION_CN, GRANULARITY_CN, MINUTES_OPTIONS, deadlineHint, formatDate } from '../lib/format.js'
 
 const EMPTY_GOAL = { title: '', dimension: 'growth', deadline: '', tracking: 'plan', target: '', unit: '' }
 const STATUS_BADGE = (status) => status === 'done' ? 'green' : status === 'doing' ? 'warn' : ''
@@ -22,13 +24,12 @@ export default function Goals() {
   const [loading, setLoading] = useState(true)
   const [goalForm, setGoalForm] = useState(EMPTY_GOAL)
   const [notice, setNotice] = useState(null) // { text, error? }
-  const [genMsg, setGenMsg] = useState({})
-  const [generating, setGenerating] = useState(null) // goal whose plan is being generated
   const [nextAction, setNextAction] = useState(null)
   const [addingAction, setAddingAction] = useState(false)
   const [addedGoal, setAddedGoal] = useState(null)
-  const [busy, setBusy] = useState(null)
   const [params] = useSearchParams()
+  const selectedId = Number(params.get('goal'))
+  const [editingGoal, setEditingGoal] = useState(null)
   const [materialsId, setMaterialsId] = useState(() => Number(params.get('materials')) || null)
   const [reviewId, setReviewId] = useState(() => Number(params.get('review')) || null)
   const [week, setWeek] = useState(null)
@@ -40,14 +41,18 @@ export default function Goals() {
     if (!loading && reviewId) scrollToGoal(reviewId)
   }, [loading, reviewId])
   const [open, setOpen] = useState({})
+  useEffect(() => {
+    if (!loading && selectedId) {
+      setOpen(state => ({ ...state, ['g-' + selectedId]: true }))
+      scrollToGoal(selectedId)
+    }
+  }, [loading, selectedId])
   const [confirm, setConfirm] = useState(null) // { title, body, action }
   const toggle = (k) => setOpen((o) => ({ ...o, [k]: !o[k] }))
   const isOpen = (k) => !!open[k]
 
   const load = async () => {
-    const [goalList, taskList, overview] = await Promise.all([
-      api.get('/api/goals'), api.get('/api/tasks'), api.get('/api/goals/review-week').catch(() => null),
-    ])
+    const { goals: goalList, tasks: taskList, week: overview } = await api.get('/api/goals/workspace')
     setWeek(overview)
     setGoals(goalList)
     setTasks(taskList)
@@ -78,7 +83,7 @@ export default function Goals() {
       })
       setGoalForm(EMPTY_GOAL)
       if (goalForm.tracking === 'numeric') setReviewId(goal.id)
-      else setNextAction({ id: goal.id, title: '', minutes: 0 })
+      else setNextAction({ id: goal.id, title: '', minutes: 0, requestId: newId() })
     })
   }
 
@@ -88,6 +93,7 @@ export default function Goals() {
     setAddingAction(true)
     try {
       await api.post('/api/actions', {
+        request_id: nextAction.requestId,
         goal_id: nextAction.id, title: nextAction.title.trim(), minutes: nextAction.minutes,
       })
       await load()
@@ -100,46 +106,29 @@ export default function Goals() {
     }
   }
 
-  const genYearTasks = async (goalId) => {
-    setGenerating(goalId)
-    setNotice(null)
-    try {
-      const r = await api.post('/api/llm/generate-tasks', { goal_id: goalId, granularity: 'year' })
-      for (const t of r.tasks) {
-        await api.post('/api/tasks', {
-          goal_id: goalId, granularity: 'year', title: t.title,
-          priority: t.priority || 2, estimate_hours: t.estimate_hours || null,
-        })
-      }
-      setGenMsg((current) => ({ ...current, [goalId]: r.degraded ? 'AI 不可用，已用模板生成子目标' : '子目标已生成，下一步：拆解为月度规划' }))
-      await load()
-    } catch (error) {
-      setNotice({ text: error.message, error: true })
-    } finally {
-      setGenerating(null)
-    }
-  }
+  const plan = usePlanDialog({ reload: load, setNotice, reveal: ({ source, kind }) =>
+    setOpen(state => ({ ...state, [kind === 'year' ? 'g-' + source.id : source.id]: true })) })
 
-  const decompose = async (t) => {
-    setBusy(t.id)
-    setNotice(null)
-    try {
-      const r = await api.post(`/api/tasks/${t.id}/decompose`)
-      const label = t.granularity === 'year' ? '月度规划' : '周任务'
-      setNotice({ text: r.degraded
-        ? `AI 不可用，已按模板生成 ${r.children.length} 条${label}`
-        : `已生成 ${r.children.length} 条${label}` })
-      await load()
-      setOpen((o) => ({ ...o, [t.id]: true }))
-    } catch (error) {
-      setNotice({ text: error.message, error: true })
-    } finally {
-      setBusy(null)
-    }
+  const setStatus = async (task, status) => run(() => api.put(`/api/tasks/${task.id}`, { status, version: task.version }))
+  const changeStatus = async (goal, status) => {
+    await api.put(`/api/goals/${goal.id}`, { status, version: goal.version })
+    if (nextAction?.id === goal.id) setNextAction(null)
+    if (reviewId === goal.id) setReviewId(null)
   }
-
-  const setStatus = async (taskId, status) => run(() => api.put(`/api/tasks/${taskId}`, { status }))
-  const setGoalStatus = async (goal, status) => run(() => api.put(`/api/goals/${goal.id}`, { status }))
+  const pauseGoal = goal => setConfirm({
+    title: `暂停目标「${goal.title}」？`,
+    body: '暂停期间不会自动安排新任务。已排好的待办、进度与历史会保留，可随时恢复。',
+    label: '暂停目标',
+    action: () => changeStatus(goal, 'paused'),
+  })
+  const saveGoal = async () => {
+    const { id, title, dimension, deadline, version } = editingGoal
+    if (!title.trim()) throw new Error('请填写目标名称。')
+    await api.put(`/api/goals/${id}`, { title: title.trim(), dimension, deadline: deadline || null, version })
+    setEditingGoal(null)
+    if (reviewId === id) setReviewId(null)
+    await load().catch(() => setNotice({ text: '目标已保存，请刷新查看最新内容。' }))
+  }
 
   const confirmDeleteGoal = (goal) => setConfirm({
     title: `删除目标「${goal.title}」？`,
@@ -152,67 +141,60 @@ export default function Goals() {
     action: () => api.del(`/api/tasks/${t.id}`),
   })
 
-  const childrenOf = (parentId) =>
-    tasks
-      .filter((t) => t.parent_task_id === parentId)
-      .sort((a, b) => (a.order ?? 0) - (b.order ?? 0) || (a.due_date || '').localeCompare(b.due_date || ''))
-  const yearTasksOf = (goalId) =>
-    tasks.filter((t) => t.goal_id === goalId && t.granularity === 'year' && !t.parent_task_id)
+  const { roots, children } = useMemo(() => {
+    const roots = new Map()
+    const children = new Map()
+    for (const t of tasks) {
+      const map = t.parent_task_id ? children : roots
+      const id = t.parent_task_id || t.goal_id
+      if (!map.has(id)) map.set(id, [])
+      map.get(id).push(t)
+    }
+    for (const group of children.values()) {
+      group.sort((a, b) => (a.order ?? 0) - (b.order ?? 0) || (a.due_date || '').localeCompare(b.due_date || ''))
+    }
+    return { roots, children }
+  }, [tasks])
+  const rootsOf = goalId => roots.get(goalId) || []
 
-  // 叶子任务的进度非 0 即 100，和状态徽标重复，只有带下层的任务才显示进度条。
-  const TaskRow = ({ t, decomposeLabel }) => {
-    const kids = childrenOf(t.id)
-    const percent = Math.round(t.progress * 100)
-    return (
-      <div className="task-row">
-        <div className="grow">
-          <div className="line">
-            <span className={`badge ${STATUS_BADGE(t.status)}`}>{STATUS_LABEL[t.status]}</span>
-            <span className="title">{t.title}</span>
-          </div>
-          {kids.length > 0 && <div className="line">
-            <div className="progress" role="img" aria-label={`完成度 ${percent}%`}><div style={{ width: `${percent}%` }} /></div>
-            <span className="muted">{percent}%</span>
-          </div>}
-        </div>
-        <div className="ops">
-          {t.status !== 'done' && (
-            <button type="button" className="text-button" onClick={() => setStatus(t.id, t.status === 'backlog' ? 'doing' : 'done')}>
-              {t.status === 'backlog' ? '开始' : '完成'}
-            </button>
-          )}
-          {decomposeLabel && (
-            <button type="button" className="text-button" disabled={busy === t.id} onClick={() => decompose(t)}>
-              <Icon name="sparkle" />{busy === t.id ? '生成中…' : `拆解为${decomposeLabel}`}
-            </button>
-          )}
-          <button type="button" className="icon-button destructive" aria-label={`删除 ${t.title}`} title="删除"
-            onClick={() => confirmDeleteTask(t)}><Icon name="trash" /></button>
-        </div>
-      </div>
-    )
-  }
-
-  const TaskNode = ({ t, decomposeLabel, childLabel }) => {
-    const kids = childrenOf(t.id)
+  const renderTask = (t, active) => {
+    const kids = children.get(t.id) || []
     const key = String(t.id)
+    const percent = Math.round(t.progress * 100)
+    const next = { year: 'month', month: 'week', week: 'action' }[t.granularity]
     return (
-      <div className="task-node">
-        <Disclosure className="task-toggle" open={isOpen(key)} onToggle={() => toggle(key)}
-          aria-label={isOpen(key) ? `收起「${t.title}」` : `展开「${t.title}」`} />
+      <div className="task-node" key={t.id}>
+        {kids.length > 0 && <Disclosure className="task-toggle" open={isOpen(key)} onToggle={() => toggle(key)}
+          aria-label={isOpen(key) ? `收起「${t.title}」` : `展开「${t.title}」`} />}
         <div className="grow">
-          <TaskRow t={t} decomposeLabel={decomposeLabel} />
-          {isOpen(key) && (
-            <div className="task-children">
-              {kids.length === 0 && childLabel && <p className="muted">{childLabel}</p>}
-              {t.granularity === 'year' && kids.map((mt) => (
-                <TaskNode key={mt.id} t={mt} decomposeLabel={decomposeLabel === '月度规划' ? '周任务' : undefined} />
-              ))}
-              {t.granularity === 'month' && kids.map((wt) => <TaskNode key={wt.id} t={wt} />)}
-              {t.granularity === 'month' && kids.length > 0 &&
-                <p className="muted">周任务可在「看板」用「AI 拆解待办」生成每日待办。</p>}
+          <div className="task-row">
+            <div className="grow">
+              <div className="line">
+                <span className={`badge ${STATUS_BADGE(t.status)}`}>{STATUS_LABEL[t.status]}</span>
+                <span className="title">{t.title}</span>
+              </div>
+              {kids.length > 0 && <div className="line">
+                <div className="progress" role="img" aria-label={`完成度 ${percent}%`}><div style={{ width: `${percent}%` }} /></div>
+                <span className="muted">{percent}%</span>
+              </div>}
+              {t.sessions_done > 0 && <small className="muted">已推进 {t.sessions_done} 次{active && t.status !== 'done' && !kids.length && ' · 交付后请点完成'}</small>}
+              {t.needs_confirmation && t.status !== 'done' && <small className="muted">已退回，保留原有步骤记录</small>}
             </div>
-          )}
+            {active && <div className="ops">
+              {!kids.length && <button type="button" className="text-button"
+                onClick={() => setStatus(t, { backlog: 'doing', doing: 'done', done: 'backlog' }[t.status])}>
+                {{ backlog: '开始', doing: '完成', done: '退回' }[t.status]}
+              </button>}
+              {next && t.status !== 'done' && <button type="button" className="text-button" onClick={() => plan.open(t, next)}>
+                <Icon name="sparkle" />{next === 'action' ? 'AI 拆解待办' : '拆解为' + GRANULARITY_CN[next]}
+              </button>}
+              <button type="button" className="icon-button destructive" aria-label={`删除 ${t.title}`} title="删除"
+                onClick={() => confirmDeleteTask(t)}><Icon name="trash" /></button>
+            </div>}
+          </div>
+          {isOpen(key) && kids.length > 0 && <div className="task-children">
+            {kids.map(child => renderTask(child, active))}
+          </div>}
         </div>
       </div>
     )
@@ -221,7 +203,7 @@ export default function Goals() {
   return (
     <div className="goals-page">
       <Page title="目标" desc="先安排今天能做的一步，再按需要拆解计划。" actions={
-        <Link className="btn ghost" to="/board">查看看板</Link>
+        <>{plan.historyButton}<Link className="btn ghost" to="/board">查看看板</Link></>
       }>
       <form className="card row quick-add" onSubmit={addGoal}>
         <input aria-label="目标名称" placeholder="想要实现什么？" value={goalForm.title} required maxLength={256}
@@ -248,6 +230,7 @@ export default function Goals() {
         <button disabled={loading}>添加目标</button>
       </form>
 
+      {plan.dialog}
       <Notice notice={notice} />
 
       {loading && <Loading label="正在加载目标…" />}
@@ -262,25 +245,25 @@ export default function Goals() {
       <div className="card goal-board">
       {goals.map((g) => {
         const gKey = `g-${g.id}`
-        const years = yearTasksOf(g.id)
+        const roots = rootsOf(g.id)
         const hint = deadlineHint(g.deadline)
         // 已完成的目标即使没有任务树也按 100% 显示
         const percent = Math.round((g.status === 'done' ? 1 : g.progress) * 100)
         const overdue = hint?.startsWith('已过期')
         return (
-          <div className="goal-row" key={g.id} id={`goal-${g.id}`}>
+          <div className={'goal-row' + (selectedId === g.id ? ' goal-selected' : '')} key={g.id} id={`goal-${g.id}`}>
             <div className="goal-head">
               <Disclosure className="goal-toggle" open={isOpen(gKey)} onToggle={() => toggle(gKey)}>
                 <span className="goal-title">{g.title}</span>
-                <span className="badge">{DIMENSION_CN[g.dimension] || g.dimension}</span>
+                {g.dimension && <span className="badge">{DIMENSION_CN[g.dimension] || g.dimension}</span>}
                 {/* 有树的目标用第二行的进度条表达进度，徽标只在没有树时给步数 */}
                 {g.status === 'done'
                   ? <span className="badge green">已完成</span>
+                  : g.status === 'paused' ? <span className="badge warn">已暂停</span>
                   : g.tracking === 'habit' ? <span className="badge">本周 {g.current_value} / {g.target} 天</span>
                   : g.tracking === 'numeric' ? <span className="badge">{g.current_value} / {g.target} {g.unit}</span>
                   : !g.task_count && <span className="badge">已完成 {g.direct_done ?? 0} / {g.direct_total ?? 0} 步</span>}
               </Disclosure>
-              {/* 已完成的目标不再提供「加到今日 / 拆解计划」，只保留重新打开和删除 */}
               <div className="goal-actions">
                 <button type="button" className="text-button" aria-expanded={materialsId === g.id}
                   onClick={() => setMaterialsId(materialsId === g.id ? null : g.id)}>
@@ -290,16 +273,20 @@ export default function Goals() {
                   onClick={() => setReviewId(reviewId === g.id ? null : g.id)}>
                   {reviewId === g.id ? '收起复盘' : '进度复盘'}
                 </button>
-                {g.status !== 'done' && <>
-                  <button type="button" className="text-button" onClick={() => setNextAction({ id: g.id, title: '', minutes: 0 })}>加到今日</button>
-                  <button type="button" className="text-button" disabled={generating === g.id} onClick={() => genYearTasks(g.id)}>
-                    <Icon name="sparkle" />{generating === g.id ? '生成中…' : 'AI 拆解计划'}
+                {g.status === 'active' && <>
+                  <button type="button" className="text-button" onClick={() => setNextAction({ id: g.id, title: '', minutes: 0, requestId: newId() })}>加到今日</button>
+                  <button type="button" className="text-button" onClick={() => plan.open(g, 'year')}>
+                    <Icon name="sparkle" />AI 拆解计划
                   </button>
                 </>}
                 <MoreMenu label={`「${g.title}」的更多操作`}>
-                  {g.status === 'done'
-                    ? <MenuItem onClick={() => setGoalStatus(g, 'active')}>重新打开</MenuItem>
-                    : <MenuItem onClick={() => setGoalStatus(g, 'done')}>标记完成</MenuItem>}
+                  <MenuItem onClick={() => setEditingGoal({ ...g, deadline: formatDate(g.deadline) })}>编辑目标</MenuItem>
+                  {g.status === 'active' ? <>
+                    <MenuItem onClick={() => pauseGoal(g)}>暂停目标</MenuItem>
+                    <MenuItem onClick={() => run(() => changeStatus(g, 'done'))}>标记完成</MenuItem>
+                  </> : <MenuItem onClick={() => run(() => changeStatus(g, 'active'))}>
+                    {g.status === 'paused' ? '恢复目标' : '重新打开'}
+                  </MenuItem>}
                   <MenuItem danger onClick={() => confirmDeleteGoal(g)}>删除目标</MenuItem>
                 </MoreMenu>
               </div>
@@ -316,14 +303,18 @@ export default function Goals() {
                 <span className="muted goal-percent">{percent}%</span>
               </div>
             </div>
+            {g.tracking === 'plan' && g.task_count > 0 && g.direct_total > 0 &&
+              <small className="muted">直接安排的步骤已完成 {g.direct_done} / {g.direct_total}。上方进度按任务树计算。</small>}
+            {g.tracking === 'plan' && g.status === 'active' && g.progress === 1 &&
+              <small className="muted">计划已全部完成。交付后可在更多操作里标记目标完成。</small>}
             {materialsId === g.id && <GoalMaterials goal={g} />}
             {reviewId === g.id && <GoalReview goal={g} reload={load} />}
             {nextAction?.id === g.id && <form className="action-form panel-soft" onSubmit={addNextAction}>
               <input autoFocus aria-label="第一步待办" placeholder="写下一个今天可完成的行动"
                 maxLength={256} value={nextAction.title}
-                onChange={(e) => setNextAction({ ...nextAction, title: e.target.value })} />
+                disabled={addingAction} onChange={(e) => setNextAction({ ...nextAction, title: e.target.value, requestId: newId() })} />
               <select aria-label="第一步预计用时" value={nextAction.minutes}
-                onChange={(e) => setNextAction({ ...nextAction, minutes: Number(e.target.value) })}>
+                disabled={addingAction} onChange={(e) => setNextAction({ ...nextAction, minutes: Number(e.target.value), requestId: newId() })}>
                 <option value={0}>不限时</option>
                 {MINUTES_OPTIONS.map((m) => <option key={m} value={m}>{m} 分钟</option>)}
               </select>
@@ -331,16 +322,14 @@ export default function Goals() {
               <button type="button" className="text-button" onClick={() => setNextAction(null)}>取消</button>
             </form>}
             {addedGoal === g.id && <div className="notice" role="status">已添加到今日。 <Link to="/">查看待办 →</Link></div>}
-            {genMsg[g.id] && <p className="muted">{genMsg[g.id]}</p>}
             {isOpen(gKey) && (
               <div className="task-tree">
-                {years.length === 0 && (
+                {g.status === 'paused' && <p className="muted">已暂停自动排期。已安排的待办和历史记录仍会保留。</p>}
+                {roots.length === 0 && g.status === 'active' && (
                   <p className="muted">暂无子目标。可直接安排今日待办，也可以用 AI 拆解计划。</p>
                 )}
-                {years.map((yt) => (
-                  <TaskNode key={yt.id} t={yt} decomposeLabel="月度规划"
-                    childLabel="暂无月度规划，点上面的「拆解为月度规划」生成。" />
-                ))}
+                {roots.length > 0 && g.status === 'active' && <Link to={'/board?goal=' + g.id}>在看板查看相关任务 →</Link>}
+                {roots.map(t => renderTask(t, g.status === 'active'))}
               </div>
             )}
           </div>
@@ -348,8 +337,22 @@ export default function Goals() {
       })}
       </div>
 
+      {editingGoal && <PromptModal open title="编辑目标" confirm="保存目标" onSubmit={saveGoal} onClose={() => setEditingGoal(null)}>
+        <label className="field">目标名称
+          <input autoFocus required maxLength={256} value={editingGoal.title} onChange={e => setEditingGoal({ ...editingGoal, title: e.target.value })} />
+        </label>
+        <label className="field">维度
+          <select value={editingGoal.dimension || ''} onChange={e => setEditingGoal({ ...editingGoal, dimension: e.target.value || null })}>
+            <option value="">未分类</option>
+            {Object.entries(DIMENSION_CN).map(([d, label]) => <option key={d} value={d}>{label}</option>)}
+          </select>
+        </label>
+        <label className="field">截止日期
+          <DateInput aria-label="修改目标截止日期" value={editingGoal.deadline} onChange={e => setEditingGoal({ ...editingGoal, deadline: e.target.value })} />
+        </label>
+      </PromptModal>}
       <ConfirmModal open={Boolean(confirm)} title={confirm?.title} body={confirm?.body}
-        confirm="删除" danger onConfirm={() => { const action = confirm.action; setConfirm(null); run(action) }}
+        confirm={confirm?.label || '删除'} danger={!confirm?.label} onConfirm={() => { const action = confirm.action; setConfirm(null); run(action) }}
         onCancel={() => setConfirm(null)} />
       </Page>
     </div>
@@ -373,14 +376,14 @@ function WeeklyReview({ goals, week, onSelect, reload, initialOpen }) {
     {sorted.map(g => {
       const past = week[g.id]
       const actual = Math.round(g.progress * 1000) / 10
-      const change = past?.baseline == null ? null : Math.round((actual - past.baseline) * 10) / 10
-      const stalled = g.tracking !== 'habit' && actual < 100 && past?.observations.length === 7 &&
+      const change = past?.baseline == null || past.comparison_gap ? null : Math.round((actual - past.baseline) * 10) / 10
+      const stalled = !past?.observations_changed && g.tracking !== 'habit' && actual < 100 && past?.observations.length === 7 &&
         past.observations.every(x => x === actual)
       return <div className="row" key={g.id}>
         <button className="text-button" onClick={() => onSelect(g.id)}>{g.title}</button>
         <span>{actual}%</span>
         <span className={g.gap < 0 ? 'badge warn' : 'muted'}>{gapText(g.gap)}</span>
-        <small>{change == null ? '缺少上周同日快照' : `较上周 ${change > 0 ? '+' : ''}${change} 个百分点`}</small>
+        <small>{change == null ? past?.comparison_gap || '缺少上周同日快照' : `较上周 ${change > 0 ? '+' : ''}${change} 个百分点`}</small>
         {stalled && <span className="badge warn">7 天无变化</span>}
       </div>
     })}

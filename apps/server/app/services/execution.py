@@ -5,7 +5,8 @@ from collections import defaultdict
 from sqlalchemy import func, select
 
 from ..models import Action, ActionStatus, GoalSnapshot, Task
-from .progress import Progress
+from . import effort
+from .progress import Progress, comparison_problem
 
 PAGE_SIZE = 10
 
@@ -18,7 +19,7 @@ async def _schedule(db, uid, since, today):
         func.count().label("due"),
         func.count().filter(done, day <= Action.original_date).label("on_time"),
         func.count().filter(done, day > Action.original_date).label("late"),
-        func.count().filter(Action.status.in_([ActionStatus.open, ActionStatus.debt])).label("unfinished"),
+        func.count().filter(Action.status.in_([ActionStatus.open, ActionStatus.debt, ActionStatus.waiting])).label("unfinished"),
         func.count().filter(Action.status == ActionStatus.given_up).label("given_up"),
         func.count().filter(done, Action.done_at.is_(None)).label("unknown"),
     ).where(Action.user_id == uid, Action.original_date >= since, Action.original_date < today))).one()
@@ -59,7 +60,7 @@ def _comparison(goal, snapshot):
         result["reason"] = "weekly"
     elif snapshot is None:
         result["reason"] = "missing"
-    elif any(snapshot.plan.get(k) != goal[k] for k in ("tracking", "target", "unit", "deadline")):
+    elif comparison_problem(snapshot.plan, goal):
         result["reason"] = "changed"
     else:
         result["change"] = round(result["progress"] - snapshot.actual, 1)
@@ -112,9 +113,11 @@ async def execution_review(db, uid, today, days, page):
     page = min(page, pages)
     items = await db.execute(select(
         Action.id, Action.title, Action.done_at, Action.original_minutes, Action.actual_minutes,
+        Action.recorded_minutes.label("recorded_minutes"),
     ).where(*completed).order_by(Action.done_at.desc(), Action.id.desc())
       .limit(PAGE_SIZE).offset((page - 1) * PAGE_SIZE))
     return {"since": since, "today": today, "baseline": baseline, "totals": totals,
+            "effort_minutes": await effort.total(db, uid, since, today),
             "schedule": await _schedule(db, uid, since, today), "goals": allocation,
             "habits": await _habits(db, uid, goals, today),
             "items": [dict(row._mapping) for row in items], "page": page, "pages": pages}

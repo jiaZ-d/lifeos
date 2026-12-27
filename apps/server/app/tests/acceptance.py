@@ -2,6 +2,7 @@
 import pytest
 from asgi_lifespan import LifespanManager
 from httpx import ASGITransport, AsyncClient
+from sqlalchemy import event
 from sqlalchemy.ext.asyncio import async_sessionmaker, create_async_engine
 
 from app import db as database
@@ -18,6 +19,7 @@ async def acceptance_client(tmp_path, monkeypatch):
     backups.mkdir()
     url = f"sqlite+aiosqlite:///{path}"
     engine = create_async_engine(url)
+    event.listen(engine.sync_engine, "connect", database._set_sqlite_pragma)
     monkeypatch.setattr(database, "engine", engine)
     monkeypatch.setattr(database, "SessionLocal", async_sessionmaker(engine, expire_on_commit=False))
     monkeypatch.setattr(settings, "database_url", url)

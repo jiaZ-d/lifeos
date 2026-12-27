@@ -2,18 +2,20 @@
 import datetime as dt
 from typing import Literal
 
-from fastapi import APIRouter, Depends, HTTPException, Query
+from fastapi import Depends, HTTPException, Query
 from pydantic import BaseModel, Field
 from sqlalchemy import select, update
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from ..route_group import RouteGroup
 from ..auth import get_current_user
 from ..db import get_db
 from ..models import Action, GoalSnapshot, User
-from ..services import llm, prompts, reviews, weekly
-from ..services.progress import goal_list
+from ..services import llm, prompts, review_evidence as evidence, reviews, weekly
+from ..services.progress import Progress, comparison_problem, goal_list
+from .tasks import task_rows
 
-router = APIRouter(prefix="/api/goals", tags=["goal-review"])
+router = RouteGroup(prefix="/api/goals", tags=["goal-review"])
 
 
 async def current_goal(db, user_id, goal_id):
@@ -23,20 +25,40 @@ async def current_goal(db, user_id, goal_id):
     return goal
 
 
-@router.get("/review-week")
-async def review_week(user: User = Depends(get_current_user), db: AsyncSession = Depends(get_db)):
-    """Compare with exactly seven days ago. Sparse history is never extrapolated."""
+@router.get("/workspace")
+async def goal_workspace(user: User = Depends(get_current_user), db: AsyncSession = Depends(get_db)) -> dict:
+    """Resolve the task tree and progress once per page, including the seven-day comparison."""
     day = dt.date.today()
+    plan = await Progress.load(db, user.id)
+    goals = await plan.goals(db, user.id, day)
+    return {"goals": goals, "tasks": task_rows(plan), "week": await _week(db, user.id, day, goals)}
+
+
+@router.get("/review-week")
+async def review_week(user: User = Depends(get_current_user), db: AsyncSession = Depends(get_db)) -> dict:
+    return await _week(db, user.id, dt.date.today())
+
+
+async def _week(db, uid, day, goals=None):
+    """Compare with exactly seven days ago. Sparse history is never extrapolated."""
     start = day - dt.timedelta(days=7)
     rows = (await db.execute(select(GoalSnapshot, Action.status).outerjoin(
-        Action, (Action.id == GoalSnapshot.action_id) & (Action.user_id == user.id)
-    ).where(GoalSnapshot.user_id == user.id, GoalSnapshot.day.between(start, day)))).all()
+        Action, (Action.id == GoalSnapshot.action_id) & (Action.user_id == uid)
+    ).where(GoalSnapshot.user_id == uid, GoalSnapshot.day.between(start, day)))).all()
+    if rows and goals is None:
+        goals = await goal_list(db, uid)
+    current = {g["id"]: g for g in goals} if rows else {}
     summary = {}
     for row, status in rows:
         group = summary.setdefault(row.goal_id, {"baseline": None, "observations": [],
                                                   "accepted": 0, "ignored": 0, "done": 0})
         if row.day < day:
             group["observations"].append(row.actual)
+            problem = comparison_problem(row.plan, current.get(row.goal_id, {}))
+            if problem:
+                group["observations_changed"] = True
+                if row.day == start:
+                    group["comparison_gap"] = problem
         if row.day == start:
             group["baseline"] = row.actual
         elif row.decision in ("accepted", "ignored"):
@@ -47,6 +69,7 @@ async def review_week(user: User = Depends(get_current_user), db: AsyncSession =
 
 
 class WeekItem(BaseModel):
+    suggested_date: dt.date | None = None
     suggested_minutes: int | None = Field(default=None, ge=1, le=240, strict=True)
     goal_id: int
     task_id: int | None = None
@@ -61,14 +84,24 @@ class WeekSelection(BaseModel):
     items: list[WeekItem] = Field(min_length=1, max_length=35)
 
 
+@router.get("/weekly-patterns")
+async def week_patterns(user: User = Depends(get_current_user), db: AsyncSession = Depends(get_db)) -> dict:
+    return await weekly.patterns(db, user.id, dt.date.today())
+
+
 @router.get("/weekly-results")
-async def week_results(weeks_ago: int = Query(1, ge=0, le=52), user: User = Depends(get_current_user),
-                       db: AsyncSession = Depends(get_db)):
-    return await weekly.retrospective(db, user.id, dt.date.today(), weeks_ago)
+async def week_results(weeks_ago: int = Query(1, ge=0, le=52), week_start: dt.date | None = None,
+                       user: User = Depends(get_current_user), db: AsyncSession = Depends(get_db)) -> dict:
+    today = dt.date.today()
+    if week_start is not None:
+        weeks_ago = (today - week_start).days // 7
+        if week_start.weekday() != 0 or not 0 <= weeks_ago <= 52:
+            raise HTTPException(422, "请选本周或前 52 周内的周一。")
+    return await weekly.retrospective(db, user.id, today, weeks_ago)
 
 
 @router.get("/next-week")
-async def next_week(adaptive: bool = True, user: User = Depends(get_current_user), db: AsyncSession = Depends(get_db)):
+async def next_week(adaptive: bool = True, user: User = Depends(get_current_user), db: AsyncSession = Depends(get_db)) -> dict:
     return await weekly.preview(db, user.id, dt.date.today(), adaptive)
 
 
@@ -81,9 +114,18 @@ async def confirm_week(body: WeekSelection, user: User = Depends(get_current_use
         raise HTTPException(409, str(exc)) from exc
 
 
+class ReviewEntry(BaseModel):
+    id: int = Field(gt=0, strict=True)
+    version: str = Field(min_length=1, max_length=48)
+
+
+class ReviewScope(BaseModel):
+    entries: list[ReviewEntry] = Field(default_factory=list, max_length=5)
+
+
 @router.post("/{goal_id}/review")
-async def review(goal_id: int, ai: bool = False, user: User = Depends(get_current_user),
-                 db: AsyncSession = Depends(get_db)):
+async def review(goal_id: int, ai: bool = False, body: ReviewScope | None = None,
+                 user: User = Depends(get_current_user), db: AsyncSession = Depends(get_db)):
     day = dt.date.today()
     goal = await current_goal(db, user.id, goal_id)
     await reviews.capture(db, user.id, [goal], day)
@@ -94,28 +136,51 @@ async def review(goal_id: int, ai: bool = False, user: User = Depends(get_curren
             GoalSnapshot.day.between(day - dt.timedelta(days=29), day))
       .order_by(GoalSnapshot.day))).all()
     history = [{"day": row.day.isoformat(), "actual": row.actual, "expected": row.expected,
-                "deadline": row.plan["deadline"], "decision": row.decision, "suggestion": row.suggestion,
+                "deadline": row.plan.get("deadline"), "decision": row.decision, "suggestion": row.suggestion,
                 "action_status": status.value if status else None} for row, status, _ in rows]
-    previous = [r for r in history if r["day"] < day.isoformat()]
-    week = [r for r in previous if r["day"] >= (day - dt.timedelta(days=7)).isoformat()]
-    stagnant = reviews.stalled(goal, [r["actual"] for r in week])
+    week = [row.actual for row, _, _ in rows if day - dt.timedelta(days=7) <= row.day < day
+            and not comparison_problem(row.plan, goal)]
+    stagnant = reviews.stalled(goal, week)
     decision = history[-1]["decision"] if history and history[-1]["day"] == day.isoformat() else None
     suggestion = reviews.local_step(goal)
     source = "local"
+    proof = await evidence.collect(db, user.id, goal, day, rows)
+    selected = []
+    cited = []
+    cached = False
     if ai and not decision and goal["status"] == "active" and goal["progress"] < 1:
-        facts = {**reviews.plan_fields(goal), "gap": goal["gap"], "next_task": goal["next_task"],
-                 "history": [{k: row[k] for k in ("day", "actual", "expected")} for row in history[-8:]]}
+        selected = evidence.chosen(proof["entries"], body.entries if body else [])
+        facts = {**reviews.plan_fields(goal, for_model=True), "gap": goal["gap"], "next_task": goal["next_task"],
+                 "execution": proof["facts"],
+                 "history": [{"day": row.day.isoformat(), "actual": row.actual, "expected": row.expected}
+                             for row, _, _ in rows[-8:] if not comparison_problem(row.plan, goal)]}
+        system = prompts.GOAL_STEP
+        options = {"day": day.isoformat()}
+        if selected:
+            facts["records"] = evidence.for_model(selected)
+            options["references"] = [e["ref"] for e in facts["records"]]
+            system = prompts.GOAL_STEP_RECORDS
+
+        async def verify_scope():
+            proof["entries"] = await evidence.sources(db, user.id, goal_id)
+            if selected:
+                evidence.chosen(proof["entries"], body.entries)
+
         try:
-            data = await llm.generate_json(
-                "goal_next_step", prompts.GOAL_STEP,
-                prompts.canonical(facts), {"day": day.isoformat()}, db)
+            checks = {"verify_scope": verify_scope} if selected else {}
+            data = await llm.generate_json("goal_next_step", system, prompts.canonical(facts), options, db, **checks)
             if isinstance(data.get("action"), str) and data["action"].strip():
                 suggestion = data["action"].strip()[:256]
                 source = "ai"
+                cached = bool(data.get("_cached"))
+                cited = evidence.cited(selected, data.get("references"))
         except llm.LLMUnavailable:
             pass
+        # Include cache hits and local fallbacks in the final visibility check.
+        await verify_scope()
     return {"goal": goal, "day": day, "follow_up": reviews.follow_up(rows, day), "history": history, "stagnant": stagnant,
-            "suggestion": suggestion, "source": source, "decision": decision}
+            "suggestion": suggestion, "source": source, "decision": decision, "evidence": proof,
+            "cached": cached, "selected_ids": [e["id"] for e in selected], "cited_ids": cited}
 
 
 class Decision(BaseModel):

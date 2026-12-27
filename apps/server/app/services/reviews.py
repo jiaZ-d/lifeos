@@ -1,17 +1,22 @@
 """Daily goal observations. Never reconstruct past progress using today's task tree."""
 import datetime as dt
+from collections import defaultdict
 
 from sqlalchemy import select
 from sqlalchemy.dialects.sqlite import insert
 
 from ..models import GoalSnapshot
+from .progress import comparison_problem
 
 
-def plan_fields(goal):
-    return {key: goal[key] for key in (
+def plan_fields(goal, *, for_model=False):
+    fields = {key: goal[key] for key in (
         "title", "start_date", "deadline", "tracking", "target", "current_value", "unit",
         "task_count", "direct_total", "direct_done", "status",
     )}
+    if not for_model and goal.get("plan_version"):
+        fields["plan_version"] = goal["plan_version"]
+    return fields
 
 
 async def capture(db, user_id, goals, day, *, scheduled=False):
@@ -75,6 +80,19 @@ def follow_up(rows, today):
             "rate": round(100 * completed / len(outcomes), 1) if outcomes else None}
 
 
+async def recent_observations(db, uid, goals, today):
+    """Keep flat-progress hints in sync with the review's definition of a goal."""
+    history = defaultdict(list)
+    for gid, value, plan in await db.execute(select(
+            GoalSnapshot.goal_id, GoalSnapshot.actual, GoalSnapshot.plan).where(
+            GoalSnapshot.user_id == uid, GoalSnapshot.day >= today - dt.timedelta(days=7),
+            GoalSnapshot.day < today)):
+        # Percentage-only legacy observations still support the unchanged-value hint.
+        if gid in goals and (not plan or not comparison_problem(plan, goals[gid])):
+            history[gid].append(value)
+    return history
+
+
 def stalled(goal, observations):
     """Missing days and habit resets are not evidence of inactivity."""
     return (goal["tracking"] != "habit" and goal["status"] == "active"
@@ -100,7 +118,7 @@ def outcome(row, status, done_at, after):
             "result": result, "change": None, "gap_change": None, "reason": None}
     if not after:
         item["reason"] = "missing"
-    elif any(plan.get(key) != after.plan.get(key) for key in ("tracking", "unit", "target", "deadline")):
+    elif comparison_problem(plan, after.plan):
         item["reason"] = "changed"
     else:
         item["change"] = round(after.actual - actual, 1)

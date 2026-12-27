@@ -45,8 +45,8 @@ export default function WeeklyPlan({ week, reload, onSelect }) {
     try {
       const result = await api.post(url, {
         start: plan.start, adaptive: plan.adaptive,
-        items: selected.map(({ goal_id, task_id, title, date, minutes, suggested }) =>
-          ({ goal_id, task_id, title: title.trim(), date, minutes: Number(minutes), suggested_minutes: suggested })),
+        items: selected.map(({ goal_id, task_id, title, date, minutes, suggested, suggested_date }) =>
+          ({ goal_id, task_id, title: title.trim(), date, minutes: Number(minutes), suggested_minutes: suggested, suggested_date })),
       })
       setItems(null)
       setMessage(`已加入下周待办 ${result.created.length} 项，到当天会在「今日」显示。`)
@@ -76,7 +76,7 @@ export default function WeeklyPlan({ week, reload, onSelect }) {
         <h3>下周计划 · {plan.start.slice(5)} 至 {plan.end.slice(5)}</h3>
         {!items && plan.suggestions.length > 0 && <button type="button" disabled={busy} onClick={() => {
           setMessage('')
-          setItems(plan.suggestions.map(item => ({ ...item, suggested: item.minutes, selected: true })))
+          setItems(plan.suggestions.map(item => ({ ...item, suggested: item.minutes, suggested_date: item.date, selected: true })))
         }}>生成下周计划</button>}
       </div>
       <Check label="根据近 8 周记录调整草案" checked={adaptive} disabled={busy || !!items}
@@ -119,6 +119,7 @@ export default function WeeklyPlan({ week, reload, onSelect }) {
           </small>}
           <input aria-label={item.goal + '的待办'} disabled={!item.selected || busy} value={item.title}
             required maxLength={256} onChange={e => edit(item.goal_id, { title: e.target.value })} />
+          {item.suggested_date !== item.date && <small className="muted week-calibration">原建议 {item.suggested_date}，确认后按所选日期安排。</small>}
           <select aria-label={item.goal + '的日期'} disabled={!item.selected || busy} value={item.date}
             onChange={e => edit(item.goal_id, { date: e.target.value })}>
             {days.map(day => <option key={day.date} value={day.date}>{day.label} {day.date.slice(5)}</option>)}

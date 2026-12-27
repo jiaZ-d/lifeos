@@ -12,7 +12,7 @@ from pathlib import Path
 
 from sqlalchemy import select
 
-from . import backup, drill
+from . import backup, drill, storage
 from .. import db as appdb
 from ..models import BackupCheckpoint, User
 
@@ -179,6 +179,8 @@ async def backup_user(user_id: int, username: str, knowledge_dir: Path) -> tuple
 
 
 def _failure(exc):
+    if storage.disk_full(exc):
+        return "本机可用空间不足，请清理空间后重试"
     if isinstance(exc, backup.BackupError):
         return str(exc)
     if isinstance(exc, FileNotFoundError):

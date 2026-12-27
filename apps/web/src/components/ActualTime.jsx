@@ -2,9 +2,11 @@ import React, { useState } from 'react'
 import { createPortal } from 'react-dom'
 import { api } from '../api.js'
 import { PromptModal } from './Modal.jsx'
+import WorkHistory from './WorkHistory.jsx'
 
 export default function ActualTime({ action, onSaved, disabled }) {
   const [minutes, setMinutes] = useState(null)
+  if (action.recorded_minutes) return <WorkHistory action={action} completed onSaved={onSaved} disabled={disabled} />
   const recorded = action.actual_minutes != null
   const close = () => setMinutes(null)
   const save = async () => {
@@ -26,7 +28,7 @@ export default function ActualTime({ action, onSaved, disabled }) {
         </label>
         <small className="muted">
           {action.original_minutes > 0 && '首次预计 ' + action.original_minutes + ' 分钟。'}
-          {recorded ? '留空可清除用时。' : '填写 1 到 1440 的整数。'}撤销完成会清除用时。
+          {recorded ? '留空可清除用时。' : '填写 1 到 1440 的整数。'}撤销完成时会保留已记录的用时。
         </small>
       </PromptModal>, document.body)}
   </>

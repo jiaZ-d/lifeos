@@ -53,7 +53,7 @@ def local_services():
 
 async def measure(client, uid):
     from app.db import SessionLocal
-    from app.models import Action, Entry, Goal
+    from app.models import Action, Entry, Goal, WorkSession
 
     results = {}
     now = dt.datetime.now()
@@ -68,15 +68,20 @@ async def measure(client, uid):
                 await db.execute(insert(Entry), [
                     dict(user_id=uid, title="Journal", categories=["work"], primary_category="work",
                          created_at=day, content="x" * 256) for day in dates])
-                await db.execute(insert(Action), [
-                    dict(user_id=uid, title="Task", date=day.date(), status="done",
-                         done_at=day, growth_earned_on=day.date()) for day in dates])
+                # Each completion took 25 minutes, 10 of which were spent the day before.
+                actions = await db.execute(insert(Action).returning(Action.id, Action.date), [
+                    dict(user_id=uid, title=f"Task {start + i}", date=day.date(), status="done",
+                         actual_minutes=25, done_at=day, growth_earned_on=day.date()) for i, day in enumerate(dates)])
+                await db.execute(insert(WorkSession), [
+                    dict(user_id=uid, action_id=aid, day=day - dt.timedelta(days=ago), minutes=value)
+                    for aid, day in actions for ago, value in ((1, 10), (0, 15))])
             await db.commit()
 
         timings = {}
         for route in ["today", "entries", "goals", "board?dimension=goal", "growth",
                       "stats/heatmap", "stats/trend", "stats/execution?days=90", "stats/review-impact", "goals/next-week",
-                      "today/focus", "goals/weekly-results", "stats/long-term?unit=quarter", "timeline?view=year"]:
+                      "today/focus", "goals/weekly-results", "stats/long-term?unit=quarter", "timeline?view=year",
+                      "actions/browse?q=Task", "goals/weekly-results?weeks_ago=0"]:
             samples = []
             for _ in range(6):
                 start = time.perf_counter()
@@ -199,6 +204,9 @@ async def exercise(client):
     result["nightly"] = {"accounts": 15, "reported": len(backup["files"]), "errors": backup["errors"],
                          "present": sum((backup_auto.backups_dir() / f).exists() for f in backup["files"])}
     result["median_ms"] = await measure(client, uid)
+    summary = await call("GET", "stats/execution?days=90")
+    result["dated_effort"] = {"by_work_day": summary["effort_minutes"], "by_completion": summary["totals"]["minutes"],
+                              "today": (await call("GET", "today"))["summary"]["actual_minutes"]}
     start = time.perf_counter()
     recovery = await call("POST", "stats/recovery-check")
     result["large_restore"] = {"ok": recovery["ok"], "counts": recovery.get("counts", {}),
@@ -293,8 +301,13 @@ def check_results(data):
         "thinking_off": data["thinking_off"] == {"ai_generated": True, "new_calls": 1},
         "growth_restore": growth["before"] == growth["after"],
         "local_backup": data["local_backup"] == {"files": 2, "verified": 2},
+        # Last 90 days contain 7 actions per day. Their first 10-minute segments
+        # for the oldest completion date are just outside the measurement window.
+        "dated_effort": data["dated_effort"] == {"by_work_day": (90 * 15 + 89 * 10) * 7,
+                                                 "by_completion": 90 * 25 * 7, "today": 15 * 7},
         "large_restore": data["large_restore"]["ok"] and all(
-            data["large_restore"]["counts"].get(table) == 10000 for table in ("entries", "actions")),
+            data["large_restore"]["counts"].get(table) == count
+            for table, count in (("entries", 10000), ("actions", 10000), ("work_sessions", 20000))),
         "nightly": not backup["errors"] and backup["present"] == backup["reported"] == backup["accounts"],
     }
 

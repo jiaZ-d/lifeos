@@ -4,6 +4,8 @@ import { GoalField, GoalLink, useGoalOptions } from '../components/GoalLinks.jsx
 import DraftShelf from '../components/DraftShelf.jsx'
 import { draftKey, newId, readDraft, writeDraft } from '../lib/drafts.js'
 import { api, getToken } from '../api.js'
+import MoreRows from '../components/MoreRows.jsx'
+import { useEntryPages } from '../lib/useEntryPages.js'
 import { Page } from '../components/Page.jsx'
 import { ConfirmModal, PromptModal } from '../components/Modal.jsx'
 import { Icon } from '../components/Icon.jsx'
@@ -29,6 +31,59 @@ function attachmentName(rel) {
   return /^[0-9a-f]{32}_/.test(base) ? base.slice(33) : base
 }
 
+// Draft writes stay synchronous. Keystrokes and progress notices do not change
+// the rows, so they should not rebuild an entire search result.
+const EntryList = React.memo(function EntryList({ list, fromSearch, unlocked, goals, actions }) {
+  return list.map((e) => {
+    const decrypted = e.is_private && (fromSearch ? e : unlocked[e.id])
+    return (
+      <div className="entry-item" key={e.id}>
+        <div className="entry-copy">
+          <div className="head">
+            {e.categories.map((c) => <span key={c} className={`badge cat cat-${c}`}>{CATEGORY_CN[c] || c}</span>)}
+            {e.is_private && <span className="badge warn"><Icon name="lock" size={12} />私密</span>}
+            {!e.is_private && e.goal_id && <GoalLink goals={goals} id={e.goal_id} />}
+            {!e.ai_allowed && <span className="badge">AI 不可用</span>}
+            <b>{e.is_private && !decrypted ? '私密记录' : ((decrypted?.title ?? e.title) || '(无标题)')}</b>
+          </div>
+          {e.is_private && !decrypted ? (
+            <div className="content muted">内容已加密。解锁后可查看标题、正文和附件。</div>
+          ) : (
+            <>
+              <div className="content">{decrypted ? decrypted.content : e.content}</div>
+              {(decrypted ? decrypted.tags : e.tags)?.length > 0 && (
+                <div className="row">{(decrypted?.tags || e.tags).map((t) => <span className="badge" key={t}>{t}</span>)}</div>
+              )}
+            </>
+          )}
+          {(!e.is_private || decrypted) && (e.attachments || []).length > 0 && (
+            <div className="attach-chips">
+              {e.attachments.map((rel, index) => (
+                <button type="button" key={rel} className="attach-chip"
+                  onClick={() => actions.current.download(e, index)}>
+                  <Icon name="download" />{attachmentName(rel)}
+                </button>
+              ))}
+            </div>
+          )}
+        </div>
+        <div className="entry-side">
+          <time dateTime={e.created_at}>{formatDateTime(e.created_at)}</time>
+          <div className="ops">
+            {e.is_private && !decrypted
+              ? <button type="button" className="text-button" onClick={() => actions.current.setUnlocking(e)}>解锁查看</button>
+              : <button type="button" className="icon-button" aria-label="编辑这条记录" title="编辑" onClick={() => actions.current.startEdit(decrypted || e)}>
+                  <Icon name="edit" />
+                </button>}
+            <button type="button" className="icon-button destructive" aria-label="删除这条记录" title="删除"
+              onClick={() => actions.current.setConfirmDelete(e)}><Icon name="trash" /></button>
+          </div>
+        </div>
+      </div>
+    )
+  })
+})
+
 export default function Records() {
   const account = useOutletContext()
   const goals = useGoalOptions()
@@ -42,13 +97,13 @@ export default function Records() {
   const [requestId, setRequestId] = useState(() => restored?.requestId || newId())
   const [pendingId, setPendingId] = useState(restored?.pendingId || null)
   const [cat, setCat] = useState(restored?.cat || 'work')
-  const [entries, setEntries] = useState([])
-  const [entriesLoading, setEntriesLoading] = useState(true)
+  const page = useEntryPages(cat, linkedId)
+  const entriesLoading = page.pending && !page.next
   const [form, setForm] = useState(restored?.form || EMPTY_FORM)
   const [extra, setExtra] = useState(restored?.extra || { ...EXTRA_TEMPLATES.work })
   const [isPrivate, setIsPrivate] = useState(false)
   const [pin, setPin] = useState('')
-  const [aiAllowed, setAiAllowed] = useState(restored?.aiAllowed ?? true)
+  const [aiAllowed, setAiAllowed] = useState(restored?.aiAllowed ?? false)
   const [msg, setMsg] = useState(null) // { text, error? }
   const [busy, setBusy] = useState(false)
   const [file, setFile] = useState(null)
@@ -66,10 +121,21 @@ export default function Records() {
   const [searchPin, setSearchPin] = useState('')
   const [searchResult, setSearchResult] = useState(null)
   const [searching, setSearching] = useState(false)
+  const [loadingMore, setLoadingMore] = useState(false)
+  const [pageError, setPageError] = useState(null)
+  const searchRequest = useRef(null)
+  useEffect(() => () => searchRequest.current?.abort(), [])
+  const closeSearch = () => {
+    searchRequest.current?.abort()
+    setSearchResult(null)
+    setLoadingMore(false)
+    setPageError(null)
+    setSearching(false)
+  }
 
   const formCategory = editing?.primary_category || cat
   const meaningful = Boolean(pendingId || editing || form.goal_id || form.title || form.content || form.tags || form.mood !== 3 ||
-    Object.values(extra).some((value) => value !== '' && value != null) || !aiAllowed)
+    Object.values(extra).some((value) => value !== '' && value != null) || aiAllowed)
   const privateForm = isPrivate || editing?.is_private
   const unprotected = Boolean((meaningful && (privateForm || !draftSaved)) || file || busy)
 
@@ -98,17 +164,11 @@ export default function Records() {
     return () => window.removeEventListener('beforeunload', warn)
   }, [unprotected])
 
-  const load = async () => {
-    setEntriesLoading(true)
-    try {
-      setEntries(await api.get(linkedId ? '/api/entries?entry_id=' + linkedId : `/api/entries?category=${cat}&limit=50`))
-    } catch (error) {
-      setMsg({ text: error.message, error: true })
-    } finally {
-      setEntriesLoading(false)
-    }
-  }
-  useEffect(() => { load() }, [cat, linkedId])
+  useEffect(() => {
+    closeSearch()
+    setSearchPin('')
+    setUnlocked({})
+  }, [linkedId])
   useEffect(() => {
     if (linkedId && !entriesLoading) document.getElementById('linked-record')?.scrollIntoView({ block: 'center' })
   }, [linkedId, entriesLoading])
@@ -123,7 +183,7 @@ export default function Records() {
     setExtra({ ...EXTRA_TEMPLATES[c] })
     setUnlocked({})
     setSearchPin('')
-    setSearchResult(null)
+    closeSearch()
     setSearchQ('')
     setMsg(null)
   }
@@ -135,7 +195,7 @@ export default function Records() {
     setExtra({ ...EXTRA_TEMPLATES[cat] })
     setIsPrivate(false)
     setPin('')
-    setAiAllowed(true)
+    setAiAllowed(false)
     setFile(null)
     if (fileInput.current) fileInput.current.value = ''
     setEditing(null)
@@ -187,7 +247,7 @@ export default function Records() {
       }
       if (editing) {
         await api.put(`/api/entries/${editing.id}`, {
-          ...fields, ai_allowed: aiAllowed,
+          ...fields, ai_allowed: privateForm ? false : aiAllowed,
           expected_updated_at: editing.updated_at,
           ...(editing.is_private && { pin }),
         })
@@ -195,7 +255,7 @@ export default function Records() {
       } else {
         const created = pendingId ? { id: pendingId } : await api.post('/api/entries', {
           request_id: requestId,
-          ...fields, is_private: isPrivate, ai_allowed: aiAllowed,
+          ...fields, is_private: isPrivate, ai_allowed: isPrivate ? false : aiAllowed,
           pin: isPrivate ? pin : null,
         })
         if (file) {
@@ -210,12 +270,12 @@ export default function Records() {
       }
       // 列表接口不返回私密明文，保存后重新锁定，避免继续展示或编辑旧内容。
       setUnlocked({})
-      setSearchResult(null)
+      closeSearch()
       setSearchQ('')
       setSearchPin('')
       resetForm()
       if (linkedId && !editing) setParams({}, { replace: true })
-      else await load()
+      else await page.load()
     } catch (ex) {
       setMsg({ text: ex.message, error: true })
     } finally {
@@ -223,21 +283,39 @@ export default function Records() {
     }
   }
 
-  const search = async (event) => {
-    event.preventDefault()
-    if (!searchQ.trim()) { setSearchResult(null); return }
-    setSearching(true)
-    setMsg(null)
+  const search = async (event, more = false) => {
+    event?.preventDefault()
+    const q = searchQ.trim()
+    if (!q) { closeSearch(); return }
+    if (more && (!searchResult?.next || searchResult.q !== q)) return
+    searchRequest.current?.abort()
+    const request = new AbortController()
+    searchRequest.current = request
+    const { signal } = request
+    setPageError(null)
+    setLoadingMore(more)
+    setSearching(!more)
+    if (!more) setMsg(null)
     try {
       const r = await api.post('/api/entries/search', {
-        q: searchQ.trim(),
-        ...(searchPrivate && searchPin && { pin: searchPin }),
-      })
-      setSearchResult([...r.results, ...r.private_hits])
+        q, limit: 30,
+        ...(more ? { after_id: searchResult.next } : searchPrivate && searchPin ? { pin: searchPin } : {}),
+      }, { signal })
+      // A PIN and decrypted hits never travel with a subsequent public page.
+      if (!signal.aborted) setSearchResult(current => ({
+        q, next: r.next_after,
+        items: more ? [...current.items, ...r.results] : [...r.results, ...r.private_hits],
+      }))
     } catch (ex) {
-      setMsg({ text: ex.message, error: true })
+      if (!signal.aborted) {
+        if (more) setPageError(ex.message)
+        else setMsg({ text: ex.message, error: true })
+      }
     } finally {
-      setSearching(false)
+      if (!signal.aborted) {
+        setSearching(false)
+        setLoadingMore(false)
+      }
     }
   }
 
@@ -269,7 +347,12 @@ export default function Records() {
     setPinFor(null)
   }
 
-  const list = searchResult || entries
+  const list = searchResult?.items || page.items
+  // Row clicks must still check the latest form and file before replacing a draft.
+  const listActions = useRef(null)
+  useLayoutEffect(() => {
+    listActions.current = { startEdit, setUnlocking, setConfirmDelete, download }
+  })
 
   return (
     <Page title="记录" desc="六类生活记录，私密内容用 PIN 加密保存。">
@@ -311,12 +394,16 @@ export default function Records() {
           </div>
         </fieldset>
         <div className="row">
-          {!editing && <Check disabled={busy || !!pendingId} label="私密" checked={isPrivate} onChange={(e) => setIsPrivate(e.target.checked)} />}
+          {!editing && <Check disabled={busy || !!pendingId} label="私密" checked={isPrivate} onChange={e => {
+            setIsPrivate(e.target.checked)
+            if (e.target.checked) setAiAllowed(false)
+          }} />}
           {(isPrivate || (editing && editing.is_private)) && (
             <input type="password" aria-label="PIN" className="pin-input" autoComplete="off"
               placeholder={editing ? 'PIN（保存时重新加密）' : 'PIN（至少 6 位）'} value={pin}
               onChange={(e) => setPin(e.target.value)} />)}
-          <Check disabled={busy || !!pendingId} label="允许 AI 使用" checked={aiAllowed} onChange={(e) => setAiAllowed(e.target.checked)} />
+            {privateForm ? <small className="muted">私密记录不参与 AI</small>
+              : <Check disabled={busy || !!pendingId} label="允许 AI 使用" checked={aiAllowed} onChange={(e) => setAiAllowed(e.target.checked)} />}
           {!editing && <>
             <button type="button" className="ghost" onClick={() => fileInput.current.click()}>
               <Icon name="paperclip" />附件
@@ -339,76 +426,35 @@ export default function Records() {
 
       <section className="card" id="linked-record">
         {linkedId && <div className="section-heading"><strong>来自目标资料</strong>
-          <button type="button" className="text-button" onClick={() => { setSearchResult(null); setParams({}, { replace: true }) }}>返回分类列表</button>
+          <button type="button" className="text-button" onClick={() => { closeSearch(); setParams({}, { replace: true }) }}>返回分类列表</button>
         </div>}
         <form className="list-toolbar" onSubmit={search} role="search" aria-label="搜索记录">
           <input type="search" aria-label="搜索关键词" placeholder="全文搜索（中文建议至少三个字）" value={searchQ}
-            onChange={(e) => setSearchQ(e.target.value)} />
+            onChange={(e) => { closeSearch(); setSearchQ(e.target.value) }} />
           <Check label="含私密" checked={searchPrivate} disabled={searching} onChange={(e) => {
             setSearchPrivate(e.target.checked)
             setSearchPin('')
-            setSearchResult(null)
+            closeSearch()
           }} />
           {searchPrivate && (
             <input type="password" aria-label="PIN" className="pin-input" autoComplete="off" placeholder="输入 PIN"
-              value={searchPin} onChange={(e) => setSearchPin(e.target.value)} />)}
+              value={searchPin} onChange={(e) => { closeSearch(); setSearchPin(e.target.value) }} />)}
           <button type="submit" className="ghost" disabled={searching}>
             <Icon name="search" />{searching ? '搜索中…' : '搜索'}
           </button>
           {searchResult && <button type="button" className="text-button"
-            onClick={() => { setSearchResult(null); setSearchQ(''); setSearchPin('') }}>返回列表</button>}
+            onClick={() => { closeSearch(); setSearchQ(''); setSearchPin('') }}>返回列表</button>}
         </form>
         <div className="section-heading"><h2>{searchResult ? '搜索结果' : `${CATEGORY_CN[cat]}记录`}</h2></div>
         {entriesLoading && !searchResult && <p className="muted" role="status">正在加载记录…</p>}
-        {list.map((e) => {
-          const decrypted = e.is_private && (searchResult ? e : unlocked[e.id])
-          return (
-            <div className="entry-item" key={e.id}>
-              <div className="entry-copy">
-                <div className="head">
-                  {e.categories.map((c) => <span key={c} className={`badge cat cat-${c}`}>{CATEGORY_CN[c] || c}</span>)}
-                  {e.is_private && <span className="badge warn"><Icon name="lock" size={12} />私密</span>}
-                  {!e.is_private && <GoalLink goals={goals} id={e.goal_id} />}
-                  {!e.ai_allowed && <span className="badge">AI 不可用</span>}
-                  <b>{e.is_private && !decrypted ? '私密记录' : ((decrypted?.title ?? e.title) || '(无标题)')}</b>
-                </div>
-                {e.is_private && !decrypted ? (
-                  <div className="content muted">内容已加密。解锁后可查看标题、正文和附件。</div>
-                ) : (
-                  <>
-                    <div className="content">{decrypted ? decrypted.content : e.content}</div>
-                    {(decrypted ? decrypted.tags : e.tags)?.length > 0 && (
-                      <div className="row">{(decrypted?.tags || e.tags).map((t) => <span className="badge" key={t}>{t}</span>)}</div>
-                    )}
-                  </>
-                )}
-                {(!e.is_private || decrypted) && (e.attachments || []).length > 0 && (
-                  <div className="attach-chips">
-                    {e.attachments.map((rel, index) => (
-                      <button type="button" key={rel} className="attach-chip"
-                        onClick={() => download(e, index)}>
-                        <Icon name="download" />{attachmentName(rel)}
-                      </button>
-                    ))}
-                  </div>
-                )}
-              </div>
-              <div className="entry-side">
-                <time dateTime={e.created_at}>{formatDateTime(e.created_at)}</time>
-                <div className="ops">
-                  {e.is_private && !decrypted
-                    ? <button type="button" className="text-button" onClick={() => setUnlocking(e)}>解锁查看</button>
-                    : <button type="button" className="icon-button" aria-label="编辑这条记录" title="编辑" onClick={() => startEdit(decrypted || e)}>
-                        <Icon name="edit" />
-                      </button>}
-                  <button type="button" className="icon-button destructive" aria-label="删除这条记录" title="删除"
-                    onClick={() => setConfirmDelete(e)}><Icon name="trash" /></button>
-                </div>
-              </div>
-            </div>
-          )
-        })}
-        {!entriesLoading && list.length === 0 && <EmptyState>
+        <EntryList list={list} fromSearch={Boolean(searchResult)} unlocked={unlocked}
+          goals={goals} actions={listActions} />
+        {searchResult?.next && <MoreRows cursor={searchResult.next} pending={loadingMore || searching}
+          error={pageError} onLoad={() => search(null, true)}>加载更多公开记录</MoreRows>}
+        {!searchResult && (page.next || page.error) &&
+          <MoreRows key={page.url} cursor={page.next?.before_id} pending={page.pending || searching}
+            error={page.error} onLoad={page.more}>加载更多{CATEGORY_CN[cat]}记录</MoreRows>}
+        {!entriesLoading && (searchResult || !page.error) && list.length === 0 && <EmptyState>
           {searchResult ? '没有匹配的记录。' : linkedId ? '关联的记录不存在。' : `还没有${CATEGORY_CN[cat]}记录，从上面写下第一条。`}
         </EmptyState>}
       </section>
@@ -435,8 +481,10 @@ export default function Records() {
             await api.del(`/api/entries/${entry.id}`)
             setUnlocked({})
             if (editing?.id === entry.id || pendingId === entry.id) resetForm()
-            if (searchResult) setSearchResult(searchResult.filter((item) => item.id !== entry.id))
-            await load()
+            setSearchResult(current => current && {
+              ...current, items: current.items.filter((item) => item.id !== entry.id),
+            })
+            page.remove(entry.id)
             setMsg({ text: '已删除。' })
           } catch (ex) {
             setMsg({ text: ex.message, error: true })

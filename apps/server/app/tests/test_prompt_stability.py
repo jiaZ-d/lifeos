@@ -1,11 +1,15 @@
 """Exercise prompt stability without contacting a provider or reading local credentials."""
+import datetime as dt
 import json
+import logging
 from types import SimpleNamespace
 
 import httpx
 import openai
 import pytest
 
+from app import db as database
+from app.models import LLMCache
 from app.services import llm, prompts
 from .acceptance import acceptance_client, post, register
 
@@ -132,3 +136,43 @@ async def test_repeated_invalid_action_plan_uses_fallback(monkeypatch, second):
     with pytest.raises(llm.LLMUnavailable):
         await llm.generate_actions(SimpleNamespace(info={}), "整理并核对", "")
     assert len(calls) == 3 and calls[1] == calls[2]
+
+
+async def test_cache_uses_local_clock_and_checks_output_again(acceptance_client, monkeypatch):
+    monkeypatch.setattr(llm.settings, "llm_cache_hours", 24)
+    async with database.SessionLocal() as db:
+        db.add_all([LLMCache(cache_key="old", response='{}', created_at=dt.datetime.now() - dt.timedelta(hours=25)),
+                    LLMCache(cache_key="recent", response='{}', created_at=dt.datetime.now() - dt.timedelta(hours=22))])
+        await db.commit()
+        assert await llm._cache_get(db, "old") is None
+        assert await llm._cache_get(db, "recent") == {}
+        db.info["llm_user"] = (1,)
+        monkeypatch.setattr(llm, "_API_KEY", "test-only")
+
+        async def stale(*args):
+            return {"action": "无效引用", "references": ["R9"]}
+
+        async def valid(messages, force_json):
+            return '{"action":"核对书目","references":["R1"]}'
+
+        monkeypatch.setattr(llm, "_cache_get", stale)
+        monkeypatch.setattr(llm, "_call_glm", valid)
+        data = await llm.generate_json("goal_next_step", "system", "content", {"references": ["R1"]}, db)
+        assert data["references"] == ["R1"] and not data["_cached"]
+
+
+async def test_model_diagnostics_do_not_log_or_return_prompts_and_provider_errors(monkeypatch, caplog):
+    replies = iter(["秘密响应", '{"action":""}', TimeoutError("秘密异常")])
+
+    async def respond(messages, force_json):
+        reply = next(replies)
+        if isinstance(reply, Exception):
+            raise reply
+        return reply
+
+    monkeypatch.setattr(llm, "_call_glm", respond)
+    with caplog.at_level(logging.INFO, logger="lifeos.llm"), pytest.raises(llm.LLMUnavailable) as err:
+        await llm.generate_json("goal_next_step", "秘密指令", "秘密记录", {}, SimpleNamespace(info={}))
+    assert "秘密" not in caplog.text + str(err.value)
+    assert all(name in caplog.text for name in
+               ["goal_next_step", "elapsed_ms=", "invalid_json", "invalid_schema", "transport_error"])

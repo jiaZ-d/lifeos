@@ -2,10 +2,10 @@
 import datetime as dt
 from collections import defaultdict
 
-from sqlalchemy import select, update
+from sqlalchemy import func, select, union_all, update
 
-from ..models import Action, ActionStatus, GoalSnapshot, User
-from . import planning, reviews
+from ..models import Action, ActionStatus, User, WeekFocus, WeekStep
+from . import effort, planning, review_evidence, reviews
 from .adaptive import History
 from .progress import Progress
 
@@ -27,11 +27,7 @@ async def preview(db, uid, today, adaptive=True):
     goals = {g["id"]: g for g in await plan.goals(db, uid, today) if g["status"] == "active"}
     evidence = await History.load(db, uid, today)
     flat = await evidence.flat_goals(db, uid, goals, today)
-    history = defaultdict(list)
-    for key, value in await db.execute(select(GoalSnapshot.goal_id, GoalSnapshot.actual).where(
-            GoalSnapshot.user_id == uid, GoalSnapshot.day >= today - dt.timedelta(days=7),
-            GoalSnapshot.day < today)):
-        history[key].append(value)
+    history = await reviews.recent_observations(db, uid, goals, today)
 
     days = {start + dt.timedelta(days=i): {"count": 0, "used": 0} for i in range(7)}
     for day, info in days.items():
@@ -39,13 +35,30 @@ async def preview(db, uid, today, adaptive=True):
             "count": load["count"] or 1, "minutes": None, "days": 0, "recorded": 0}
     reserved, occupied, delayed = set(), set(), defaultdict(list)
     existing = []
-    active = (await db.scalars(select(Action).where(
-        Action.user_id == uid, ((Action.date.between(start, end)) |
-                                (Action.status.in_([ActionStatus.open, ActionStatus.debt])))
-    ).order_by(Action.date, Action.id))).all()
-    for a in active:
+    # Two disjoint ranges can use the owner/status and owner/date indexes.
+    # A finished item only consumes capacity if its date is in the preview.
+    fields = (Action.id, Action.date, Action.status, Action.task_id, Action.goal_id, Action.title,
+              Action.minutes, Action.reserve_date, Action.reserve_minutes, Action.postpone_count)
+    pending = select(*fields).where(Action.user_id == uid,
+                                    Action.status.in_([ActionStatus.open, ActionStatus.debt, ActionStatus.waiting]))
+    finished = select(*fields).where(Action.user_id == uid, Action.status == ActionStatus.done,
+                                     Action.date.between(start, end))
+    active = await db.execute(union_all(pending, finished))
+    # ORDER BY date on the union makes SQLite scan years of completed work to
+    # produce date order. Sort only the pending and next-week rows instead.
+    for a in sorted(active, key=lambda row: (row.date, row.id)):
         task = plan.tasks.get(a.task_id)
         gid = task.goal_id if task else a.goal_id
+        if a.reserve_date in days and a.status == ActionStatus.open:
+            days[a.reserve_date]["count"] += 1
+            days[a.reserve_date]["used"] += a.reserve_minutes
+            reserved.add(gid)
+            existing.append({"date": a.reserve_date, "title": "续做 · " + a.title, "minutes": a.reserve_minutes,
+                             "goal": goals.get(gid, {}).get("title")})
+        if a.status == ActionStatus.waiting:
+            if a.task_id:
+                occupied.add(a.task_id)
+            continue
         if a.status in (ActionStatus.open, ActionStatus.debt):
             if a.task_id:
                 occupied.add(a.task_id)
@@ -139,13 +152,76 @@ async def confirm(db, uid, today, start, items, adaptive=True):
         base = calibration["base"] if calibration else option["minutes"]
         if item.suggested_minutes is not None and item.suggested_minutes != option["minutes"]:
             raise PlanConflict("建议时长已变化，请重新生成后核对")
-        pending.append(Action(user_id=uid, task_id=item.task_id,
+        if item.suggested_date is not None and item.suggested_date != option["date"]:
+            raise PlanConflict("建议日期已变化，请重新生成后核对")
+        pending.append(Action(user_id=uid, task_id=item.task_id, session_only=item.task_id is not None,
                               week_start=start, week_base_minutes=base, week_suggested_minutes=option["minutes"],
+                              week_suggested_date=item.suggested_date,
                               goal_id=None if item.task_id else item.goal_id,
                               title=item.title.strip(), minutes=item.minutes, date=item.date))
     db.add_all(pending)
     await db.commit()
     return {"created": [a.id for a in pending]}
+
+
+def _comparable(suggested, accepted):
+    return suggested is not None and accepted is not None
+
+
+def _changed(suggested, accepted):
+    return _comparable(suggested, accepted) and suggested != accepted
+
+
+async def patterns(db, uid, today):
+    """Four complete local weeks in a fixed number of reads, only when requested."""
+    stop = today - dt.timedelta(days=today.weekday())
+    first = stop - dt.timedelta(weeks=4)
+    weeks = {first + dt.timedelta(weeks=i): {
+        "start": first + dt.timedelta(weeks=i), "outcome": "unset", "steps": 0, "completed_steps": 0,
+        "planned": 0, "on_time": 0, "moved": 0, "choices": 0, "changed": 0, "minutes": None,
+    } for i in range(4)}
+    selections = defaultdict(set)
+    rows = await db.execute(select(
+        WeekFocus.week_start, WeekFocus.finished_at, WeekFocus.action_id, WeekStep.action_id
+    ).outerjoin(WeekStep, (WeekStep.focus_id == WeekFocus.id) & (WeekStep.user_id == uid)).where(
+        WeekFocus.user_id == uid, WeekFocus.week_start.in_(list(weeks))))
+    for start, finished, latest, linked in rows:
+        weeks[start]["outcome"] = "delivered" if finished else "pending"
+        # Old snapshots only recorded the most recent selection.
+        selections[start].update(aid for aid in (latest, linked) if aid is not None)
+    selected = set().union(*selections.values())
+    finished = {}
+    if selected:
+        finished = dict((await db.execute(select(Action.id, Action.done_at).where(
+            Action.user_id == uid, Action.id.in_(selected), Action.status == ActionStatus.done,
+            Action.done_at.is_not(None)))).all())
+    for start, ids in selections.items():
+        weeks[start]["steps"] = len(ids)
+        weeks[start]["completed_steps"] = sum(
+            aid in finished and 0 <= (finished[aid].date() - start).days < 7 for aid in ids)
+
+    changed_weeks = defaultdict(set)
+    plans = await db.execute(select(Action.week_start, Action.week_suggested_date, Action.original_date,
+                                    Action.date, Action.status, Action.done_at).where(
+        Action.user_id == uid, Action.week_start.in_(list(weeks))))
+    for start, proposed, accepted, current, status, completed in plans:
+        info = weeks[start]
+        info["planned"] += 1
+        info["on_time"] += int(status == ActionStatus.done and completed is not None
+                               and completed.date() < start + dt.timedelta(days=7))
+        info["moved"] += _changed(accepted, current)
+        info["choices"] += _comparable(proposed, accepted)
+        if _changed(proposed, accepted):
+            info["changed"] += 1
+            changed_weeks[proposed.weekday()].add(start)
+
+    work = effort.readings(uid, first, stop - dt.timedelta(days=1))
+    for day, minutes in await db.execute(select(work.c.day, func.sum(work.c.minutes)).group_by(work.c.day)):
+        info = weeks[day - dt.timedelta(days=day.weekday())]
+        info["minutes"] = (info["minutes"] or 0) + minutes
+    repeated = [{"weekday": day, "weeks": len(dates)} for day, dates in sorted(changed_weeks.items())
+                if len(dates) >= 2]
+    return {"weeks": list(weeks.values()), "repeated": repeated}
 
 
 async def retrospective(db, uid, today, weeks_ago):
@@ -164,6 +240,8 @@ async def retrospective(db, uid, today, weeks_ago):
             result = "done" if finished <= end else "late"
         elif done:
             result = "unknown"
+        elif action.status == ActionStatus.waiting:
+            result = "waiting"
         elif action.status == ActionStatus.given_up:
             result = "given_up"
         else:
@@ -175,9 +253,33 @@ async def retrospective(db, uid, today, weeks_ago):
             for key, value in estimates.items():
                 errors[key] += abs(value - action.actual_minutes)
         items.append({"id": action.id, "title": action.title, "original_date": action.original_date,
+                      "suggested_date": action.week_suggested_date, "rollovers": action.rollover_count,
                       "date": action.date, "finished": finished, "result": result,
-                      "actual_minutes": action.actual_minutes if finished else None, **estimates})
-    return {"start": start, "end": end, "items": items, "total": len(items),
+                      "actual_minutes": action.actual_minutes if finished else None,
+                      "recorded_minutes": action.recorded_minutes, **estimates})
+    from .workspace import describe_intention
+    # The aggregate yields one row even on a quiet week. Joining the optional
+    # focus to it keeps the recorded effort independent of plan membership.
+    readings = effort.readings(uid, start, min(end, today))
+    totals = select(func.sum(readings.c.minutes).label("minutes")).subquery()
+    minutes, focus = (await db.execute(select(totals.c.minutes, WeekFocus).select_from(totals).outerjoin(
+        WeekFocus, (WeekFocus.user_id == uid) & (WeekFocus.week_start == start)
+    ))).one()
+    intention = await describe_intention(db, uid, start, focus, review=True)
+    if intention:
+        intention["work"] = await review_evidence.week_work(db, uid, intention, start, today)
+    following = None
+    if weeks_ago == 0:
+        monday = next_monday(today)
+        sunday = monday + dt.timedelta(days=6)
+        limit, used = await planning.day_loads(db, uid, monday, sunday)
+        following = {"start": monday, "end": sunday, "limit": limit,
+                     "days": [{"date": date, "used": minutes} for date, minutes in used.items()]}
+    return {"start": start, "end": end, "intention": intention, "weeks_ago": weeks_ago,
+            "effort_minutes": minutes, "next_week": following,
+            "items": items, "total": len(items),
             "completed": sum(i["result"] == "done" for i in items),
-            "moved": sum(i["date"] != i["original_date"] for i in items),
+            "moved": sum(i["original_date"] is not None and i["date"] != i["original_date"] for i in items),
+            "choices": sum(_comparable(i["suggested_date"], i["original_date"]) for i in items),
+            "changed": sum(_changed(i["suggested_date"], i["original_date"]) for i in items),
             "samples": samples, "mae": {k: round(v / samples, 1) if samples else None for k, v in errors.items()}}

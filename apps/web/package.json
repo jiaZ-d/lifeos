@@ -1,11 +1,11 @@
 {
   "name": "lifeos-web",
   "private": true,
-  "version": "2.1.0",
+  "version": "2.7.0",
   "type": "module",
   "scripts": {
     "dev": "node scripts/copy-vditor.mjs && vite",
-    "build": "node scripts/copy-vditor.mjs && vite build",
+    "build": "vite build",
     "test": "node --test scripts/parse.test.mjs",
     "preview": "vite preview"
   },

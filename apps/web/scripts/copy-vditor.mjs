@@ -1,8 +1,6 @@
-// 把 vditor 的静态资源复制到 public/vditor/dist,配合初始化时的 cdn:'vditor'
-// (vditor 按 {cdn}/dist/... 解析资源),本地化避免运行时依赖 unpkg CDN
-import { cpSync, mkdirSync, rmSync } from 'node:fs'
+// 开发服务器从 public 提供运行资源，生产构建直接复制同一组文件。
+import { fileURLToPath } from 'node:url'
+import { copyEditorRuntime } from './static-assets.mjs'
 
-rmSync('public/vditor', { recursive: true, force: true })
-mkdirSync('public/vditor', { recursive: true })
-cpSync('node_modules/vditor/dist', 'public/vditor/dist', { recursive: true })
+copyEditorRuntime(fileURLToPath(new URL('../public/', import.meta.url)))
 console.log('vditor assets copied to public/vditor/dist')

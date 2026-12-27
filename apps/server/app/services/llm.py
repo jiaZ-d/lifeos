@@ -10,6 +10,7 @@ import hashlib
 import json
 import logging
 import math
+import time
 
 from sqlalchemy import delete as sa_delete
 from sqlalchemy import select
@@ -62,11 +63,10 @@ async def _cache_get(_db: AsyncSession, key: str) -> dict | None:
         ).scalar_one_or_none()
         if row is None:
             return None
-        created = row.created_at
-        if created.tzinfo is None:  # SQLite returns naive datetimes
-            created = created.replace(tzinfo=dt.timezone.utc)
+        # models.utcnow() stores local wall time, including in SQLite's naive DateTime.
+        created = row.created_at.astimezone(dt.timezone.utc)
         age = dt.datetime.now(dt.timezone.utc) - created
-        if age > dt.timedelta(hours=settings.llm_cache_hours):
+        if not dt.timedelta() <= age < dt.timedelta(hours=settings.llm_cache_hours):
             await db.delete(row)  # drop expired row so re-insert won't collide
             await db.commit()
             return None
@@ -85,7 +85,7 @@ async def _cache_put(_db: AsyncSession, key: str, response: dict) -> None:
             await db.commit()
         except Exception as exc:
             await db.rollback()
-            log.warning("llm cache put failed (ignored): %s", exc)
+            log.warning("llm cache write failed: %s", type(exc).__name__)
 
 
 async def _call_glm(messages: list[dict], force_json: bool) -> str:
@@ -134,6 +134,11 @@ def _validate_plan(func: str, data: dict, payload: dict) -> None:
         title = data.get("action")
         if not isinstance(title, str) or not 1 <= len(title.strip()) <= 60:
             raise ValueError("action 需为 1 至 60 字的待办标题")
+        if "references" in payload:
+            refs = data.get("references")
+            if (not isinstance(refs, list) or any(r not in payload["references"] for r in refs)
+                    or len(set(refs)) != len(refs)):
+                raise ValueError("references 只能列出本次 records 中实际使用的唯一 ref，无引用时返回空数组")
         return
     if func == "month_plan":
         field = "plan"
@@ -181,8 +186,14 @@ def _validate_plan(func: str, data: dict, payload: dict) -> None:
     data[field] = items
 
 
-async def generate_json(func: str, system: str, user: str, payload: dict, db: AsyncSession) -> dict:
+async def generate_json(func: str, system: str, user: str, payload: dict, db: AsyncSession,
+                        *, verify_scope=None) -> dict:
     """Cached, retrying JSON generation. Raises LLMUnavailable on final failure."""
+    started = time.perf_counter()
+
+    def trace(result):
+        log.info("function=%s elapsed_ms=%d result=%s", func, round((time.perf_counter() - started) * 1000), result)
+
     messages = [
         {"role": "system", "content": prompts.RULES + "\n" + system},
         {"role": "user", "content": user},
@@ -190,33 +201,51 @@ async def generate_json(func: str, system: str, user: str, payload: dict, db: As
     owner = db.info.get("llm_user")
     key = _cache_key(func, payload, messages, owner) if owner and _runtime()["api_key"] else None
     if key:
-        cached = await _cache_get(db, key)
-        if cached is not None:
-            return {**cached, "_cached": True}
-    last_error: Exception | None = None
+        try:
+            cached = await _cache_get(db, key)
+            if isinstance(cached, dict):
+                _validate_plan(func, cached, payload)
+                trace("cached")
+                return {**cached, "_cached": True}
+        except ValueError:
+            trace("invalid_cache")
+    last_error = "unavailable"
     original = messages[0]["content"]
-    for attempt in range(settings.llm_max_retries + 1):
+    for _ in range(settings.llm_max_retries + 1):
+        # A long generation or invalid output may outlive the user's permission.
+        if verify_scope:
+            await verify_scope()
         try:
             text = await _call_glm(messages, force_json=True)
         except LLMUnavailable:
+            trace("unavailable")
             raise
-        except Exception as exc:
-            # Retry transport errors without adding exception details to the prompt.
-            last_error = exc
-            log.warning("llm request %d failed: %s", attempt + 1, type(exc).__name__)
+        except Exception:
+            last_error = "transport_error"
+            trace(last_error)
             continue
         try:
             data = json.loads(text)
+        except (TypeError, ValueError, RecursionError):
+            last_error = "invalid_json"
+            trace(last_error)
+            messages = [{"role": "system", "content": original + "\n请修正格式。仅返回合法 JSON"}, messages[1]]
+            continue
+        try:
             if not isinstance(data, dict):
                 raise ValueError("只输出一个 JSON 对象")
             _validate_plan(func, data, payload)
         except ValueError as exc:
-            last_error = exc
-            reason = "仅返回合法 JSON" if isinstance(exc, json.JSONDecodeError) else str(exc)
+            last_error = "invalid_schema"
+            trace(last_error)
+            reason = str(exc)
             messages = [{"role": "system", "content": original + "\n请修正格式。" + reason}, messages[1]]
             continue
+        if verify_scope:
+            await verify_scope()
         if key:
             await _cache_put(db, key, data)
+        trace("generated")
         return {**data, "_cached": False}
     raise LLMUnavailable(f"LLM failed after retries: {last_error}")
 
@@ -233,6 +262,22 @@ GRANULARITY_GUIDE = {
 }
 
 
+async def generate_task_batch(
+    db: AsyncSession,
+    goal_title: str,
+    goal_description: str,
+    granularity: str,
+    profile_summary: str,
+    parent_context: str | None = None,
+) -> tuple[list[dict], bool]:
+    guide = GRANULARITY_GUIDE.get(granularity, "")
+    system = prompts.tasks(GRANULARITY_CN.get(granularity, granularity), guide)
+    parent_line = f"\n上级任务(拆解来源,子任务必须是对它的具体化展开,不得照抄):{parent_context}" if parent_context else ""
+    user = f"目标:{goal_title}\n说明:{goal_description or '无'}\n粒度:{GRANULARITY_CN.get(granularity, granularity)}{parent_line}\n现状:{profile_summary or '无记录'}"
+    data = await generate_json("gen_tasks", system, user, {"goal": goal_title, "g": granularity, "p": parent_context or ""}, db)
+    return data["tasks"], bool(data.get("_cached"))
+
+
 async def generate_tasks(
     db: AsyncSession,
     goal_title: str,
@@ -241,17 +286,13 @@ async def generate_tasks(
     profile_summary: str,
     parent_context: str | None = None,
 ) -> list[dict]:
-    guide = GRANULARITY_GUIDE.get(granularity, "")
-    system = prompts.tasks(GRANULARITY_CN.get(granularity, granularity), guide)
-    parent_line = f"\n上级任务(拆解来源,子任务必须是对它的具体化展开,不得照抄):{parent_context}" if parent_context else ""
-    user = f"目标:{goal_title}\n说明:{goal_description or '无'}\n粒度:{GRANULARITY_CN.get(granularity, granularity)}{parent_line}\n现状:{profile_summary or '无记录'}"
-    data = await generate_json("gen_tasks", system, user, {"goal": goal_title, "g": granularity, "p": parent_context or ""}, db)
-    return data["tasks"]
+    tasks, _ = await generate_task_batch(db, goal_title, goal_description, granularity, profile_summary, parent_context)
+    return tasks
 
 
-async def generate_month_plan(
+async def generate_month_batch(
     db: AsyncSession, goal_title: str, parent_title: str, months: int, profile_summary: str
-) -> list[dict]:
+) -> tuple[list[dict], bool]:
     """Year task -> monthly PROGRESS PLAN from now to the expected completion,
     循序渐进: early months lay foundations (lower load), later months advance
     and sprint (higher load), cumulative progress tracking the timeline."""
@@ -260,7 +301,14 @@ async def generate_month_plan(
     data = await generate_json(
         "month_plan", system, user, {"goal": goal_title, "m": months}, db
     )
-    return data["plan"]
+    return data["plan"], bool(data.get("_cached"))
+
+
+async def generate_month_plan(
+    db: AsyncSession, goal_title: str, parent_title: str, months: int, profile_summary: str
+) -> list[dict]:
+    plan, _ = await generate_month_batch(db, goal_title, parent_title, months, profile_summary)
+    return plan
 
 
 async def generate_goal_suggestions(db: AsyncSession, report: dict, horizon_years: int) -> list[dict]:
@@ -291,13 +339,20 @@ def fallback_goal_suggestions(report: dict, horizon_years: int) -> list[dict]:
     return out
 
 
-async def generate_actions(
+async def generate_action_batch(
     db: AsyncSession, task_title: str, preference: str
-) -> list[dict]:
+) -> tuple[list[dict], bool]:
     system = prompts.ACTIONS
     user = f"任务:{task_title}\n日程偏好:{preference or '无'}"
     data = await generate_json("gen_actions", system, user, {"task": task_title}, db)
-    return data["actions"]
+    return data["actions"], bool(data.get("_cached"))
+
+
+async def generate_actions(
+    db: AsyncSession, task_title: str, preference: str
+) -> list[dict]:
+    actions, _ = await generate_action_batch(db, task_title, preference)
+    return actions
 
 
 def _first_string(data: dict, keys: list[str], min_len: int = 20) -> str | None:
@@ -366,9 +421,10 @@ def local_daily_summary(facts: dict) -> str:
 
 def local_period_report(label: str, facts: dict) -> str:
     """Markdown weekly/monthly/yearly report built from structured facts."""
+    total = facts.get("period_count", facts["total_entries"])
     parts = [
         f"## {label} · {facts['period_label']}", "",
-        f"这段时期留下 {facts['total_entries']} 条记录，完成 {facts['done_actions']} 项待办"
+        f"这段时期共 {total} 条记录，本次摘要可用 {facts['total_entries']} 条，完成 {facts['done_actions']} 项待办"
         + (f"，预计用时共 {facts['estimated_minutes']} 分钟。" if facts.get("estimated_minutes") else "。"),
     ]
     if facts.get("recorded_actions"):
@@ -385,7 +441,7 @@ def local_period_report(label: str, facts: dict) -> str:
             more = f" 等 {len(titles)} 条" if len(titles) > 4 else ""
             parts.append(f"- {name}：{shown}{more}")
     else:
-        parts += ["", "这段时期还没有可汇总的记录。"]
+        parts += ["", "本次没有获准汇总的记录，已保留原有隐私设置。" if total else "这段时期还没有可汇总的记录。"]
     return "\n".join(parts)
 
 
@@ -396,4 +452,12 @@ def fallback_tasks(goal_title: str, granularity: str) -> list[dict]:
         {"title": f"[{label}]规划「{goal_title}」的第一步", "priority": 1, "estimate_hours": 1, "due_hint": "本周"},
         {"title": f"[{label}]执行「{goal_title}」核心练习 3 次", "priority": 2, "estimate_hours": 3, "due_hint": "本周内"},
         {"title": f"[{label}]回顾「{goal_title}」进展并调整", "priority": 3, "estimate_hours": 0.5, "due_hint": "周末"},
+    ]
+
+
+def fallback_actions(title: str) -> list[dict]:
+    return [
+        {"title": f"第一步:{title[:20]} 准备", "minutes": 20},
+        {"title": f"执行:{title[:20]}", "minutes": 45},
+        {"title": f"回顾:{title[:20]} 结果", "minutes": 15},
     ]

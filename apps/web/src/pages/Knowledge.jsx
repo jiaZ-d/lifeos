@@ -1,9 +1,10 @@
-import React, { useEffect, useLayoutEffect, useRef, useState } from 'react'
+import React, { lazy, Suspense, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react'
 import { GoalField, GoalLink, useGoalOptions } from '../components/GoalLinks.jsx'
 import DraftShelf from '../components/DraftShelf.jsx'
 import { draftKey, readDraft, writeDraft } from '../lib/drafts.js'
 import { useBlocker, useOutletContext, useSearchParams } from 'react-router-dom'
-import KnowledgeEditor, { KnowledgeArticle } from '../components/KnowledgeEditor.jsx'
+import { Markdown, prepareMarkdown } from '../components/Markdown.jsx'
+import MoreRows from '../components/MoreRows.jsx'
 import { Page } from '../components/Page.jsx'
 import { Icon } from '../components/Icon.jsx'
 import { Segmented } from '../components/Segmented.jsx'
@@ -11,12 +12,35 @@ import { Disclosure } from '../components/Disclosure.jsx'
 import { ConfirmModal, MenuItem, MoreMenu, PromptModal } from '../components/Modal.jsx'
 import { EmptyState, Notice } from '../components/Feedback.jsx'
 import { api } from '../api.js'
+import { useNotePages } from '../lib/useNotePages.js'
+import { useNoteSearch } from '../lib/useNoteSearch.js'
+import { prepareEditorTools } from '../lib/editorRuntime.js'
 
 const ROOT = '/api/knowledge'
 const MODES = [['edit', '编辑'], ['split', '分屏'], ['preview', '预览']]
 const UPDATED = new Intl.DateTimeFormat('zh-CN', { month: 'numeric', day: 'numeric' })
-const byRecent = (a, b) => b.updated_at.localeCompare(a.updated_at) || b.id - a.id
 const tabTitle = (tab) => tab.draft?.title.trim() || tab.note?.title || tab.title || '新笔记'
+
+function KnowledgeArticle({ content }) {
+  return content.trim() ? <Markdown content={content} className="kb-article" />
+    : <p className="kb-article muted">这篇笔记还没有正文。</p>
+}
+
+function TextEditor({ content, onChange }) {
+  return <>
+    <p role="status">完整编辑器暂不可用，仍可编辑和保存 Markdown 原文。</p>
+    <textarea aria-label="笔记正文" rows={16} value={content} onChange={event => onChange(event.target.value)} />
+  </>
+}
+
+const loadEditor = () => import('../components/KnowledgeEditor.jsx').catch(() => ({ default: TextEditor }))
+const KnowledgeEditor = lazy(loadEditor)
+const editorIntent = { onPointerEnter: loadEditor, onFocus: loadEditor }
+
+function prepareEditor() {
+  loadEditor()
+  prepareEditorTools()
+}
 
 function hasChanges(tab, content = tab?.draft?.content_md ?? '') {
   if (!tab?.draft) return false
@@ -34,7 +58,9 @@ function NoteList({ notes, canMove, onOpen, onMove, onDelete }) {
     <ul className="kb-note-list">
       {notes.map((note) => (
         <li key={note.id} className="kb-note-row">
-          <button type="button" className="kb-note-open" onClick={() => onOpen(note)}>
+          <button type="button" className="kb-note-open" data-note-id={note.id}
+            onPointerDown={prepareMarkdown} onFocus={prepareMarkdown}
+            onClick={event => onOpen(note, event.currentTarget)}>
             <span className="kb-note-copy">
               <strong>{note.title}</strong>
               {note.snippet && <span className="kb-snippet">{note.snippet}</span>}
@@ -60,7 +86,7 @@ function NoteTabs({ tabs, activeKey, disabled, isDirty, onSelect, onClose }) {
   const keys = ['list', ...tabs.map((tab) => tab.key)]
   const selected = activeKey ?? 'list'
 
-  useEffect(() => {
+  useLayoutEffect(() => {
     const element = elements.current[selected]
     element?.scrollIntoView({ block: 'nearest', inline: 'nearest' })
     if (document.activeElement === document.body) element?.focus({ preventScroll: true })
@@ -123,13 +149,15 @@ function CollectionActions({ id, name, open, disabled, onToggle, onClose, childr
 
 export default function Knowledge() {
   const [params] = useSearchParams()
-  const goals = useGoalOptions()
   const linkedNote = Number(params.get('note')) || null
   const openedNote = useRef(null)
-  const [tree, setTree] = useState(null)
+  const listPosition = useRef(null)
+  const [library, setLibrary] = useState(null)
+  const tree = library?.domains
+  const notes = library?.notes ?? []
+  const loadingLibrary = useRef(null)
   const [scope, setScope] = useState('recent')
   const [query, setQuery] = useState('')
-  const [search, setSearch] = useState(null)
   const storageKey = draftKey(useOutletContext(), 'knowledge')
   const [draftSaved, setDraftSaved] = useState(true)
   const [workspace, setWorkspace] = useState(() => {
@@ -142,6 +170,7 @@ export default function Knowledge() {
   const { tabs, activeKey } = workspace
   const activeTab = tabs.find((tab) => tab.key === activeKey)
   const { note = null, draft = null, mode = 'edit' } = activeTab || {}
+  const goals = useGoalOptions(Boolean(draft || note?.goal_id))
   // dialog：{ kind: 'confirm' | 'prompt', … }，统一走全站的弹窗组件
   const [dialog, setDialog] = useState(null)
   const [message, setMessage] = useState(null) // { text, error? }
@@ -153,18 +182,16 @@ export default function Knowledge() {
   const tabSequence = useRef(Math.max(0, ...tabs.map(tab => Number(tab.key.split('-')[1]))))
   const editorValue = useRef(null)
 
-  const folders = (tree || []).flatMap((domain) =>
-    domain.folders.map((folder) => ({ ...folder, domain: domain.name })))
-  const notes = folders.flatMap((folder) => folder.notes.map((item) =>
-    ({ ...item, folder: folder.name, domain: folder.domain, folder_id: folder.id }))).sort(byRecent)
+  const folders = useMemo(() => (tree || []).flatMap(domain =>
+    domain.folders.map(folder => ({ ...folder, domain: domain.name }))), [tree])
   const selectedFolder = folders.find((folder) => folder.id === scope)
   const location = folders.find((folder) => folder.id === (draft?.folder_id ?? note?.folder_id))
   const term = query.trim()
   const searching = Boolean(term)
-  const results = searching
-    ? search?.term === term ? search.notes : []
-    : scope === 'recent' ? notes.slice(0, 5)
-      : selectedFolder ? notes.filter((item) => item.folder_id === scope) : notes
+  const page = useNotePages(library, selectedFolder)
+  const search = useNoteSearch(term, library, Boolean(listPosition.current?.query))
+  const results = searching ? search.notes
+    : scope === 'recent' ? notes.slice(0, 5) : page.notes
 
   const busy = saving || uploading
   const liveContent = () => editorValue.current?.() ?? draft?.content_md ?? ''
@@ -198,25 +225,21 @@ export default function Knowledge() {
   const setMode = (value) => updateTab(activeKey, (tab) => ({ ...tab, mode: value }))
 
   const fail = (error) => setMessage({ text: error.message || String(error), error: true })
-  const load = async () => setTree(await api.get(`${ROOT}/tree`))
-  useEffect(() => { load().catch(fail) }, [])
-
-  useEffect(() => {
-    if (!term) return undefined
-    let active = true
-    const timer = setTimeout(async () => {
-      try {
-        const found = await api.get(`${ROOT}/search?q=${encodeURIComponent(term)}`)
-        if (active) setSearch({ term, notes: found })
-      } catch (error) {
-        if (active) setSearch({ term, notes: [], error: error.message })
-      }
-    }, 180)
-    return () => {
-      active = false
-      clearTimeout(timer)
+  const load = async () => {
+    loadingLibrary.current?.abort()
+    const request = new AbortController()
+    loadingLibrary.current = request
+    try {
+      const data = await api.get(`${ROOT}/library`, { signal: request.signal })
+      if (!request.signal.aborted) setLibrary(data)
+    } catch (error) {
+      if (!request.signal.aborted) throw error
     }
-  }, [term, tree])
+  }
+  useEffect(() => {
+    load().catch(fail)
+    return () => loadingLibrary.current?.abort()
+  }, [])
 
   useEffect(() => {
     if (!tabs.some((tab) => tab.draft)) return undefined
@@ -250,7 +273,9 @@ export default function Knowledge() {
     : tab)
 
   const activateTab = (key, addedTab) => {
-    if (busy || key === activeKey) return
+    if (busy) return
+    if (key && searching) setQuery('')
+    if (key === activeKey) return
     const content = liveContent()
     setWorkspace((current) => {
       const captured = captureActive(current.tabs, content)
@@ -282,6 +307,7 @@ export default function Knowledge() {
   }
 
   const resetScope = (value) => {
+    listPosition.current = null
     activateTab(null)
     setQuery('')
     setScope(value)
@@ -296,7 +322,7 @@ export default function Knowledge() {
       const loaded = await api.get(`${ROOT}/notes/${id}`)
       updateTab(key, (tab) => ({ ...tab, note: loaded, loading: false }))
     } catch (error) {
-      updateTab(key, (tab) => ({ ...tab, loading: false, error: error.message }))
+      updateTab(key, (tab) => ({ ...tab, loading: false, error: error.status === 404 ? '关联的笔记不存在。' : error.message }))
     }
   }
 
@@ -306,24 +332,27 @@ export default function Knowledge() {
     tab.baseline == null ? { ...tab, baseline: value } : tab
   ))
 
-  const openNote = (item) => {
+  const openNote = (item, button) => {
     if (busy) return
+    if (button) {
+      listPosition.current = { id: item.id, top: button.getBoundingClientRect().top, query, scope }
+    }
+    prepareMarkdown()
     const existing = tabs.find((tab) => tab.note?.id === item.id || tab.noteId === item.id)
     if (existing) { activateTab(existing.key); return }
     const key = `note-${++tabSequence.current}`
-    activateTab(key, { key, noteId: item.id, title: item.title, loading: true })
+    activateTab(key, { key, noteId: item.id, folderId: item.folder_id, title: item.title, loading: true })
     fetchNote(key, item.id)
   }
 
   useEffect(() => {
     if (!tree || !linkedNote || busy || openedNote.current === linkedNote) return
     openedNote.current = linkedNote
-    const requested = notes.find(n => n.id === linkedNote)
-    if (requested) openNote(requested)
-    else setMessage({ text: '关联的笔记不存在。', error: true })
+    openNote(notes.find(n => n.id === linkedNote) || { id: linkedNote, title: '正在打开…' })
   }, [tree, linkedNote, busy])
 
   const startEdit = () => {
+    prepareEditor()
     setMode('edit')
     updateTab(activeKey, (tab) => ({
       ...tab, baseline: null,
@@ -416,6 +445,7 @@ export default function Knowledge() {
       }
       return
     }
+    prepareEditor()
     const key = `draft-${++tabSequence.current}`
     activateTab(key, { key, mode: 'edit', draft: { title: '', content_md: '', folder_id: destination } })
   }
@@ -437,7 +467,7 @@ export default function Knowledge() {
   }
 
   const tabsInFolders = (ids) => tabs.filter((tab) => ids.includes(tab.note?.folder_id) || ids.includes(tab.draft?.folder_id)
-    || ids.includes(notes.find((entry) => entry.id === tab.noteId)?.folder_id))
+    || (!tab.note && ids.includes(tab.folderId)))
 
   const deleteFolder = (folder) => {
     confirmDelete('folders', folder.id, folder.name, '笔记本及其中的笔记也会被删除。',
@@ -468,7 +498,7 @@ export default function Knowledge() {
     let copy = false
     if (note) {
       const current = notes.find(item => item.id === note.id)
-      if (!current || current.updated_at !== note.updated_at) {
+      if (!note.updated_at || activeTab.conflicted || (current && current.updated_at !== note.updated_at)) {
         if (!window.confirm('原笔记已变更或无法确认版本。将草稿另存为新笔记？')) return
         copy = true
       }
@@ -481,14 +511,18 @@ export default function Knowledge() {
         ? await api.put(`${ROOT}/notes/${note.id}`, { ...data, expected_updated_at: note.updated_at })
         : await api.post(`${ROOT}/notes`, data)
       updateTab(activeKey, (tab) => ({
-        ...tab, noteId: copy ? result.id : tab.noteId, draft: null, baseline: null,
+        ...tab, noteId: result.id ?? note?.id, draft: null, baseline: null, conflicted: false,
         note: { ...note, ...data, id: copy ? result.id : note?.id ?? result.id, updated_at: result.updated_at },
       }))
       setMessage({ text: '笔记已保存。' })
-      await load()
+      await load().catch(() => setMessage({ text: '笔记已保存，目录刷新失败。请刷新页面查看。', error: true }))
     } catch (error) {
-      fail(error)
-      if (note) await load().catch(fail)
+      if (note && !copy && [404, 409].includes(error.status)) {
+        updateTab(activeKey, tab => ({ ...tab, conflicted: true }))
+        if (error.status === 404) setMessage({ text: '原笔记或笔记本已删除，草稿已保留。再次保存可另存为新笔记。', error: true })
+        else fail(error)
+        await load().catch(() => {})
+      } else fail(error)
     } finally {
       setSaving(false)
     }
@@ -527,8 +561,26 @@ export default function Knowledge() {
 
   const showingNote = Boolean(activeTab)
   const scopeTitle = selectedFolder?.name || (scope === 'recent' ? '最近更新' : '全部笔记')
-  const searchPending = searching && search?.term !== term
+  const searchPending = searching && search.pending && !search.notes.length
   const noteReady = showingNote && !searching && !activeTab?.loading && !activeTab?.error
+
+  useLayoutEffect(() => {
+    const saved = listPosition.current
+    if (!saved || activeKey) return
+    if (saved.scope !== scope) { listPosition.current = null; return }
+    if (!saved.restoring && saved.query) {
+      saved.restoring = true
+      setQuery(saved.query)
+      return
+    }
+    if (searchPending || (!searching && page.pending)) return
+    listPosition.current = null
+    const row = document.querySelector(`.kb-note-open[data-note-id="${saved.id}"]`)
+    if (!row) return
+    // Restore the selected row even after the tab bar changes the layout.
+    row.focus({ preventScroll: true })
+    window.scrollBy(0, row.getBoundingClientRect().top - saved.top)
+  }, [activeKey, scope, searchPending, searching, page.pending, query])
 
   // 目录加载失败时只留提示条，不再在下面显示「还没有笔记」的空状态。
   const listBranch = tree || !message?.error ? (
@@ -538,18 +590,23 @@ export default function Knowledge() {
         <h2>{searching ? '搜索结果' : scopeTitle}</h2>
       </div>
       {!tree && <div className="empty-state muted" role="status">正在加载知识库…</div>}
+      {!searching && page.pending && !results.length && <p role="status">正在加载笔记…</p>}
       {searchPending && <div className="empty-state muted" role="status">正在搜索…</div>}
-      {searching && search?.term === term && search.error &&
-        <div className="empty-state muted" role="alert">{search.error}</div>}
       {results.length > 0 && <>
         {folders.length < 2 && <p className="muted kb-move-hint" id="kb-move-unavailable">
           需要另一个已有的笔记本才能移动笔记。
         </p>}
-        <NoteList notes={results} canMove={folders.length > 1}
+        <NoteList key={searching ? 'search' : scope} notes={results} canMove={folders.length > 1}
           onOpen={openNote} onMove={moveNote} onDelete={deleteNote} />
       </>}
-      {searching && results.length === 40 && <p className="muted kb-footnote">显示前 40 条结果，缩小关键词范围可继续查找。</p>}
-      {tree && !searchPending && !(searching && search?.error) && results.length === 0 && (
+      {!searching && scope !== 'recent' && page.has_more && (!page.pending || results.length > 0) &&
+        <MoreRows cursor={`${scope}:${results.at(-1)?.id}`} pending={page.pending} error={page.error} onLoad={page.more}>
+          加载更多笔记（{results.length} / {selectedFolder?.count ?? library?.total}）
+        </MoreRows>}
+      {searching && (search.next || search.error) &&
+        <MoreRows key={term} cursor={search.next?.before_id} pending={search.pending}
+          error={search.error} onLoad={search.more}>加载更多匹配笔记</MoreRows>}
+      {tree && !searchPending && !(searching ? search?.error : page.pending || page.error) && results.length === 0 && (
         <EmptyState
           title={searching ? '没有匹配的笔记' : '这里还没有笔记'}
           action={!searching && <button type="button" className="ghost" onClick={createNote}>
@@ -561,10 +618,10 @@ export default function Knowledge() {
               : '先在目录里的领域下新建一个笔记本。'}
         </EmptyState>
       )}
-      {!searching && scope === 'recent' && notes.length > 5 && (
+      {!searching && scope === 'recent' && library?.total > 5 && (
         <div className="kb-recent-more">
           <button type="button" className="text-button" onClick={() => chooseScope('all')}>
-            查看全部 {notes.length} 篇笔记 →
+            查看全部 {library.total} 篇笔记 →
           </button>
         </div>
       )}
@@ -587,7 +644,7 @@ export default function Knowledge() {
           aria-controls="kb-collections" onClick={() => setCollectionsOpen(!collectionsOpen)}>
           <Icon name={collectionsOpen ? 'close' : 'records'} />{collectionsOpen ? '收起目录' : '目录'}
         </button>
-        <button type="button" onClick={createNote} disabled={!tree || busy}>
+        <button type="button" {...editorIntent} onClick={createNote} disabled={!tree || busy}>
           <Icon name="plus" />新建笔记
         </button>
       </>}>
@@ -604,7 +661,7 @@ export default function Knowledge() {
             <button type="button" aria-current={scope === 'recent' && !searching ? 'page' : undefined}
               onClick={() => chooseScope('recent')}>最近更新</button>
             <button type="button" aria-current={scope === 'all' && !searching ? 'page' : undefined}
-              onClick={() => chooseScope('all')}>全部笔记 <span>{notes.length}</span></button>
+              onClick={() => chooseScope('all')}>全部笔记 <span>{library?.total ?? 0}</span></button>
           </div>
           <div className="kb-collections-head">
             <h2>领域与笔记本</h2>
@@ -634,7 +691,7 @@ export default function Knowledge() {
                     <li key={folder.id} className="kb-folder-row">
                       <button type="button" className="kb-folder-link" aria-current={scope === folder.id && !searching ? 'page' : undefined}
                         title={folder.name} onClick={() => chooseScope(folder.id)}>
-                        <span>{folder.name}</span><span className="kb-folder-count">{folder.notes.length}</span>
+                        <span>{folder.name}</span><span className="kb-folder-count">{folder.count}</span>
                       </button>
                       <CollectionActions {...actionsFor(`folder-${folder.id}`, folder.name)}>
                         <MenuItem disabled={tree.length < 2}
@@ -660,7 +717,7 @@ export default function Knowledge() {
               <input type="search" aria-label="搜索笔记" maxLength={120} value={query}
                 placeholder="搜索笔记标题或正文" onChange={(event) => setQuery(event.target.value)} />
               {searching && <button type="button" className="text-button" onClick={() => setQuery('')}>清空</button>}
-              {noteReady && !draft && <button type="button" className="ghost" onClick={startEdit}>
+              {noteReady && !draft && <button type="button" className="ghost" {...editorIntent} onClick={startEdit}>
                 <Icon name="edit" />编辑笔记
               </button>}
             </div>
@@ -694,10 +751,12 @@ export default function Knowledge() {
                   </div>
                   <div inert={saving ? '' : undefined}>
                     {mode === 'preview' ? <KnowledgeArticle content={draft.content_md} /> : (
-                      <KnowledgeEditor key={activeKey + mode} content={draft.content_md} mode={mode} readValue={editorValue}
-                        onReady={handleEditorReady}
-                        onUpload={setUploading} onError={fail}
-                        onChange={(content) => setDraft((current) => current && ({ ...current, content_md: content }))} />
+                      <Suspense key={activeKey + mode} fallback={<p role="status">正在打开编辑器…</p>}>
+                        <KnowledgeEditor fallback={TextEditor} content={draft.content_md} mode={mode} readValue={editorValue}
+                          onReady={handleEditorReady}
+                          onUpload={setUploading} onError={fail}
+                          onChange={(content) => setDraft((current) => current && ({ ...current, content_md: content }))} />
+                      </Suspense>
                     )}
                   </div>
                 </div>

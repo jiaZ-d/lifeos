@@ -1,4 +1,4 @@
-"""Upgrade v1.5 through v2.0 databases and import their archives using disposable source copies."""
+"""Upgrade v1.5 through v2.1 databases and import their archives using disposable source copies."""
 import asyncio
 import os
 from pathlib import Path
@@ -9,7 +9,8 @@ import tempfile
 import zipfile
 
 ROOT = Path(__file__).resolve().parents[3]
-BASELINES = {"v1.5": "f476397", "v1.6": "303204a", "v1.7": "cf300d7", "v1.8": "d177bc6", "v1.9": "2153b7a", "v2.0": "2673c8c"}
+BASELINES = {"v1.5": "f476397", "v1.6": "303204a", "v1.7": "cf300d7", "v1.8": "d177bc6", "v1.9": "2153b7a", "v2.0": "2673c8c",
+             "v2.1": "660b9ef"}
 
 
 async def exercise(root: Path, stage: str, version: str):
@@ -40,20 +41,20 @@ async def exercise(root: Path, stage: str, version: str):
             decision = await call("POST", url + "/decision", json={
                 "day": review["day"], "decision": "accepted", "title": "Original action",
             })
-            if version in ("v1.8", "v1.9", "v2.0"):
+            if version in ("v1.8", "v1.9", "v2.0", "v2.1"):
                 path = f"actions/{decision['action_id']}"
                 await call("POST", path + "/complete")
                 await call("PUT", path + "/actual", json={"minutes": 27})
-            if version in ("v1.9", "v2.0"):
+            if version in ("v1.9", "v2.0", "v2.1"):
                 await call("POST", "auth/pin/setup", json={"pin": "812590"})
                 await call("POST", "entries", json={"content": "Private", "categories": ["study"],
                                                     "pin": "812590", "is_private": True})
-                link = {"goal_id": goal["id"]} if version == "v2.0" else {}
+                link = {"goal_id": goal["id"]} if version in ("v2.0", "v2.1") else {}
                 await call("POST", "entries", json={"title": "Legacy", "categories": ["study"], **link})
                 domain = await call("POST", "knowledge/domains", json={"name": "Legacy"})
                 folder = await call("POST", f"knowledge/domains/{domain['id']}/folders", json={"name": "Folder"})
                 await call("POST", "knowledge/notes", json={"folder_id": folder["id"], "title": "Old note", **link})
-            sync = await call("POST", "stats/backup-now" if version in ("v1.7", "v1.8", "v1.9", "v2.0") else "stats/backup-sync")
+            sync = await call("POST", "stats/backup-now" if version in ("v1.7", "v1.8", "v1.9", "v2.0", "v2.1") else "stats/backup-sync")
             assert not sync["errors"]
             shutil.copyfile(DATA_DIR / "backups" / sync["files"][0], root / "old.db")
         else:
@@ -74,18 +75,21 @@ async def exercise(root: Path, stage: str, version: str):
                                files={"file": ("old.db", (root / "old.db").read_bytes())})
                 today = await call("GET", "today")
                 assert today["budget"]["limit"] is None
+                assert today["timer"] is None
+                assert (await call("GET", "today/focus"))["intention"] is None
+                assert not (await call("GET", "plans/history"))["items"]
                 assert [a["title"] for a in today["actions"]] == ["Original action"]
                 action = today["actions"][0]
-                if version in ("v1.8", "v1.9", "v2.0"):
+                if version in ("v1.8", "v1.9", "v2.0", "v2.1"):
                     assert action["original_date"] == action["date"]
                     assert action["original_minutes"] == 15 and action["actual_minutes"] == 27
                 else:
                     assert all(action[key] is None for key in ("original_date", "original_minutes", "actual_minutes"))
                 assert (await call("GET", "goals/weekly-results?weeks_ago=0"))["total"] == 0
-                if version in ("v1.9", "v2.0"):
+                if version in ("v1.9", "v2.0", "v2.1"):
                     entries = await call("GET", "entries")
                     assert len(entries) == 2 and sum(e["is_private"] for e in entries) == 1
-                    target = (await call("GET", "goals"))[0]["id"] if version == "v2.0" else None
+                    target = (await call("GET", "goals"))[0]["id"] if version in ("v2.0", "v2.1") else None
                     assert all(e.get("goal_id") == (None if e["is_private"] else target) for e in entries)
                     note = (await call("GET", "knowledge/recent"))[0]
                     assert (await call("GET", f"knowledge/notes/{note['id']}"))["goal_id"] == target

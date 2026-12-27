@@ -9,6 +9,7 @@ function syncCookie(t) {
 }
 
 export function setToken(t) {
+  try { sessionStorage.removeItem('lifeos:verified-tab') } catch { /* storage unavailable */ }
   token = t || ''
   if (t) localStorage.setItem('lifeos_token', t)
   else localStorage.removeItem('lifeos_token')
@@ -21,14 +22,16 @@ export function getToken() {
   return token
 }
 
-async function request(method, url, body, isForm = false) {
+async function request(method, url, body, isForm = false, binary = false, { signal, preview } = {}) {
   const headers = {}
   const requestToken = token
   if (requestToken) headers.Authorization = `Bearer ${requestToken}`
+  if (preview) headers['X-LifeOS-Preview'] = preview
   if (body && !isForm) headers['Content-Type'] = 'application/json'
   const res = await fetch(url, {
     method,
     headers,
+    signal,
     body: body ? (isForm ? body : JSON.stringify(body)) : undefined,
   })
   // PIN 校验也可能返回 401，只有登录凭证失效才清除会话。
@@ -47,14 +50,26 @@ async function request(method, url, body, isForm = false) {
         ? data.detail.map((item) => item.msg).join('；')
         : data.detail || msg
     } catch {}
-    throw new Error(msg === 'Wrong PIN' ? 'PIN 不正确，请重试。' : msg)
+    const error = new Error(msg === 'Wrong PIN' ? 'PIN 不正确，请重试。' : msg)
+    error.status = res.status
+    throw error
   }
-  return res.json()
+  return binary ? res.blob() : res.json()
 }
 
 export const api = {
-  get: (url) => request('GET', url),
-  post: (url, body) => request('POST', url, body),
+  download: async (url, name) => {
+    const data = await request('GET', url, null, false, true)
+    const file = URL.createObjectURL(data)
+    const anchor = document.createElement('a')
+    anchor.href = file
+    anchor.download = name
+    anchor.click()
+    setTimeout(() => URL.revokeObjectURL(file), 30000)
+  },
+  get: (url, options) => request('GET', url, null, false, false, options),
+  post: (url, body, options) => request('POST', url, body, false, false, options),
+  putFile: (url, file, preview) => request('PUT', url, file, true, false, { preview }),
   put: (url, body) => request('PUT', url, body),
   del: (url) => request('DELETE', url),
   postForm: (url, formData) => request('POST', url, formData, true),

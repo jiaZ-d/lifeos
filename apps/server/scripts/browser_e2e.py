@@ -1,5 +1,6 @@
 """Run against a built frontend, disposable local FastAPI server and fresh Chrome profile."""
 import asyncio
+import gc
 import json
 import sqlite3
 from contextlib import closing
@@ -17,6 +18,24 @@ import uvicorn
 from playwright.sync_api import Page, expect, sync_playwright
 
 REPO = Path(__file__).resolve().parents[3]
+
+
+@contextmanager
+def browser_scratch(**options):
+    """Windows can release the final SQLite handle shortly after the server exits."""
+    temp = tempfile.TemporaryDirectory(**options)
+    try:
+        yield temp.name
+    finally:
+        for attempt in range(12):
+            try:
+                temp.cleanup()
+                break
+            except PermissionError as exc:
+                if getattr(exc, "winerror", None) != 32 or attempt == 11:
+                    raise
+                gc.collect()
+                time.sleep(0.2)
 
 
 @contextmanager
@@ -57,7 +76,9 @@ def isolated_server(root: Path):
             yield f"http://127.0.0.1:{sock.getsockname()[1]}"
         finally:
             server.should_exit = True
-            thread.join(timeout=10)
+            thread.join(timeout=15)
+            if thread.is_alive():
+                raise RuntimeError('Test server did not stop before cleanup')
 
 
 def run_flow(page: Page, base: str, root: Path):
@@ -104,7 +125,7 @@ def run_flow(page: Page, base: str, root: Path):
     page.reload()
     btn('实际 26 分钟').wait_for()
     page.locator('.action-item.done input').click()
-    expect(page.get_by_role('dialog')).to_contain_text('26 分钟实际用时也会清除')
+    expect(page.get_by_role('dialog')).to_contain_text('保留已记录的 26 分钟')
     btn('取消').click()
     btn('实际 26 分钟').wait_for()
     review = page.get_by_label('每日自动 AI 复盘')
@@ -117,7 +138,7 @@ def run_flow(page: Page, base: str, root: Path):
     expect(review).to_be_enabled()
     nav('看板')
     btn('目标').click()
-    page.get_by_text('阅读计划', exact=True).wait_for()
+    page.locator('.kcard').get_by_text('阅读计划', exact=True).wait_for()
     nav('时间轴')
     page.get_by_text('阅读十页', exact=False).wait_for()
     print('PASS goal, action, board and timeline')
@@ -350,6 +371,8 @@ def run_flow(page: Page, base: str, root: Path):
     btn('数据备份').click()
     page.get_by_label('备份文件', exact=True).set_input_files(path)
     expect(page.get_by_text('备份大小', exact=False)).to_contain_text('个附件与图片')
+    expect(page.get_by_text("批计划与调整", exact=False)).to_contain_text("待办与收件箱回执")
+    expect(page.get_by_text("段用时 ·", exact=False)).to_contain_text("成果步骤关联")
     with page.expect_request("**/api/stats/restore-progress"):
         btn('确认恢复').click()
     page.get_by_text('恢复完成。', exact=False).wait_for()
@@ -369,6 +392,8 @@ def run_flow(page: Page, base: str, root: Path):
     page.goto(base + '/api/health')
     assert not page.evaluate('''async()=>!!(await caches.match('/api/health'))''')
     page.goto(base)
+    # Let the initial request settle before we fail the one issued by reload.
+    page.get_by_label("待办名称").wait_for()
     page.route('**/api/auth/me', lambda route: route.fulfill(status=503), times=1)
     page.reload()
     btn('重试').click()
@@ -417,15 +442,23 @@ def run_flow(page: Page, base: str, root: Path):
     btn('保存预算').click()
     expect(page.locator('.plan-budget summary')).to_contain_text('剩余 15 分钟')
     page.locator('.plan-budget summary').click()
-    btn('排程预览').click()
-    expect(page.locator('.plan-budget')).to_contain_text('1 项超出剩余预算')
+    btn('添加未排任务').click()
+    expect(page.get_by_role('dialog')).to_contain_text('1 项超出剩余预算')
     assert page.evaluate("document.documentElement.scrollWidth <= window.innerWidth + 1")
-    btn('从任务生成').click()
     page.get_by_text('剩余预算不足。', exact=False).wait_for()
+    page.get_by_role('dialog').get_by_role('button', name='取消').click()
     expect(page.locator('.action-item')).to_have_count(1)
     print('PASS mobile budget, plan preview and time limit')
     expect(page.locator('.plan-budget')).to_contain_text('满 3 天')
     page.set_viewport_size({"width": 1280, "height": 850})
+    # Finishing today's automatically scheduled work alone must not close the task.
+    nav('看板')
+    writing = page.locator('.kcard', has_text='初稿')
+    expect(writing).to_contain_text('已推进 1 次')
+    expect(page.locator('.kanban .col').nth(1)).to_contain_text('初稿')
+    writing.get_by_role('button', name='完成', exact=True).click()
+    expect(page.locator('.kanban .col').nth(2)).to_contain_text('初稿')
+    print('PASS explicit completion after scheduled work before choosing the next task')
     nav('目标')
     page.locator('.review-week summary').click()
     btn('生成下周计划').click()
@@ -611,7 +644,7 @@ def run_flow(page: Page, base: str, root: Path):
 def main():
     scratch = REPO / ".tmp-run"
     scratch.mkdir(exist_ok=True)
-    with tempfile.TemporaryDirectory(dir=scratch, prefix="e2e-") as temp:
+    with browser_scratch(dir=scratch, prefix="e2e-") as temp:
         root = Path(temp).resolve()
         with isolated_server(root) as base, sync_playwright() as playwright:
             browser = playwright.chromium.launch(channel="chrome")

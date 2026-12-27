@@ -1,10 +1,29 @@
 """One progress calculation for goal pages, task cards, MCP and reviews."""
 import datetime as dt
+import hashlib
+import json
 from collections import defaultdict
 
 from sqlalchemy import func, or_, select
 
 from ..models import Action, ActionStatus, Goal, GoalStatus, Task, TaskStatus
+
+
+def comparison_problem(before, after):
+    """Missing older plans cannot acquire a new task tree retroactively."""
+    if any(before.get(k) != after.get(k) for k in ("tracking", "unit", "target", "deadline")):
+        return "目标口径或截止日已变化"
+    if before.get("start_date") and after.get("start_date") and before["start_date"] != after["start_date"]:
+        return "目标起始日已变化"
+    if after.get("tracking") == "plan":
+        if (before.get("task_count") != after.get("task_count") or
+                (not after.get("task_count") and before.get("direct_total") != after.get("direct_total"))):
+            return "参与计算的任务或待办数量已变化"
+        if before.get("plan_version") != after.get("plan_version"):
+            if not before.get("plan_version") or not after.get("plan_version"):
+                return "旧快照缺少任务版本"
+            return "参与计算的任务或待办已替换"
+    return None
 
 
 def expected_percent(start, deadline, day, tracking):
@@ -23,6 +42,7 @@ class Progress:
         self.children = defaultdict(list)
         self.roots = defaultdict(list)
         self.task_counts = {}
+        self.sessions = {}
         self.direct = {}
         self.days = defaultdict(set)
         self.rates = {}
@@ -31,8 +51,10 @@ class Progress:
                 self.children[task.parent_task_id].append(task)
             else:
                 self.roots[task.goal_id].append(task)
-        for task_id, goal_id, done, total in counts:
-            if task_id:
+        for task_id, goal_id, session, done, total in counts:
+            if task_id and session:
+                self.sessions[task_id] = done
+            elif task_id:
                 self.task_counts[task_id] = (done, total)
             elif goal_id:
                 self.direct[goal_id] = (done, total)
@@ -42,10 +64,11 @@ class Progress:
         tasks = (await db.scalars(select(Task).where(Task.user_id == user_id)
                                   .order_by(Task.priority, Task.order, Task.id))).all()
         counts = await db.execute(select(
-            Action.task_id, Action.goal_id, func.count().filter(Action.status == ActionStatus.done), func.count()
+            Action.task_id, Action.goal_id, Action.session_only,
+            func.count().filter(Action.status == ActionStatus.done), func.count()
         ).where(Action.user_id == user_id, Action.status != ActionStatus.given_up,
                 or_(Action.task_id.is_not(None), Action.goal_id.is_not(None)))
-          .group_by(Action.task_id, Action.goal_id))
+          .group_by(Action.task_id, Action.goal_id, Action.session_only))
         return cls(tasks, counts)
 
     def task(self, t):
@@ -56,9 +79,13 @@ class Progress:
                 rate = 1.0
             elif children:
                 rate = sum(self.task(k)[0] for k in children) / len(children)
+            elif t.needs_confirmation:
+                # The user reopened a completed checklist. Its history is still valid,
+                # but checking every old item cannot automatically close it again.
+                rate = 0.0
             else:
                 rate = done / total if total else 0
-            started = t.status == TaskStatus.doing or rate > 0 or any(
+            started = t.status == TaskStatus.doing or rate > 0 or self.sessions.get(t.id, 0) > 0 or any(
                 self.task(k)[1] != TaskStatus.backlog for k in children)
             status = TaskStatus.done if rate == 1 else TaskStatus.doing if started else TaskStatus.backlog
             self.rates[t.id] = (rate, status)
@@ -82,7 +109,38 @@ class Progress:
                     continue
             yield from self.unfinished_leaves(roots)
 
-    async def goals(self, db, user_id, day):
+    async def plan_versions(self, db, uid, goal_ids):
+        """Capture the work defining progress, independently of database IDs and completion state."""
+        if not goal_ids:
+            return {}
+
+        def digest(values):
+            raw = json.dumps(values, ensure_ascii=False, separators=(",", ":"))
+            return hashlib.sha256(raw.encode()).hexdigest()
+
+        def stamp(created):
+            return created.replace(tzinfo=None).isoformat(timespec="microseconds")
+
+        # Restore assigns new primary keys. Stable creation times and labels also
+        # distinguish a deleted and re-created item occupying its predecessor's ID.
+        branches = {t.id: digest([stamp(t.created_at), t.granularity.value, t.title])
+                    for t in self.tasks.values() if t.goal_id in goal_ids}
+        parts = defaultdict(list)
+        for tid, value in branches.items():
+            task = self.tasks[tid]
+            parts[task.goal_id].append(digest(["task", branches.get(task.parent_task_id), value]))
+        leaves = {tid for tid in branches if not self.children[tid] and tid in self.task_counts}
+        direct = {gid for gid in goal_ids if not self.roots[gid] and gid in self.direct}
+        if leaves or direct:
+            rows = await db.execute(select(Action.task_id, Action.goal_id, Action.title, Action.created_at).where(
+                Action.user_id == uid, Action.status != ActionStatus.given_up, Action.session_only.is_(False),
+                or_(Action.task_id.in_(leaves), (Action.task_id.is_(None) & Action.goal_id.in_(direct)))))
+            for tid, gid, title, created in rows:
+                owner = self.tasks[tid].goal_id if tid else gid
+                parts[owner].append(digest(["action", branches.get(tid), stamp(created), title]))
+        return {gid: digest(sorted(parts[gid])) for gid in goal_ids}
+
+    async def goals(self, db, user_id, day, *, versions=True):
         goals = (await db.scalars(select(Goal).where(Goal.user_id == user_id)
                                   .order_by(Goal.created_at.desc()))).all()
         if any(g.tracking == "habit" for g in goals):
@@ -96,7 +154,8 @@ class Progress:
         sizes = defaultdict(int)
         for task in self.tasks.values():
             sizes[task.goal_id] += 1
-        return [self.describe(g, sizes[g.id], day) for g in goals]
+        stamps = await self.plan_versions(db, user_id, {g.id for g in goals if g.tracking == "plan"}) if versions else {}
+        return [{**self.describe(g, sizes[g.id], day), "plan_version": stamps.get(g.id)} for g in goals]
 
     def describe(self, g, size, day):
         roots = self.roots[g.id]
@@ -118,6 +177,7 @@ class Progress:
         leaf = next(self.unfinished_leaves(roots), None)
         return {
             "id": g.id, "title": g.title, "description": g.description, "category": g.category,
+            "version": g.updated_at.replace(tzinfo=None).isoformat(timespec="microseconds"),
             "dimension": g.dimension, "start_date": start.isoformat(), "status": g.status.value,
             "deadline": deadline.isoformat() if deadline else None, "tracking": g.tracking,
             "current_value": value, "target": g.target, "unit": g.unit,

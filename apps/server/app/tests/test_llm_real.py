@@ -69,6 +69,28 @@ async def test_real_glm_json_and_actions(live, acceptance_client):
     print("PASS planning", len(result["tasks"]), "tasks,", len(details["actions"]), "actions", flush=True)
 
 
+async def test_real_daily_plan_confirmation_preserves_reviewed_result(live, acceptance_client):
+    client = acceptance_client
+    auth = await register(client, "live-explicit")
+    goal = await post(client, auth, "/api/goals", json={"title": "禁止发送样本 · 本地目标"})
+    title = "核对借阅明细中重复的三条记录"
+    await post(client, auth, "/api/tasks", json={"goal_id": goal["id"], "granularity": "week", "title": title})
+    url = "/api/today/plan-preview"
+    draft = await get(client, auth, url)
+    assert not live and len(draft["items"]) == 1
+    proposal = await post(client, auth, url + "/suggest", json={"ticket": draft["ticket"]})
+    count = len(live)
+    assert count and title in live[-1][0] and proposal["origin"] == "ai"
+    chosen = {key: proposal["items"][0][key] for key in ("position", "minutes", "title")}
+    batch = {"ticket": proposal["ticket"], "items": [chosen]}
+    assert (await post(client, auth, url + "/confirm", json=batch))["created"] == 1
+    assert (await post(client, auth, url + "/confirm", json=batch))["replayed"]
+    rows = (await get(client, auth, "/api/actions/browse"))["items"]
+    assert len(rows) == 1 and len(live) == count
+    assert all(rows[0][k] == chosen[k] for k in ("title", "minutes"))
+    print("PASS explicit AI proposal, exact commit and retry without a second generation", flush=True)
+
+
 async def test_real_review_and_acceptance(live, acceptance_client):
     client = acceptance_client
     auth = await register(client, "live-review")

@@ -7,21 +7,30 @@ from pathlib import Path
 from fastapi import FastAPI
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import JSONResponse
-from fastapi.staticfiles import StaticFiles
 from fastapi.responses import FileResponse
 
 from .db import init_db
+from .static_assets import PublicAssets
 from .config import settings
 from .services import restore_files
+from .api import adjustments as adjustments_router
 from .api import auth as auth_router
 from .api import entries as entries_router
+from .api import search as search_router
+from .api import exports as exports_router
+from .api import focus as focus_router
 from .api import growth as growth_router
+from .api import inbox as inbox_router
 from .api import knowledge as knowledge_router
 from .api import llm as llm_router
+from .api import plans as plans_router
+from .api import daily_plan as daily_plan_router
+from .api import continuity as continuity_router
 from .api import projections as projections_router
 from .api import stats as stats_router
 from .api import tasks as tasks_router
 from .api import reviews as reviews_router
+from .api import timers as timers_router
 from .api import timeline as timeline_router
 from .api import tokens as tokens_router
 from .api import mcp_server
@@ -48,7 +57,7 @@ async def lifespan(app: FastAPI):
             await scheduler
 
 
-app = FastAPI(title="LifeOS", version="2.1.0", lifespan=lifespan)
+app = FastAPI(title="LifeOS", version="2.7.0", lifespan=lifespan)
 
 app.add_middleware(
     CORSMiddleware,
@@ -58,38 +67,37 @@ app.add_middleware(
     allow_headers=["*"],
 )
 
-app.include_router(auth_router.router)
-app.include_router(entries_router.router)
-app.include_router(growth_router.router)
-app.include_router(tasks_router.router)
-app.include_router(reviews_router.router)
-app.include_router(llm_router.router)
-app.include_router(projections_router.router)
-app.include_router(stats_router.router)
-app.include_router(timeline_router.router)
-app.include_router(knowledge_router.router)
-app.include_router(tokens_router.router)
-app.include_router(mcp_server.router)
+for module in (
+    auth_router, adjustments_router, entries_router, search_router,
+    growth_router, exports_router, focus_router, tasks_router,
+    plans_router, daily_plan_router, continuity_router, reviews_router,
+    llm_router, projections_router, stats_router, timers_router,
+    timeline_router, inbox_router, knowledge_router, tokens_router,
+    mcp_server,
+):
+    module.router.register(app)
 
 
 @app.get("/api/health")
 async def health():
-    return {"status": "ok", "app": "LifeOS", "version": "2.1.0"}
+    return {"status": "ok", "app": "LifeOS", "version": "2.7.0"}
 
 
 # Serve built frontend (single-port mode)
 # 页面入口与 sw.js：可以缓存，但每次使用前必须向服务器重新验证
 REVALIDATE = {"Cache-Control": "no-cache"}
 if DIST_DIR.exists():
-    app.mount("/assets", StaticFiles(directory=DIST_DIR / "assets"), name="assets")
+    app.mount("/assets", PublicAssets(directory=DIST_DIR / "assets"), name="assets")
+    if (DIST_DIR / "vditor").is_dir():
+        app.mount("/vditor", PublicAssets(directory=DIST_DIR / "vditor"), name="vditor")
 
     @app.get("/{full_path:path}")
     async def spa(full_path: str):
         # 未知的 /api/* 路径返回 404 JSON，而不是把 SPA 壳喂给 API 调用方
         if full_path == "api" or full_path.startswith("api/"):
             return JSONResponse({"detail": "Not Found"}, status_code=404)
-        target = DIST_DIR / full_path
-        if full_path and target.is_file():
+        target = (DIST_DIR / full_path).resolve()
+        if full_path and target.is_relative_to(DIST_DIR.resolve()) and target.is_file():
             # sw.js 每次都向服务器重新验证，浏览器才不会错过新版本
             return FileResponse(target, headers=REVALIDATE if full_path == "sw.js" else None)
         # 页面入口不带缓存头时浏览器会按启发式缓存，重新构建后可能继续打开旧页面

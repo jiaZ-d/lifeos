@@ -48,7 +48,7 @@ try {
 
 ### 真实模型验收
 
-`app/tests/test_llm_real.py` 的 6 组测试会调用当前配置的真实模型并消耗额度。默认测试仍会排除这些用例。需要测真实模型时，先按上面的隔离步骤创建 `$testServer` 和 `$python`，再从仓库根目录执行以下命令。测试通过路径读取原配置，密钥不写入隔离目录。传给模型的内容来自合成账户。后台定时器暂停，由用例按设置时间直接触发调度任务。
+`app/tests/test_llm_real.py` 的 7 组测试会调用当前配置的真实模型并消耗额度。默认测试仍会排除这些用例。需要测真实模型时，先按上面的隔离步骤创建 `$testServer` 和 `$python`，再从仓库根目录执行以下命令。测试通过路径读取原配置，密钥不写入隔离目录。传给模型的内容来自合成账户。后台定时器暂停，由用例按设置时间直接触发调度任务。
 
 ```powershell
 $previous = $env:LIFEOS_TEST_LLM_CONFIG
@@ -63,13 +63,13 @@ try {
 }
 ```
 
-检查输出中 6 组均为通过。没有配置密钥时会跳过，不能计为通过。每次完整运行通常需要 10 次真实生成，接口重试可能增加调用次数。连接测试会检查首次生成与第二次缓存命中，其他流程会校验生成来源和结果结构。模型每次输出可能不同，建议另行抽查事实和建议是否符合输入。
+检查输出中 7 组均为通过。没有配置密钥时会跳过，不能计为通过。每次完整运行通常需要 11 次真实生成，接口重试可能增加调用次数。连接测试会检查首次生成与第二次缓存命中，其他流程会校验生成来源和结果结构。模型每次输出可能不同，建议另行抽查事实和建议是否符合输入。
 
 ### 模型输出一致性
 
 [提示词](app/services/prompts.py)统一约定资料范围、原词复用、同分排序和输出格式。行动优先沿用原文动作和明确时长，无明确时长时按首个动词估时。小结依次写完成项、可核对的记录和至多一个下一步。推演中的雷达分数属于情景假设，缺少自评时用 5 标记基线，已有自评且与关键变量直接对应的维度假设增加 1 分，最高 10 分。未提供的趋势保留为“未提供”。
 
-[模型适配器](app/services/llm.py)请求 `temperature=0`，保留用户设置的思考强度。若兼容端点返回提及该参数的 400 或 422，则去掉此参数再试。账号、模型、提示词、输入或温度变化时分别缓存。结构不合规的计划不会写入缓存，格式错误只附加最近一次校验提示，网络重试不追加异常信息。
+[模型适配器](app/services/llm.py)请求 `temperature=0`，保留用户设置的思考强度。若兼容端点返回提及该参数的 400 或 422，则去掉此参数再试。账号、模型、提示词、输入或温度变化时分别缓存。读取缓存时复核时间和结构。模型生成日志只记功能、耗时和结果类别，适配器不把提供方报错正文附回提示词。结构不合规的计划不会写入缓存，格式错误只附加最近一次校验提示，网络重试不追加异常信息。
 
 比较提示词时，在隔离测试里对同一份合成资料重复调用生成函数。可传入 `types.SimpleNamespace(info={})` 作为 `db`，让适配器跳过账户缓存。记录调用次数、是否降级、行动顺序与分钟数、关键变量和正文差异。低温度有助于降低变化，不能保证每次生成逐字相同。正常使用时仍按账户复用缓存，已有小结和报告不因提示词更新而自动重写。
 
@@ -93,26 +93,159 @@ if ($LASTEXITCODE -ne 0) { throw '前端构建失败' }
 2. 在隔离根目录的 `config/server.json` 设置 `host` 为 `127.0.0.1`、`port` 为一个空闲端口，例如 `18766`。从隔离的 `apps/server` 目录执行 `python -m app.main`，可使用仓库虚拟环境中 Python 的绝对路径。正式库 `data/lifeos.db`、正式附件和真实模型配置均留在原位置。
 3. 注册测试账号前，确认浏览器访问的是测试端口、`/api/health` 正常，并检查隔离根目录下生成了 `data/lifeos.db`。浏览器自动化使用独立会话，生成的截图和备份样本存入本轮隔离目录。
 
+### 目标拆解到复盘的浏览器验证
+
+在上面的隔离环境中构建前端后，从仓库根目录运行。脚本启动临时服务和独立 Chrome 会话，在 Python 临时目录创建数据库。可以事先将当前进程的 `TEMP` 和 `TMP` 设为 Python 可写的 D 盘目录。
+
+```powershell
+& $python apps/server/scripts/browser_ai_e2e.py
+```
+
+默认使用本地模板。脚本创建两条合成记录，分别授权和拒绝 AI 使用。模拟年度子目标已提交但浏览器收到 503，重试并核对任务数，随后依次生成月度规划、周任务和今日待办。重复点击后核对新增数量和提示，再完成一项、补录实际用时、生成小结、采纳复盘建议、刷新验证。新增后端测试位于 [test_generated_plan.py](app/tests/test_generated_plan.py)。
+
+需要真实模型时显式运行 `& $python apps/server/scripts/browser_ai_e2e.py --live`。此操作消耗模型额度，通常发起 6 次生成，重试可能增加次数。仅模型适配器从现有配置读取密钥，测试使用合成输入。生成前检查拒绝授权的样本，真实模式下本地回退或缓存标记不符均判失败。未传参数时不读取正式模型配置。
+
+`POST /api/llm/generate-tasks` 和 `POST /api/llm/generate-actions` 省略 `apply` 时仍只返回草稿。旧调用方可用 `apply=true` 批量写入。当前页面通过 `/api/plans/preview` 和 `/api/plans/confirm` 两步完成，按 `created` 和 `skipped` 显示结果。相同账户、目标、层级、父项下的同名任务去重，月度拆解按父任务和自然月判断。今日待办按账户、任务、日期和标题判断。已有内容不覆盖，普通手动添加不受影响。跨日、改名或重新生成语义相近但标题不同的项目不保证合并。
+
 ### 记录与清理
 
 记录本轮的测试目录、测试端口、通过或跳过的用例及验收限制。完成后先停止本轮启动的服务、关闭测试浏览器会话，再核对测试目录的绝对路径。验收材料需要保留时，将其留在本轮目录并记录保留范围。无需保留时，仅清理该轮专用目录及本轮创建的其他临时路径，范围包括测试库、SQLite 的 WAL/SHM 文件、附件、备份样本和浏览器测试资料。项目根目录的 `data/`、`config/` 以及其他轮次的资料应排除在清理范围外。
 
-## v2.1 专项回归
+## v2.7 接口与验收
+
+下列接口均要求当前账户认证。保留旧版无分页读取及表单上传。
+
+| 接口 | 行为 |
+|---|---|
+| `POST /api/search/quick` | 一次查询返回待办、目标、笔记、公开记录的快捷入口。正文参数 `q` 为空时只读近期项目。部分来源不可用时返回 `failed`，不接收 PIN。 |
+| `GET /api/entries` | 保留列表和 `offset` 用法。分类连续翻页时，按创建时间和编号倒序读取，将末条的 `created_at` 和 `id` 一起作为 `before` 和 `before_id`。不能同时指定非零偏移量或单条编号。 |
+| `POST /api/entries/search` | 可选 `limit` 为 1 至 100。把响应的 `next_after` 作为下页的 `after_id`。`compact` 用于公开标题，不能与 PIN 一起提交。记录页首批最多 30 条公开记录，另列用户主动解锁的命中。 |
+| `GET /api/timeline` | 传 `limit` 时首批带全期 `overview`，相邻期使用 `prev` 和 `next` 两个日期。翻页使用 `next_cursor.at/id` 对应 `after_at/after_id`。后续页只返回条目和游标。时间和视图沿用首批参数。 |
+| `GET /api/knowledge/library` 与 `GET /api/knowledge/notes` | 目录保留空领域、空笔记本、总数和前 50 条标题。后续页面或指定笔记本用 `notes`，可传 `folder_id`。当 `has_more` 为真，下一次同时传末条的 `updated_at` 和 `id` 作为 `before` 和 `before_id`。 |
+| `GET /api/knowledge/search` | 保留只传 `q` 时最多 40 条的数组。传 `limit`（1 至 40）时返回 `notes` 和 `next_cursor`。下一页沿用关键词和页大小，并把游标中的 `before_title`、`before`、`before_id` 一起传回。标题命中排在正文命中前，同组按更新时间和编号倒序。 |
+| `GET /api/stats/category/{category}` | 只聚合当前用户该主分类的公开记录，`days` 为含今日的本地自然日数，默认 30。返回总数、分钟、睡眠和饮食均值、最近十条标题。旧实现未应用所传的天数。 |
+| `GET /api/goals/workspace` | 返回 `goals`、`tasks` 和 `week`，一次计算任务树进度。仍可单独读取各项。 |
+| `GET /api/goals/weekly-patterns` | 返回四个已结束自然周和在多个周改过建议日期的星期几。确认草案时可传 `suggested_date`，后端重新核对所选方案。没有记录建议日的历史待办不进此项分母。 |
+| `PUT /api/stats/import/preview` 与 `PUT /api/stats/import?conflict=restore` | 请求体是同一份本机备份文件的原始字节。预检返回 `space` 和 `digest`，确认时把摘要放在 `X-LifeOS-Preview`。缺少摘要返回 428，字节不同返回 409，空间不足返回 507。该摘要只核对两次上传的一致性。 |
+
+预检按分区合并暂存、数据和索引、附件与图片的预计峰值，每个分区额外留 8 MiB。估算失败显示未知。磁盘状态会变化，写入时仍要处理空间耗尽和回滚。完整恢复要求新账户，包大小上限仍为 256 MiB。
+
+在仓库根目录执行。先按上文准备 Chrome、Playwright 和生产版前端。各脚本自行建立临时数据。性能对照按顺序运行，避免并行构建干扰采样。
+
+```powershell
+$python = (Resolve-Path 'apps/server/.venv/Scripts/python.exe').Path
+& $python apps/server/scripts/browser_workspaces.py
+& $python apps/server/scripts/browser_reading.py
+& $python apps/server/scripts/performance_audit.py --rows 100 --repeats 30
+& $python apps/server/scripts/performance_audit.py --rows 10000 --repeats 30
+& $python apps/server/scripts/performance_audit.py --rows 10000 --search-only --repeats 15
+& $python apps/server/scripts/performance_audit.py --rows 100 --common-only --repeats 15
+& $python apps/server/scripts/performance_audit.py --rows 10000 --common-only --repeats 15
+& $python apps/server/scripts/performance_audit.py --rows 10000 --full-results --repeats 15
+& $python apps/server/scripts/performance_audit.py --rows 10000 --category-only --repeats 30
+& $python apps/server/scripts/performance_audit.py --rows 10000 --imports-only
+& $python apps/server/scripts/browser_editor_paint.py --rows 100 --repeats 13
+& $python apps/server/scripts/browser_retention.py --edits 30
+& $python apps/server/scripts/browser_typing.py --rows 240 --keys 32
+& $python apps/server/scripts/browser_typing.py --rows 1000 --keys 32
+& $python apps/server/scripts/browser_performance.py --rows 100 --repeats 5 --first-only
+& $python apps/server/scripts/browser_performance.py --rows 10000 --repeats 5 --first-only
+& $python apps/server/scripts/browser_performance.py --rows 100 --repeats 5
+& $python apps/server/scripts/browser_performance.py --rows 10000 --repeats 5
+& $python apps/server/scripts/restore_scale.py --mib 252
+```
+
+`--search-only` 只测高命中时的三种首批请求。`--common-only` 包含 12 个常用 GET 请求、单一命中、两字和三字未命中。`--full-results` 比较相同的完整返回并校验每条内容。`--category-only` 统计合成数据覆盖的完整 1,460 天。比较旧版时将 `performance_audit.py`、`browser_performance.py` 和 `browser_typing.py` 放到对应版本的同名目录，在其源码和前端构建下加 `--legacy` 运行。该参数只切换请求参数和断言，无法把当前程序切回旧版。
+
+浏览器记录操作到目标 DOM 就绪的 `ready_ms`，并在之后等待两次动画帧，得到近似可见延迟 `ms`。两版都以 `--first-only` 执行相同操作。省略该参数时，当前版还会在记录、时间轴和笔记中继续读一页。另计首次访问传输量、Chrome 进程 CPU 时间、打开正文及编辑器可以输入的时间。首次编辑需加载本地组件，可查看 `samples.editor[0]`。默认流程阻止 Service Worker 以分开测量首次访问和离线缓存。
+
+`browser_editor_paint.py` 用 Chrome Element Timing 测量点击编辑到可见正文段落呈现的时间。`open` 为打开页面后首次进入编辑，`reopen` 为同页放弃未修改的内容后重开。独立进程首次加载单独记录。复现时两版都使用同一份脚本，和 `browser_performance.py` 放在同一个目录，不加 `--legacy`。每版运行两次，第二次交换顺序，去除各次第一个样本后合并比较 `render_ms`。
+
+单独运行 `browser_retention.py`，在同一页面连续打开并退出编辑器 30 次，核对正文和图标。脚本仅对本次启动的 Chrome 会话请求垃圾回收，在退出后以及空闲 5 秒后分别采样。不要把这些读数混入常规测速。
+
+`browser_typing.py` 在两版先装入相同条数，逐字核对本机草稿和刷新恢复。`browser_reading.py` 另测真实滚动、跳转报告、重试、键盘焦点、笔记位置恢复、配置加载失败和编辑脚本延迟。见[本轮对照记录和限制](../../test-reports/LifeOS-v2.7-端到端验收.md)。
+
+### 复现 v2.6 运行基线
+
+基线是本机 v2.6 工作区。仓库里没有对应的完整提交。下面的[准备脚本](../../test-reports/v2.7/prepare_baseline.py)只向一个不存在的新目录写文件。它读取本地提交 `660b9ef`，应用随报告保存的运行源码差异，并复制测量脚本。它不读取现用数据库，也不修改 Git 索引。备好原有 Python 环境和同一版本的 Node 依赖，在仓库根目录执行。
+
+```powershell
+$python = (Resolve-Path 'apps/server/.venv/Scripts/python.exe').Path
+$baseline = Join-Path $env:TEMP ("lifeos-v26-" + [guid]::NewGuid().ToString('N'))
+& $python test-reports/v2.7/prepare_baseline.py $baseline
+if ($LASTEXITCODE) { throw "无法准备基线" }
+Push-Location (Join-Path $baseline 'apps/web')
+try {
+    npm.cmd ci
+    if ($LASTEXITCODE) { throw "依赖安装失败" }
+    npm.cmd run build
+    if ($LASTEXITCODE) { throw "构建失败" }
+} finally {
+    Pop-Location
+}
+& $python (Join-Path $baseline 'apps/server/scripts/performance_audit.py') --legacy --rows 10000 --search-only --repeats 15
+```
+
+同一份 `browser_retention.py` 与 `browser_editor_paint.py` 可在两版直接运行。常用接口和高命中查询的对照分别跑四轮，交替版本顺序。浏览器全部操作的百条样本也按交替顺序取四组，每组五轮。复现目录用于测试，结束后可以清理。
+
+## v2.5–v2.6 接口与验收
+
+当前版本为 2.6.0。启动补列和补表不要求导出再导入。先保留升级前的本机数据副本，恢复测试只在独立目录运行。所有接口以当前账户为范围。
+
+| 操作 | 接口 | 关键约束 |
+|---|---|---|
+| 查询与编辑 | `GET /api/actions/browse`、`POST /api/actions`、`PUT /api/actions/{id}` | 搜索和日期浏览无排程副作用。新建用 `request_id` 标识一次提交，改动带 `version`。不要把同一个请求编号用于不同内容。 |
+| 排程 | `GET /api/today/plan-preview`、其下 `POST /suggest` 与 `POST /confirm` | 本机预览后按需发送任务标题。确认时复核日期、任务、目标和容量，沿用用户核对的结果。保留旧的自动排程接口。 |
+| 分两天做 | `POST /api/today/adjust/preview`、`POST /api/today/adjust/confirm` | `splits` 中每种方案各有自己的确认凭据。当日可撤销未改变的两段安排。只完成今日部分时调用 `POST /api/actions/{id}/continue-reserved`，全部完成时显式确认 `finish_all`。 |
+| 分段计时 | `GET/POST /api/actions/{id}/sessions`、`PUT /api/actions/{id}/sessions/{segment}` | 先暂停再保存。原样重试不重复记时，改了日期、分钟数或提示需要重新核对。带版本修改，分钟数为空代表移除该段。 |
+| 等待 | `POST /api/actions/{id}/wait`、`POST /api/actions/{id}/resume` | 可设查看日期。等待与待决定分开。离开等待后可重新安排。 |
+| 本周成果 | `PUT /api/today/focus`、`GET /api/goals/weekly-results?week_start=YYYY-MM-DD` | 自然周从周一开始，支持本周和前 52 周。显式选择保留步骤。当前周返回下周各日安排，手动改期或新增携带 `next_week` 的周一日期，写入前复核余量。 |
+| 周期报告 | `POST /api/timeline/reports/generate`、`PUT /api/timeline/reports/{type}/{key}` 及 `POST .../restore` | 首次生成可直接保存。替换时比较候选、核对原版本，支持恢复上一版。 |
+
+**本机备份**　v4 包含分段用时和每周成果步骤，v1、v2、v3 仍可完整恢复各自已有的数据。旧包不会凭标题推断循环系列、成果归属和分段。恢复的计时均暂停。可读目标 ZIP 另含 `分段用时.csv`，其中没有续做提示、等待原因或确认凭据。
+
+**专项回归**　`browser_reliability.py` 在独立 Chrome 会话中覆盖回执丢失、搜索、目标暂停、排程、跨日安排、等待、报告、周回顾和下周安排，可选 `--screens <目录>` 保存合成页面截图。`capability_audit.py --strict` 的大样本使用 1 万条记录、1 万条待办、2 万段投入。严格检查实际分钟数、恢复及完整性，性能观测只作比较。运行方法见下方复跑步骤。
+
+## v2.4 接口与验收
+
+v2.4 把产品路线中的 v2.2、v2.3 与 v2.4 合并为一次本地升级。开发环境仍由单个服务进程管理 SQLite 和调度任务，线上模型按需使用。
+
+| 用户操作 | 接口 | 需要保持的约束 |
+|---|---|---|
+| 拆解与保存 | `POST /api/plans/preview`、`POST /api/plans/confirm` | 按来源和当天日期校验预览。确认时提交原凭据与勾选项，重试返回首次结果 |
+| 查看与撤销 | `GET /api/plans/history`、`POST /api/plans/{key}/undo` | `adjustments=true` 查时间调整。撤销返回已处理位置及保留原因，不跨账户 |
+| 本周成果与交付说明 | `GET/PUT /api/today/focus`、`PUT /api/today/focus/result` | 更新要带当天日期和已有版本。交付说明与完成待办各自确认 |
+| 目标复盘 | `POST /api/goals/{id}/review` | 默认本地汇总，`?ai=true` 可附带最多五个记录编号和版本。引用只接受本次选中的有效来源 |
+| 重排今天 | `POST /api/today/adjust/preview`、`POST /api/today/adjust/confirm` | 使用本机日期和两天的分钟数。确认重新核对约束。只允许在当天撤销未变更项 |
+| 计时 | `GET /api/today/timer`、`POST /api/today/timer/{start,pause,resume,discard}`、`POST /api/actions/{id}/finish-timer` | 开始时传待办编号，之后传计时版本。暂停并核对分钟数后才完成。恢复时更换版本 |
+| 整理暂存 | `POST /api/inbox/confirm` | 传原账户编号、创建时间和请求编号。只在确认时写入待办、普通记录或笔记。重复确认返回同一回执 |
+| 阅读资料 | `GET /api/goals/{id}/export` | 返回限本账户的明文 ZIP，文字内容上限 128 MiB。单目标可读资料包不接受为恢复输入 |
+
+### 升级与备份
+
+首次启动通过 `init_db` 补齐五张表。账户备份格式升级至 v3，预览列出计划批次与调整、每周成果、计时和收件箱回执数。旧包缺少的新数据保持为空。备份冻结计时副本，运行中的原计时继续。完整恢复要求目标账户没有业务数据，先校验版本和表，再重建外键、附件路径和公开记录索引。
+
+### 复跑步骤
 
 按上面的隔离策略运行全量 pytest 和浏览器验收。构建前端且 Chrome 与 Playwright 可用时，在仓库根目录额外运行下列命令。验收只使用临时数据，模型通过回环地址模拟，本地备份测试拦截外部连接。
 
 ```powershell
 $python = Join-Path (Get-Location) 'apps/server/.venv/Scripts/python.exe'
 npm.cmd --prefix apps/web test
+npm.cmd --prefix apps/web run build
+& $python apps/server/scripts/browser_e2e.py
+& $python apps/server/scripts/browser_decisions.py
+& $python apps/server/scripts/browser_reliability.py
+& $python apps/server/scripts/browser_ai_e2e.py
 & $python apps/server/scripts/capability_audit.py --strict
 & $python apps/server/scripts/capability_audit.py --browser --strict
 & $python apps/server/scripts/restart_smoke.py
 & $python apps/server/scripts/upgrade_smoke.py
 ```
 
-严格模式有不达标项时退出码为 1。性能数字是同机样本，未作为硬性门槛。服务启动时使用内联迁移，新建 goal_snapshots，并为目标、记录、日小结和周期报告补齐字段。版本 2 的账户备份包含快照、奖励、兑换和自定义成就。版本 1 的包按原内容恢复并在预览中列出缺失表。
+`browser_decisions.py` 使用合成账户和固定模型回包，覆盖 320、390、1280 像素宽度、无模型开局、选择性撤销、重排与计时、真正的浏览器断网模式、丢失回执、切换账户和解压核对。可选参数 `--screens <本轮临时目录>` 输出走查截图。严格模式有不达标项时退出码为 1。性能数字是同机样本，未作为硬性门槛。服务启动时使用内联迁移，新建 goal_snapshots，并为目标、记录、日小结和周期报告补齐字段。版本 2 的账户备份包含快照、奖励、兑换和自定义成就。版本 1 的包按原内容恢复并在预览中列出缺失表。
 
-升级测试要求本地 Git 历史包含 v1.5 提交 `f476397`、v1.6 提交 `303204a`、v1.7 提交 `cf300d7`、v1.8 提交 `d177bc6`、v1.9 提交 `2153b7a` 和 v2.0 提交 `2673c8c`。脚本在临时目录还原旧版源码并创建样本，验证原库升级和旧包导入。v1.6 为账户增加每日预算，为目标快照增加采纳时的进度数据，为本机备份增加演练状态与校验值。备份格式仍为 v2，缺少这些字段的旧包可继续恢复。
+升级测试要求本地 Git 历史包含 v1.5 提交 `f476397`、v1.6 提交 `303204a`、v1.7 提交 `cf300d7`、v1.8 提交 `d177bc6`、v1.9 提交 `2153b7a`、v2.0 提交 `2673c8c` 和 v2.1 提交 `660b9ef`。脚本在临时目录还原旧版源码并创建样本，验证原库升级和旧包导入。v1.6 为账户增加每日预算，为目标快照增加采纳时的进度数据，为本机备份增加演练状态与校验值。v1.6 至 v2.1 使用 v2 格式，缺少这些字段的旧包可继续恢复。
 
 v1.7 移除备份上传。升级脚本只在隔离的历史版本使用旧接口创建样本，随后检查原地迁移和导入结果。当前版本的备份设置只接受布尔字段 `auto_enabled`。每周草案、预算建议和停滞检测均使用本机数据。
 

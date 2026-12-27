@@ -90,13 +90,13 @@ async def test_rollover_and_debt(client, monkeypatch):
         json={"title": "拖延的事", "minutes": 20, "date": (today - dt.timedelta(days=3)).isoformat()},
         headers=h,
     )).json()
-    # directly set postpone_count to 2 so one rollover triggers debt
+    # Simulate two passive rollovers. Explicitly moving dates no longer triggers debt.
     import app.db as appdb
     from sqlalchemy import update
     from app.models import Action
 
     async with appdb.SessionLocal() as db:
-        await db.execute(update(Action).where(Action.id == a["id"]).values(postpone_count=2, date=today - dt.timedelta(days=1)))
+        await db.execute(update(Action).where(Action.id == a["id"]).values(postpone_count=2, rollover_count=2, date=today - dt.timedelta(days=1)))
         await db.commit()
     r = await client.get("/api/today", headers=h)
     data = r.json()

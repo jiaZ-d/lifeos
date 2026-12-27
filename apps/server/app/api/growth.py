@@ -3,13 +3,14 @@ import datetime as dt
 from datetime import date
 from typing import Literal
 
-from fastapi import APIRouter, Depends, HTTPException, status
+from fastapi import Depends, HTTPException, status
 from pydantic import BaseModel, Field, field_validator
 from typing import Literal
 from sqlalchemy import func, select
 from sqlalchemy.dialects.sqlite import insert
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from ..route_group import RouteGroup
 from ..auth import get_current_user
 from ..db import get_db
 from ..services.growth import DAILY_CAP, POINTS_PER_ACTION
@@ -18,7 +19,7 @@ from ..models import (
     Projection, Reward, RewardRedemption, User,
 )
 
-router = APIRouter(prefix="/api/growth", tags=["growth"])
+router = RouteGroup(prefix="/api/growth", tags=["growth"])
 
 # Levels 1-5 stay within reach (a month of steady work); the later ones are
 # measured in months so the top title is not reached inside the first year.
@@ -59,7 +60,7 @@ def _points_label(preference) -> str:
 
 
 @router.get("")
-async def get_growth(user: User = Depends(get_current_user), db: AsyncSession = Depends(get_db)):
+async def get_growth(user: User = Depends(get_current_user), db: AsyncSession = Depends(get_db)) -> dict:
     preference = await db.get(GrowthPreference, user.id)
     template = preference.template if preference else "default"
     custom_name = preference.custom_name if preference else "我的模板"

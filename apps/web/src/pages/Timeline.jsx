@@ -1,5 +1,8 @@
-import React, { useEffect, useState } from 'react'
-import { Link } from 'react-router-dom'
+import React, { useEffect, useRef, useState } from 'react'
+import MoreRows from '../components/MoreRows.jsx'
+import PeriodReport from '../components/PeriodReport.jsx'
+import DateInput from '../components/DateInput.jsx'
+import { Link, useSearchParams } from 'react-router-dom'
 import { api } from '../api.js'
 import { Page } from '../components/Page.jsx'
 import { Icon } from '../components/Icon.jsx'
@@ -11,8 +14,6 @@ import { EmptyState, Loading, Notice } from '../components/Feedback.jsx'
 import { CATEGORY_CN, formatDateCN, formatDayTime, formatRange, localDate, summaryBody } from '../lib/format.js'
 
 const VIEWS = [['day', '日'], ['week', '周'], ['month', '月'], ['year', '年']]
-const REPORT_VIEWS = { week: '周报', month: '月报', year: '年报' }
-const NO_REPORT = { exists: false, content_md: '', ai_generated: true }
 
 function isoWeekDate(year, week) {
   const jan4 = new Date(Date.UTC(year, 0, 4))
@@ -57,66 +58,85 @@ function EntryItem({ entry, showCats }) {
 }
 
 export default function Timeline() {
-  const [view, setView] = useState('day')
-  const [anchor, setAnchor] = useState(localDate)
+  const [params] = useSearchParams()
+  const week = params.get('week')
+  const start = /^\d{4}-\d{2}-\d{2}$/.test(week) && !isNaN(Date.parse(week)) ? week : null
+  const [view, setView] = useState(start ? 'week' : 'day')
+  const [anchor, setAnchor] = useState(start || localDate)
   const [data, setData] = useState(null)
-  const [report, setReport] = useState(NO_REPORT)
-  const [editing, setEditing] = useState(false)
-  const [draft, setDraft] = useState('')
-  const [reportBusy, setReportBusy] = useState(false)
+  const [loadingMore, setLoadingMore] = useState(false)
+  const loadingPage = useRef(null)
+  const overview = useRef(null)
+  const report = useRef(null)
+  const [moreError, setMoreError] = useState(null)
+  const url = '/api/timeline?view=' + view + '&date=' + anchor + '&limit=50'
+  const canLeave = useRef(null)
   const [notice, setNotice] = useState(null) // { text, error? }
   const [collapsed, setCollapsed] = useState({ todos: false, entries: false })
   const toggleSection = (k) => setCollapsed((c) => ({ ...c, [k]: !c[k] }))
 
-  const canReport = view in REPORT_VIEWS
-
-  const load = async () => {
-    try {
-      const d = await api.get(`/api/timeline?view=${view}&date=${anchor}`)
-      setData(d)
-      setReport(canReport
-        ? await api.get(`/api/timeline/reports/${view}/${encodeURIComponent(d.period_key)}`)
-        : NO_REPORT)
-      setEditing(false)
-      setNotice(null)
-    } catch (error) {
-      setNotice({ text: error.message, error: true })
-    }
-  }
-  useEffect(() => { load() }, [view, anchor])
-
-  const shift = (dir) => setAnchor(dir < 0 ? data.prev : data.next)
-
-  const genReport = async () => {
-    setReportBusy(true)
+  useEffect(() => {
+    const request = new AbortController()
+    const { signal } = request
     setNotice(null)
+    setData(null)
+    setLoadingMore(false)
+    setMoreError(null)
+    api.get(url, { signal }).then(next => {
+      if (!signal.aborted) setData(next)
+    }).catch(error => {
+      if (!signal.aborted) setNotice({ text: error.message, error: true })
+    })
+    return () => { request.abort(); loadingPage.current?.abort() }
+  }, [url])
+
+  const more = async () => {
+    if (!data?.next_cursor || loadingMore) return
+    const request = new AbortController()
+    loadingPage.current = request
+    const { signal } = request
+    setLoadingMore(true)
+    setMoreError(null)
     try {
-      const r = await api.post('/api/timeline/reports/generate', { period_type: view, period_key: data.period_key })
-      setReport({ exists: true, content_md: r.content_md, source: r.source })
-      setNotice({ text: r.degraded ? 'AI 不可用，已根据记录生成本地摘要' : '已生成，可直接编辑' })
+      const next = await api.get(url + '&after_at=' + encodeURIComponent(data.next_cursor.at)
+        + '&after_id=' + data.next_cursor.id, { signal })
+      if (!signal.aborted) setData(previous => previous === data
+        ? { ...previous, next_cursor: next.next_cursor, entries: [...previous.entries, ...next.entries] } : previous)
     } catch (error) {
-      setNotice({ text: error.message, error: true })
+      if (!signal.aborted) setMoreError(error.message)
     } finally {
-      setReportBusy(false)
+      if (!signal.aborted) setLoadingMore(false)
     }
+  }
+  const canContinue = () => !report.current || report.current.getBoundingClientRect().top >= window.innerHeight
+  const moreButton = data?.next_cursor && <MoreRows cursor={data.next_cursor.id}
+    pending={loadingMore} error={moreError} onLoad={more} canAdvance={canContinue}>
+    加载更多记录（{data.entries.length} / {data.overview.entries}）
+  </MoreRows>
+  const canJump = view !== 'day' && data?.overview.entries > 10
+  const jump = section => {
+    if (!section.current) return
+    loadingPage.current?.abort()
+    setLoadingMore(false)
+    section.current.focus({ preventScroll: true })
+    section.current.scrollIntoView({ block: 'start' })
   }
 
-  const saveEdit = async () => {
-    try {
-      await api.put(`/api/timeline/reports/${view}/${encodeURIComponent(data.period_key)}`, { content_md: draft })
-      setReport({ exists: true, content_md: draft, source: 'edited' })
-      setEditing(false)
-      setNotice({ text: '修改已保存' })
-    } catch (error) {
-      setNotice({ text: error.message, error: true })
-    }
+  const go = (nextView, nextAnchor) => {
+    if (!nextAnchor || (nextView === view && nextAnchor === anchor)) return
+    if (canLeave.current && !canLeave.current()) return
+    setData(null)
+    setView(nextView)
+    setAnchor(nextAnchor)
   }
+  const shift = dir => go(view, dir < 0 ? data.prev : data.next)
 
   return (
     <Page title="时间轴" desc="按日、周、月、年回看记录，并生成可编辑的周期报告。">
       <div className="toolbar">
         <Segmented label="时间粒度" options={VIEWS} value={view}
-          onChange={(next) => { setView(next); setAnchor(localDate()) }} />
+          onChange={next => go(next, localDate())} />
+        <DateInput aria-label="跳转到日期" value={anchor} onChange={e => go(view, e.target.value)} />
         <div className="pager">
           <button type="button" className="icon-button" aria-label="上一期" disabled={!data} onClick={() => shift(-1)}>
             <Icon name="chevronLeft" />
@@ -131,15 +151,19 @@ export default function Timeline() {
       <Notice notice={notice} />
 
       {!data ? (!notice && <Loading label="正在加载时间轴…" />) : (<>
-        <section className="card summary" aria-label="本期概览">
+        <section ref={overview} tabIndex={-1} className="card summary" aria-label="本期概览">
           <div className="summary-main">
             <h2 className="summary-title">{data.period_label}</h2>
-            <p className="muted">这一{VIEWS.find(([k]) => k === view)[1]}你共留下 {data.entries.length} 条记录</p>
+            {data.can_review_week && <Link className="inline-link" to={'/stats?view=week&week=' + data.range[0]}>核对这周的成果和投入 →</Link>}
+            <p className="muted">这一{VIEWS.find(([k]) => k === view)[1]}你共留下 {data.overview.entries} 条记录</p>
+            {canJump && <button type="button" className="text-button" onClick={() => jump(report)}>
+              跳到{view === 'week' ? '周报' : view === 'month' ? '月报' : '年报'} ↓
+            </button>}
           </div>
           <div className="stat-grid">
-            <Stat label="记录" value={data.entries.length} />
-            <Stat label="覆盖分类" value={new Set(data.entries.filter((e) => !e.is_private).map((e) => e.primary_category)).size} />
-            <Stat label="平均心情" value={moodAverage(data.entries)} />
+            <Stat label="记录" value={data.overview.entries} />
+            <Stat label="覆盖分类" value={data.overview.categories} />
+            <Stat label="平均心情" value={data.overview.mood?.toFixed(1) ?? '—'} />
           </div>
         </section>
 
@@ -148,7 +172,7 @@ export default function Timeline() {
             <button type="button" key={p.key}
               className={`tl-chip ${p.current ? 'current' : ''} ${p.count === 0 ? 'has-none' : ''}`}
               aria-pressed={p.current} title={p.count > 0 ? `${p.count} 条记录` : '无记录'}
-              onClick={() => setAnchor(jumpAnchor(p.key, view))}>
+              onClick={() => go(view, jumpAnchor(p.key, view))}>
               <span className="tl-chip-count">{p.count}</span>
               {p.label}
             </button>
@@ -183,7 +207,11 @@ export default function Timeline() {
                         {t.status === 'done' && <Icon name="check" size={11} />}
                       </div>
                       <div className={`tl-title ${t.status === 'done' ? 'done' : ''}`}>
-                        {t.title}{t.status === 'debt' && <span className="badge red">欠账</span>}
+                        <Link className="inline-link" to={'/agenda?action=' + t.id}>{t.title}</Link>
+                        {t.status === 'debt' && <span className="badge red">待决定</span>}
+                        {t.reserved && <span className="badge primary">预留 {t.minutes} 分钟</span>}
+                        {t.status === 'waiting' && <span className="badge">等待中</span>}
+                        {t.status === 'given_up' && <span className="badge">已放弃</span>}
                       </div>
                     </div>
                   ))}
@@ -193,11 +221,12 @@ export default function Timeline() {
             </div>
             <div className="card">
               <Disclosure className="card-head" open={!collapsed.entries} onToggle={() => toggleSection('entries')} icon="records">
-                <b>记录（{data.entries.length}）</b>
+                <b>记录（{data.overview.entries}）</b>
               </Disclosure>
               {!collapsed.entries && (
                 <div className="tl-list">
                   {data.entries.map((e) => <EntryItem key={e.id} entry={e} showCats={false} />)}
+                  {moreButton}
                   {data.entries.length === 0 && <p className="muted">当天没有记录</p>}
                 </div>
               )}
@@ -212,6 +241,7 @@ export default function Timeline() {
                   {group.items.map((e) => <EntryItem key={e.id} entry={e} showCats />)}
                 </div>
               ))}
+              {moreButton}
               {data.entries.length === 0 && (
                 <EmptyState title="这段时期还没有记录"><Link to="/records">去「记录」写下第一条 →</Link></EmptyState>
               )}
@@ -219,52 +249,11 @@ export default function Timeline() {
           </div>
         )}
 
-        {canReport && (
-          <div className="card report">
-            <div className="report-head">
-              <div className="t">
-                <Icon name="timeline" size={15} />{REPORT_VIEWS[view]} · {data.period_label}
-                {report.exists && <AiFlag source={report.source} />}
-              </div>
-              {!editing && <div className="row">
-                <button type="button" className="ghost" disabled={reportBusy} onClick={genReport}>
-                  <Icon name="sparkle" />{reportBusy ? '生成中…' : report.exists ? '重新生成' : 'AI 生成'}
-                </button>
-                {report.exists && <button type="button" className="ghost"
-                  onClick={() => { setDraft(report.content_md); setEditing(true) }}>
-                  <Icon name="edit" />编辑
-                </button>}
-              </div>}
-            </div>
-            {view === 'week' && <Link to="/goals">查看最近 7 天目标变化与采纳结果 →</Link>}
-            {editing ? (
-              <div className="report-body">
-                <div className="edit-bar">
-                  <span className="muted">保存后标记为「已编辑」，重新生成会覆盖</span>
-                  <div className="row">
-                    <button type="button" className="ghost" onClick={() => setEditing(false)}>取消</button>
-                    <button type="button" onClick={saveEdit}>保存修改</button>
-                  </div>
-                </div>
-                <textarea className="report-editor" value={draft} onChange={(e) => setDraft(e.target.value)} />
-              </div>
-            ) : (
-              <div className="report-body">
-                {report.exists
-                  ? <Markdown content={report.content_md} />
-                  : <p className="muted">还没有{REPORT_VIEWS[view]}。点右上角「AI 生成」，基于这段时间的记录自动撰写，生成后可自由编辑。</p>}
-              </div>
-            )}
-          </div>
-        )}
+        {view !== 'day' && <PeriodReport key={view + data.period_key} data={data} canLeave={canLeave}
+          sectionRef={report} back={canJump ? () => jump(overview) : null} />}
       </>)}
     </Page>
   )
-}
-
-function moodAverage(entries) {
-  const moods = entries.filter((e) => e.mood).map((e) => e.mood)
-  return moods.length ? (moods.reduce((sum, mood) => sum + mood, 0) / moods.length).toFixed(1) : '—'
 }
 
 // 周/月/年视图：同一天的记录归到一组，日期标题和时间轴的周期标题同一写法。

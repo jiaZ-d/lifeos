@@ -7,7 +7,7 @@ from sqlalchemy import func, select
 from ..models import Action, ActionStatus, GoalSnapshot, Task, User
 from .adaptive import History
 from .planning import budget_summary, recommended_load
-from .progress import Progress
+from .progress import Progress, comparison_problem
 from .reviews import plan_fields
 
 
@@ -35,12 +35,7 @@ def _comparison(before, after):
         return None, "habit"
     if not before or not after:
         return None, "missing"
-    keys = ["tracking", "unit", "target", "deadline"]
-    if after[1].get("tracking") == "plan":
-        keys += ["task_count"]
-        if not after[1].get("task_count"):
-            keys += ["direct_total"]
-    if any(before[1].get(k) != after[1].get(k) for k in keys):
+    if comparison_problem(before[1], after[1]):
         return None, "changed"
     return round(after[0] - before[0], 1), None
 

@@ -1,29 +1,28 @@
-import React, { useEffect, useRef } from 'react'
-import { marked } from 'marked'
-import DOMPurify from 'dompurify'
+import React, { useLayoutEffect, useRef, useState } from 'react'
 import Vditor from 'vditor'
 import 'vditor/dist/index.css'
 import { api } from '../api.js'
+import { editorRuntime } from '../lib/editorRuntime.js'
 
-export function KnowledgeArticle({ content }) {
-  return content.trim()
-    ? <div className="kb-article md" dangerouslySetInnerHTML={{
-      __html: DOMPurify.sanitize(marked.parse(content, { breaks: true }), { USE_PROFILES: { html: true } }),
-    }} />
-    : <p className="kb-article muted">这篇笔记还没有正文。</p>
-}
-
-export default function KnowledgeEditor({ content, mode, readValue, onReady, onChange, onUpload, onError }) {
+export default function KnowledgeEditor({ fallback: Fallback, content, mode, readValue, onReady, onChange, onUpload, onError }) {
   const host = useRef(null)
   const current = useRef({ content, onChange, onUpload, onError, onReady })
   current.current = { content, onChange, onUpload, onError, onReady }
 
-  useEffect(() => {
+  const [status, setStatus] = useState('loading')
+  useLayoutEffect(() => {
     let active = true
     let ready = false
-    const editor = new Vditor(host.current, {
+    let editor
+    const getValue = () => ready ? editor.getValue() : current.current.content
+
+    // Reading the latest props here preserves changes while scripts load.
+    const create = () => new Vditor(host.current, {
       cdn: '/vditor',
       lang: 'zh_CN',
+      // The local sprite is already loaded. Don't synchronously fetch it
+      // or insert another set of SVG symbols on every mode change.
+      icon: undefined,
       mode: mode === 'split' ? 'sv' : 'ir',
       height: 480,
       cache: { enable: false },
@@ -33,11 +32,13 @@ export default function KnowledgeEditor({ content, mode, readValue, onReady, onC
         'quote', 'link', 'code', 'inline-code', 'table', 'upload', 'undo', 'redo'],
       input: (value) => { if (active) current.current.onChange(value) },
       after: () => {
-        ready = true
-        if (active) {
-          current.current.onReady?.(editor.getValue())
-          if (!active) editor.destroy()
+        if (!active) {
+          editor.destroy()
+          return
         }
+        ready = true
+        setStatus('ready')
+        current.current.onReady?.(editor.getValue())
       },
       upload: {
         handler: async (files) => {
@@ -63,8 +64,16 @@ export default function KnowledgeEditor({ content, mode, readValue, onReady, onC
         },
       },
     })
-    const getValue = () => ready ? editor.getValue() : current.current.content
-    readValue.current = getValue
+
+    editorRuntime().then(ok => {
+      if (!active) return
+      if (!ok) {
+        setStatus('fallback')
+        return
+      }
+      editor = create()
+      readValue.current = getValue
+    })
     return () => {
       active = false
       if (readValue.current === getValue) readValue.current = null
@@ -72,5 +81,9 @@ export default function KnowledgeEditor({ content, mode, readValue, onReady, onC
     }
   }, [mode, readValue])
 
-  return <div className="kb-editor-shell" ref={host} />
+  if (status === 'fallback') return <Fallback content={content} onChange={onChange} />
+  return <>
+    {status === 'loading' && <p role="status">正在打开编辑器…</p>}
+    <div className="kb-editor-shell" ref={host} />
+  </>
 }

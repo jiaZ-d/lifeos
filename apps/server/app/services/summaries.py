@@ -22,7 +22,8 @@ def _public_entries(user_id, day):
 
 def _actions(user_id, day):
     return select(Action).where(
-        Action.user_id == user_id, Action.date == day, Action.status != ActionStatus.given_up
+        Action.user_id == user_id, Action.date == day,
+        Action.status.in_([ActionStatus.open, ActionStatus.done, ActionStatus.debt]),
     )
 
 
