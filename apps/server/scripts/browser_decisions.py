@@ -66,14 +66,16 @@ def exercise(page, base, screens):
     goal = "完成借阅报告初稿"
     page.get_by_label("目标名称").fill(goal)
     btn("添加目标").click()
-    btn("AI 拆解计划").click()
+    btn(f"「{goal}」的更多操作").click()
+    page.get_by_role("menuitem", name="AI 拆解计划").click()
     dialog = page.get_by_role("dialog")
     btn("使用本地模板").click()
     expect(btn("确认添加")).to_be_enabled()
     shot("preview-390")
     dialog.get_by_role("button", name="取消").click()
     expect(page.locator(".task-tree > .task-node")).to_have_count(0)
-    btn("AI 拆解计划").click()
+    btn(f"「{goal}」的更多操作").click()
+    page.get_by_role("menuitem", name="AI 拆解计划").click()
     btn("使用本地模板").click()
     page.get_by_label("选择第 2 项").uncheck()
     page.get_by_label("第 1 项标题").fill("整理一份借阅明细")
@@ -299,7 +301,7 @@ def portable_and_offline(page, base, screens):
         dialog.get_by_label("保存为").select_option(kind)
         dialog.get_by_label("关联目标").select_option(str(goal["id"]))
         if kind == "note":
-            dialog.get_by_label("笔记文件夹").select_option(str(folder["id"]))
+            dialog.get_by_label("笔记本").select_option(str(folder["id"]))
         else:
             dialog.get_by_label("预计分钟").fill("35")
         button(f"确认保存为{label}").click()

@@ -64,7 +64,11 @@ def isolated_server(root: Path):
             finally:
                 await engine.dispose()
 
-        thread = threading.Thread(target=lambda: asyncio.run(serve()), daemon=True)
+        # A cancelled Chrome fetch can reset a Windows proactor socket while
+        # it shuts down, leaving Server.wait_closed() waiting for its detach.
+        # This thread serves sockets only. Keep Playwright's subprocess loop unchanged.
+        loop_factory = asyncio.SelectorEventLoop if sys.platform == "win32" else None
+        thread = threading.Thread(target=lambda: asyncio.run(serve(), loop_factory=loop_factory), daemon=True)
         thread.start()
         try:
             deadline = time.monotonic() + 15
@@ -232,7 +236,7 @@ def run_flow(page: Page, base: str, root: Path):
             btn(f'近 {days} 天').click()
         expect(analysis.locator('.allocation-line', has_text='阅读计划')).to_contain_text('26 分钟')
     page.set_viewport_size({'width': 390, 'height': 844})
-    analysis.locator('summary').click()
+    analysis.locator('.execution-log > summary').click()
     btn('实际 26 分钟').click()
     page.get_by_label('实际用时（分钟）').fill('32')
     btn('保存用时').click()
@@ -309,8 +313,12 @@ def run_flow(page: Page, base: str, root: Path):
     expect(page.get_by_label('笔记标题')).to_have_value('本机修改')
     page.reload()
     expect(page.get_by_label('笔记标题')).to_have_value('本机修改')
-    page.once('dialog', lambda dialog: dialog.accept())
-    btn('保存笔记').click()
+    btn('核对版本').click()
+    compare = page.get_by_role('region', name='版本差异')
+    expect(compare).to_contain_text('另一窗口修改')
+    expect(compare).to_contain_text('本机修改')
+    btn('返回草稿').click()
+    btn('另存为新笔记').click()
     page.locator('.kb-article').wait_for()
     versions = titles()
     assert versions['另一窗口修改'] == original and versions['本机修改'] != original
@@ -425,7 +433,7 @@ def run_flow(page: Page, base: str, root: Path):
     page.reload()
     expect(page.locator('.action-item')).to_have_count(2)
     page.reload()
-    expect(page.get_by_text('自动排程 · 写作计划', exact=True)).to_have_count(2)
+    expect(page.locator('.action-copy .muted', has_text='写作计划 · 自动排程')).to_have_count(2)
     draft = page.locator('.action-item', has_text='初稿').locator('input')
     draft.click()
     expect(draft).to_be_checked()
@@ -442,7 +450,7 @@ def run_flow(page: Page, base: str, root: Path):
     btn('保存预算').click()
     expect(page.locator('.plan-budget summary')).to_contain_text('剩余 15 分钟')
     page.locator('.plan-budget summary').click()
-    btn('添加未排任务').click()
+    btn('从计划挑选').click()
     expect(page.get_by_role('dialog')).to_contain_text('1 项超出剩余预算')
     assert page.evaluate("document.documentElement.scrollWidth <= window.innerWidth + 1")
     page.get_by_text('剩余预算不足。', exact=False).wait_for()
@@ -605,7 +613,7 @@ def run_flow(page: Page, base: str, root: Path):
                                                                        str(dt.date.fromisoformat(today) - dt.timedelta(weeks=1))))
         conn.commit()
     nav('今日')
-    page.get_by_role('link', name='回顾周计划 →').click()
+    page.get_by_role('link', name='回顾上周 →').click()
     results = page.locator('.week-results')
     expect(results.locator('.week-errors')).to_contain_text('15 分钟')
     expect(results.locator('.week-errors')).to_contain_text('2 分钟')
@@ -621,7 +629,7 @@ def run_flow(page: Page, base: str, root: Path):
     print('PASS weekly plan review, time correction and next plan link')
 
     nav('统计')
-    page.get_by_role('link', name='月度与季度回顾 →').click()
+    page.get_by_role('link', name='月季回顾', exact=True).click()
     expect(page.locator('.period-select')).to_have_count(6)
     expect(page.locator('.period-detail')).to_contain_text('阅读量')
     btn('季度').click()

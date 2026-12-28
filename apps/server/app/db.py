@@ -14,6 +14,9 @@ engine = create_async_engine(
 
 @event.listens_for(engine.sync_engine, "connect")
 def _set_sqlite_pragma(dbapi_conn, _record):
+    # SQLite lower() only handles ASCII. Keep the palette's existing Unicode
+    # goal matching semantics while applying the result limit inside SQLite.
+    dbapi_conn.create_function("lifeos_lower", 1, str.lower, deterministic=True)
     cursor = dbapi_conn.cursor()
     cursor.execute("PRAGMA journal_mode=WAL")  # readers don't block writer
     cursor.execute("PRAGMA busy_timeout=30000")

@@ -87,7 +87,10 @@ async def test_knowledge_crud_flow(client):
     assert saved.status_code == 200 and saved.json()["updated_at"] != current["updated_at"]
 
     # cascade 1: delete the DOMAIN while folder+note still inside (FK-safe order)
-    assert (await client.delete(f"/api/knowledge/domains/{d['id']}", headers=h)).status_code == 200
+    path = f"/api/knowledge/domains/{d['id']}"
+    assert (await client.delete(path, headers=h)).status_code == 428
+    preview = (await client.post(path + "/delete-preview", headers=h)).raise_for_status().json()
+    assert (await client.delete(path, headers={**h, "X-LifeOS-Preview": preview["revision"]})).status_code == 200
     assert (await client.get(f"/api/knowledge/notes/{n['id']}", headers=h)).status_code == 404
 
     # cascade 2: delete a FOLDER with a note inside
@@ -95,7 +98,10 @@ async def test_knowledge_crud_flow(client):
     fe_id = fed[0]["id"]  # remaining "前端" domain
     f2 = (await client.post(f"/api/knowledge/domains/{fe_id}/folders", json={"name": "F2"}, headers=h)).json()
     n2 = (await client.post("/api/knowledge/notes", json={"folder_id": f2["id"], "title": "N2"}, headers=h)).json()
-    await client.delete(f"/api/knowledge/folders/{f2['id']}", headers=h)
+    path = f"/api/knowledge/folders/{f2['id']}"
+    assert (await client.delete(path, headers=h)).status_code == 428
+    preview = (await client.post(path + "/delete-preview", headers=h)).raise_for_status().json()
+    assert (await client.delete(path, headers={**h, "X-LifeOS-Preview": preview["revision"]})).status_code == 200
     assert (await client.get(f"/api/knowledge/notes/{n2['id']}", headers=h)).status_code == 404
 
 

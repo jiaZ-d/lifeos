@@ -4,58 +4,57 @@ import { api } from '../api.js'
 import { Icon } from './Icon.jsx'
 import { parseQuickInput } from '../lib/parse.js'
 import ActionEditor from './ActionEditor.jsx'
+import { NAV_ITEMS } from '../lib/navigation.js'
+import { DialogFrame, useReturnFocus } from './Modal.jsx'
 
-const NAV_ITEMS = [
-  ['/agenda', '待办安排', 'calendar'],
-  ['/', '今日', 'today'], ['/goals', '目标', 'goal'], ['/board', '看板', 'board'],
-  ['/records', '记录', 'records'], ['/knowledge', '知识库', 'knowledge'],
-  ['/timeline', '时间轴', 'timeline'], ['/stats', '统计', 'stats'],
-  ['/projections', '未来推演', 'projections'], ['/settings', '设置', 'settings'],
-]
+const SCOPES = { all: '全部', todos: '待办', goals: '目标', notes: '笔记', entries: '记录' }
+const EMPTY = { todos: [], goals: [], notes: [], entries: [] }
 
-// 全局命令面板（Ctrl+K）：导航 + 跨待办/目标/笔记的搜索 + 快捷新建待办。
 export function CommandPalette({ onClose }) {
+  useReturnFocus()
   const navigate = useNavigate()
-  const [query, setQuery] = useState('')
-  const [data, setData] = useState(null)
+  const [search, setSearch] = useState({ query: '', scope: 'all', pages: [] })
+  const { query, scope, pages } = search
+  const [response, setResponse] = useState(null)
   const [adding, setAdding] = useState(null)
   const [composing, setComposing] = useState(false)
   const [cursor, setCursor] = useState(0)
   const inputRef = useRef(null)
-  const immediate = useRef(false)
+  const listRef = useRef(null)
   const term = query.trim()
+  const all = scope === 'all'
+  const tooLong = Array.from(term).length > 120
+  const hint = tooLong && (scope === 'entries' || scope === 'notes') ? '搜索记录或笔记请使用 120 字以内的关键词。'
+    : !term && scope === 'entries' ? '输入关键词搜索公开记录。' : ''
 
   useEffect(() => {
-    if (!adding) inputRef.current?.focus()
-  }, [adding])
-
-  useEffect(() => {
-    if (composing) return
+    if (composing || hint) return
     const request = new AbortController()
     const { signal } = request
     const timer = setTimeout(async () => {
       try {
-        const result = await api.post('/api/search/quick', { q: term }, { signal })
-        if (!signal.aborted) setData({ ...result, term })
+        const result = await api.post('/api/search/quick', { q: term, scope, after: pages.at(-1) }, { signal })
+        if (!signal.aborted) setResponse({ ...result, search })
       } catch {
-        if (!signal.aborted) setData({ term, todos: [], goals: [], notes: [], entries: [], failed: true })
+        if (!signal.aborted) setResponse({ ...EMPTY, search, failed: true })
       }
-      if (!signal.aborted) setCursor(0)
-    }, term && !immediate.current ? 80 : 0)
+    }, term && search.debounce ? 80 : 0)
     return () => { request.abort(); clearTimeout(timer) }
-  }, [term, composing])
+  }, [search, composing, hint, term, scope, pages])
 
-  const loading = data?.term !== term
+  // Object identity also distinguishes A → B → A and retries of the same page.
+  const data = response?.search === search && !composing ? response : null
+  const loading = !hint && !data
   const items = useMemo(() => {
-    const query_ = query.trim()
-    const q = query_.toLowerCase()
     const result = []
-    for (const [to, label, icon] of NAV_ITEMS) {
-      if (!q || label.includes(query_) || to.includes(q)) {
-        result.push({ key: `nav-${to}`, icon, label, run: () => navigate(to) })
+    if (all) {
+      for (const [to, label, icon] of NAV_ITEMS) {
+        if (!term || label.includes(term) || to.includes(term.toLowerCase())) {
+          result.push({ key: `nav-${to}`, icon, label, run: () => navigate(to) })
+        }
       }
     }
-    if (loading) return result
+    if (!data) return result
     for (const t of data.todos) {
       result.push({
         key: 'todo-' + t.id, icon: 'check', label: '待办 · ' + t.title,
@@ -75,88 +74,125 @@ export function CommandPalette({ onClose }) {
       result.push({ key: 'entry-' + r.id, icon: 'records', label: '记录 · ' + (r.title || r.content?.slice(0, 32) || '无标题'),
         run: () => navigate('/records?entry=' + r.id) })
     }
-    if (term) {
+    if (all && term && !data.failed) {
       const parsed = parseQuickInput(term)
       result.push({ key: 'add-todo', icon: 'plus', label: '新建待办「' + (parsed.title || term) + '」',
         hint: '核对后添加', action: { ...parsed, title: parsed.title || term } })
     }
     return result
-  }, [query, term, data, loading, navigate])
+  }, [all, term, data, navigate])
 
   useEffect(() => {
-    inputRef.current?.parentElement.querySelector('[aria-selected="true"]')?.scrollIntoView({ block: 'nearest' })
-  }, [cursor, data])
+    listRef.current?.querySelector('[aria-selected="true"]')?.scrollIntoView({ block: 'nearest' })
+  }, [cursor, data, adding])
 
   if (adding) return <ActionEditor item={adding} today={data?.today} onClose={() => setAdding(null)}
     onSaved={item => { navigate('/agenda?action=' + item.id); onClose() }} />
 
   function choose(item) {
-    if (!item) return
+    if (!item || composing) return
     if (item.action) setAdding(item.action)
     else { item.run(); onClose() }
   }
 
-  const onKey = (event) => {
-    if (event.nativeEvent.isComposing) return
-    if (event.key === 'Escape') onClose()
-    else if (event.key === 'ArrowDown') {
-      event.preventDefault()
-      setCursor(c => Math.max(0, Math.min(c + 1, items.length - 1)))
-    } else if (event.key === 'ArrowUp') {
-      event.preventDefault()
-      setCursor((c) => Math.max(c - 1, 0))
-    } else if (event.key === 'Enter') {
-      event.preventDefault()
-      if (!loading) choose(items[cursor])
+  function change(patch) {
+    setCursor(0)
+    setSearch({ query, scope, pages: [], ...patch })
+    inputRef.current?.focus({ preventScroll: true })
+    if (listRef.current) listRef.current.scrollTop = 0
+  }
+
+  function turn(forward) {
+    if (forward ? data?.next : pages.length) {
+      change({ pages: forward ? [...pages, data.next] : pages.slice(0, -1) })
     }
   }
 
+  const onKey = (event) => {
+    if (composing || event.nativeEvent.isComposing || event.keyCode === 229) return
+    if (event.key === 'ArrowDown' || event.key === 'ArrowUp') {
+      event.preventDefault()
+      const step = event.key === 'ArrowDown' ? 1 : -1
+      setCursor(c => Math.max(0, Math.min(c + step, items.length - 1)))
+    } else if (event.key === 'Enter') {
+      event.preventDefault()
+      if (!loading) choose(items[cursor])
+    } else if (!all && (event.key === 'PageDown' || event.key === 'PageUp')) {
+      event.preventDefault()
+      turn(event.key === 'PageDown')
+    }
+  }
+
+  const paging = !all && (pages.length > 0 || data?.next)
+  const missing = data?.unavailable?.map(key => SCOPES[key]).join('、')
+  const status = composing ? '输入中…' : loading ? '正在检索…'
+    : hint || (data?.failed ? '' : !items.length ? '没有匹配的' + SCOPES[scope] : '')
+  const tips = tooLong ? '仅搜索待办和目标' : data?.more?.length ? '选择分类查看更多'
+    : !term && scope === 'todos' ? '今天的待办' : '↑↓ 选择 · Enter 打开 · Esc 关闭'
+
   return (
-    <div className="modal-overlay cmd-overlay"
-      onMouseDown={(event) => { if (event.target === event.currentTarget) onClose() }}>
-      <div className="cmd-panel" role="dialog" aria-modal="true" aria-label="命令面板"
-        onKeyDown={e => {
-          if (e.key === 'Escape' && e.target !== inputRef.current) onClose()
-          if (e.key === 'Tab') {
-            e.preventDefault()
-            const close = e.currentTarget.querySelector('.cmd-foot button')
-            if (e.target === inputRef.current) close?.focus()
-            else inputRef.current?.focus()
-          }
-        }}>
+    <DialogFrame onClose={onClose} command width={620} label="命令面板">
+      <div className="cmd-query">
+        <Icon name="search" />
         <input ref={inputRef} className="cmd-input" role="combobox" aria-autocomplete="list" aria-controls="command-results"
           aria-expanded="true" aria-activedescendant={items[cursor] ? 'cmd-' + items[cursor].key : undefined}
-          aria-label="全局搜索关键词" placeholder="搜索待办、目标、记录、笔记…"
+          aria-label="全局搜索关键词" placeholder="搜索待办、目标、笔记、记录…"
           onCompositionStart={() => setComposing(true)}
-          onCompositionEnd={() => { immediate.current = true; setComposing(false) }}
+          onCompositionEnd={event => {
+            setComposing(false)
+            change({ query: event.currentTarget.value })
+          }}
           value={query} onChange={event => {
-            // A committed phrase or paste is ready to search. Coalesce successive keystrokes only.
-            immediate.current = event.nativeEvent.inputType === 'insertFromPaste' || event.nativeEvent.data?.length > 1
-            setQuery(event.target.value)
-            setCursor(0)
+            const { inputType, data } = event.nativeEvent
+            const debounce = inputType !== 'insertFromPaste' && !(data?.length > 1)
+            change({ query: event.target.value, debounce })
           }} onKeyDown={onKey}
-          maxLength={256} />
-        <div id="command-results" className="cmd-list" role="listbox" aria-label="结果">
-          {items.map((item, index) => (
-            <button key={item.key} tabIndex={-1} id={'cmd-' + item.key} type="button" role="option" aria-selected={index === cursor}
-              className={`cmd-item ${index === cursor ? 'active' : ''}`}
-              onPointerMove={event => {
-                // Inserting a new result under a stationary pointer must not redirect Enter.
-                if (event.movementX || event.movementY) setCursor(index)
-              }}
-              onClick={() => choose(item)}>
-              <Icon name={item.icon} />
-              <span className="cmd-label">{item.label}</span>
-              {item.hint && <span className="muted">{item.hint}</span>}
-            </button>
-          ))}
-          {loading && <div className="cmd-empty muted" role="status">正在检索…</div>}
-        </div>
-        <div className="cmd-foot muted">
-          {data?.failed && !loading ? '部分内容暂时无法查询。' : '↑↓ 选择 · Enter 打开 · Esc 关闭'}
-          <button type="button" className="text-button" onClick={onClose}>关闭</button>
-        </div>
+          maxLength={256} autoComplete="off" />
+        {query && <button type="button" className="icon-button" aria-label="清空搜索" onClick={() => change({ query: '' })}>
+          <Icon name="close" />
+        </button>}
       </div>
-    </div>
+      <div className="cmd-scopes" role="group" aria-label="搜索范围">
+        {Object.entries(SCOPES).map(([key, label]) => (
+          <button type="button" key={key} aria-pressed={scope === key} className={scope === key ? 'active' : ''}
+            onClick={() => scope !== key ? change({ scope: key }) : inputRef.current?.focus()}>
+            {label}
+          </button>
+        ))}
+      </div>
+      <div ref={listRef} id="command-results" className="cmd-list" role="listbox" aria-label="结果" aria-busy={loading}>
+        {items.map((item, index) => (
+          <button key={item.key} tabIndex={-1} id={'cmd-' + item.key} type="button" role="option" aria-selected={index === cursor}
+            className={'cmd-item' + (index === cursor ? ' active' : '')}
+            onPointerMove={event => {
+              // A new result under a stationary pointer must not redirect Enter.
+              if (event.pointerType === 'mouse' && (event.movementX || event.movementY)) setCursor(index)
+            }}
+            onClick={() => choose(item)}>
+            <Icon name={item.icon} />
+            <span className="cmd-label">{item.label}</span>
+            {item.hint && <span className="muted">{item.hint}</span>}
+          </button>
+        ))}
+        {status && <div className="cmd-empty muted" role="status">{status}</div>}
+      </div>
+      <div className="cmd-foot muted">
+        {data?.failed ? <>
+          <span role="alert">{missing || '搜索'}暂不可用</span>
+          <button type="button" className="ghost" onClick={() => change({ pages })}>重试</button>
+        </> : paging ? <>
+          <button type="button" className="ghost" aria-label="上一页" disabled={!pages.length} onClick={() => turn(false)}>
+            <span className="page-word">上一页</span>
+            <span className="page-arrow"><Icon name="chevronLeft" /></span>
+          </button>
+          <span role="status">第 {pages.length + 1} 页</span>
+          <button type="button" className="ghost" aria-label="下一页" disabled={!data?.next} onClick={() => turn(true)}>
+            <span className="page-word">下一页</span>
+            <span className="page-arrow"><Icon name="chevronRight" /></span>
+          </button>
+        </> : <span>{tips}</span>}
+        <button type="button" className="text-button" onClick={onClose}>关闭</button>
+      </div>
+    </DialogFrame>
   )
 }

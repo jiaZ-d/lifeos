@@ -1,10 +1,11 @@
 import React from 'react'
 import { Link } from 'react-router-dom'
+import { gapText } from '../lib/format.js'
 
 function signals(g) {
   const list = []
   if (g.left != null && g.left <= 7) list.push(g.left < 0 ? '逾期 ' + -g.left + ' 天' : g.left ? g.left + ' 天后截止' : '今天截止')
-  if (g.gap < 0) list.push('落后 ' + -g.gap + ' 个百分点')
+  if (g.gap < 0) list.push(gapText(g.gap))
   if (g.stalled) list.push('连续 7 天未推进')
   if (g.delayed) list.push('有多次顺延的待办')
   return list.join(' · ')
@@ -36,8 +37,8 @@ export default function TodayFocus({ data, retry }) {
         {data.risk_count > data.focus.length && <small>还有 {data.risk_count - data.focus.length} 个目标需要关注。</small>}
       </>}
     <div className="focus-footer row">
-      <Link to="/stats?view=week" className="inline-link">回顾周计划 →</Link>
-      <Link to="/stats?view=long" className="inline-link">长期回顾 →</Link>
+      <Link to="/stats?view=week" className="inline-link">回顾上周 →</Link>
+      <Link to="/stats?view=long" className="inline-link">月季回顾 →</Link>
     </div>
   </section>
 }

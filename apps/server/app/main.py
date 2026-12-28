@@ -6,11 +6,9 @@ from pathlib import Path
 
 from fastapi import FastAPI
 from fastapi.middleware.cors import CORSMiddleware
-from fastapi.responses import JSONResponse
-from fastapi.responses import FileResponse
 
 from .db import init_db
-from .static_assets import PublicAssets
+from .static_assets import mount_frontend
 from .config import settings
 from .services import restore_files
 from .api import adjustments as adjustments_router
@@ -23,6 +21,7 @@ from .api import growth as growth_router
 from .api import inbox as inbox_router
 from .api import knowledge as knowledge_router
 from .api import llm as llm_router
+from .api import period_reports as period_reports_router
 from .api import plans as plans_router
 from .api import daily_plan as daily_plan_router
 from .api import continuity as continuity_router
@@ -57,7 +56,7 @@ async def lifespan(app: FastAPI):
             await scheduler
 
 
-app = FastAPI(title="LifeOS", version="2.7.0", lifespan=lifespan)
+app = FastAPI(title="LifeOS", version="2.11.0", lifespan=lifespan)
 
 app.add_middleware(
     CORSMiddleware,
@@ -65,6 +64,7 @@ app.add_middleware(
     allow_credentials=True,
     allow_methods=["*"],
     allow_headers=["*"],
+    expose_headers=["X-LifeOS-Entry-Id", "X-LifeOS-Entry-State", "X-LifeOS-Note-Id", "X-LifeOS-Created-At"],
 )
 
 for module in (
@@ -72,7 +72,7 @@ for module in (
     growth_router, exports_router, focus_router, tasks_router,
     plans_router, daily_plan_router, continuity_router, reviews_router,
     llm_router, projections_router, stats_router, timers_router,
-    timeline_router, inbox_router, knowledge_router, tokens_router,
+    timeline_router, period_reports_router, inbox_router, knowledge_router, tokens_router,
     mcp_server,
 ):
     module.router.register(app)
@@ -80,28 +80,12 @@ for module in (
 
 @app.get("/api/health")
 async def health():
-    return {"status": "ok", "app": "LifeOS", "version": "2.7.0"}
+    return {"status": "ok", "app": "LifeOS", "version": app.version}
 
 
-# Serve built frontend (single-port mode)
-# 页面入口与 sw.js：可以缓存，但每次使用前必须向服务器重新验证
-REVALIDATE = {"Cache-Control": "no-cache"}
-if DIST_DIR.exists():
-    app.mount("/assets", PublicAssets(directory=DIST_DIR / "assets"), name="assets")
-    if (DIST_DIR / "vditor").is_dir():
-        app.mount("/vditor", PublicAssets(directory=DIST_DIR / "vditor"), name="vditor")
-
-    @app.get("/{full_path:path}")
-    async def spa(full_path: str):
-        # 未知的 /api/* 路径返回 404 JSON，而不是把 SPA 壳喂给 API 调用方
-        if full_path == "api" or full_path.startswith("api/"):
-            return JSONResponse({"detail": "Not Found"}, status_code=404)
-        target = (DIST_DIR / full_path).resolve()
-        if full_path and target.is_relative_to(DIST_DIR.resolve()) and target.is_file():
-            # sw.js 每次都向服务器重新验证，浏览器才不会错过新版本
-            return FileResponse(target, headers=REVALIDATE if full_path == "sw.js" else None)
-        # 页面入口不带缓存头时浏览器会按启发式缓存，重新构建后可能继续打开旧页面
-        return FileResponse(DIST_DIR / "index.html", headers=REVALIDATE)
+# Register the browser fallback only after all API routes.
+if DIST_DIR.is_dir():
+    mount_frontend(app, DIST_DIR)
 
 
 if __name__ == "__main__":

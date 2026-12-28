@@ -1,14 +1,18 @@
 """Entries: six-category journal CRUD, privacy encryption, FTS5 search (M1a/M1b)."""
 from __future__ import annotations
 
+import asyncio
 import datetime as dt
+import io
 import json
 import re
 from pathlib import Path
 
+from cryptography.exceptions import InvalidTag
 from fastapi import Depends, File, Form, HTTPException, Query, Response, UploadFile, status
 from pydantic import BaseModel, Field
-from sqlalchemy import select, text, tuple_, update
+from sqlalchemy import delete, select, text, tuple_, update
+from sqlalchemy.dialects.sqlite import insert as sqlite_insert
 from sqlalchemy.exc import IntegrityError, OperationalError
 from sqlalchemy.ext.asyncio import AsyncSession
 
@@ -16,7 +20,7 @@ from ..route_group import RouteGroup
 from .. import schemas
 from ..auth import get_current_user
 from ..db import get_db
-from ..models import Entry, EntryCategory, Goal, PrivacySetting, User, version_timestamp
+from ..models import CaptureReceipt, Entry, EntryCategory, Goal, PrivacySetting, User, version_timestamp
 from .tasks import _owned
 from ..services import crypto, entry_index, storage
 
@@ -30,18 +34,20 @@ def _category_values(categories: list[str]) -> list[EntryCategory]:
 
 
 def _to_out(e) -> schemas.EntryOut:
+    # Even a legacy import with inconsistent plaintext fields must stay
+    # masked. Only the PIN-verified paths overlay the decrypted values.
     return schemas.EntryOut(
         id=e.id, goal_id=None if e.is_private else e.goal_id,
         categories=e.categories or [],
         primary_category=e.primary_category.value if e.primary_category else "",
-        title=e.title,
-        content=e.content,
-        mood=e.mood,
-        tags=e.tags,
+        title=None if e.is_private else e.title,
+        content=None if e.is_private else e.content,
+        mood=None if e.is_private else e.mood,
+        tags=None if e.is_private else e.tags,
         attachments=e.attachments,
         is_private=e.is_private,
         ai_allowed=e.ai_allowed,
-        extra_json=e.extra_json,
+        extra_json=None if e.is_private else e.extra_json,
         created_at=e.created_at,
         updated_at=e.updated_at,
     )
@@ -106,13 +112,28 @@ async def create_entry(
         await db.refresh(user)
         original = await db.scalar(select(Entry).where(
             Entry.user_id == user.id, Entry.request_id == body.request_id))
-        if original is None or original.is_private != body.is_private or original.goal_id != body.goal_id:
+        if original is None or original.is_private != body.is_private:
             raise HTTPException(409, "请求标识冲突，请核对记录")
         prior = (json.loads(crypto.decrypt_payload(dek, original.encrypted_blob)) if body.is_private
                  else {k: getattr(original, k) for k in submitted})
-        if prior != submitted or original.categories != body.categories or original.ai_allowed != body.ai_allowed:
-            raise HTTPException(409, "上次提交的内容已保存且与当前表单不同，请到列表核对后再编辑")
+        if (prior != submitted or original.goal_id != body.goal_id or original.categories != body.categories
+                or original.ai_allowed != body.ai_allowed):
+            # Public rows can be compared on demand. SQLite may reuse an ID
+            # between this conflict and that read, so include its creation time.
+            raise HTTPException(409, "上次提交的内容已保存且与当前表单不同，请到列表核对后再编辑",
+                                headers=None if body.is_private else {
+                                    "X-LifeOS-Entry-Id": str(original.id),
+                                    "X-LifeOS-Created-At": original.created_at.isoformat(),
+                                })
         return _to_out(original)
+    if body.request_id and not body.is_private:
+        # The INSERT above acquired the SQLite writer. Check before indexing or
+        # committing so an old window cannot recreate an explicitly deleted row.
+        used = await db.scalar(select(CaptureReceipt.kind).where(
+            CaptureReceipt.user_id == user.id, CaptureReceipt.request_id == body.request_id))
+        if used:
+            message = "上次保存的记录已删除，本次未写入。" if used == "entry-del" else "此提交编号已用于其他内容。"
+            raise HTTPException(409, message, headers={"X-LifeOS-Entry-State": "retired"})
     await entry_index.upsert(db, e.id, e)
     await db.commit()
     await db.refresh(e)
@@ -126,7 +147,8 @@ _ENTRY_COLUMNS = tuple(Entry.__table__.c[name] for name in schemas.EntryOut.mode
 
 @router.get("", response_model=list[schemas.EntryOut])
 async def list_entries(
-    entry_id: int | None = Query(default=None, gt=0),
+    entry_id: int | None = Query(default=None, gt=0, le=2**63 - 1),
+    entry_at: dt.datetime | None = None,
     category: EntryCategory | None = None,
     tag: str | None = None,
     start: dt.date | None = None,
@@ -144,6 +166,10 @@ async def list_entries(
     q = select(*_ENTRY_COLUMNS).where(Entry.user_id == user.id)
     if before is not None:
         q = q.where(tuple_(Entry.created_at, Entry.id) < (before, before_id))
+    if entry_at is not None:
+        if entry_id is None or entry_at.tzinfo:
+            raise HTTPException(422, "请提供记录编号和原始创建时间")
+        q = q.where(Entry.created_at == entry_at)
     if entry_id is not None:
         q = q.where(Entry.id == entry_id)
     if category:
@@ -270,6 +296,7 @@ async def search_entries(
 async def unlock_entry(
     entry_id: int,
     body: schemas.PinVerifyIn,
+    entry_at: dt.datetime | None = None,
     user: User = Depends(get_current_user),
     db: AsyncSession = Depends(get_db),
 ):
@@ -280,6 +307,8 @@ async def unlock_entry(
     ).scalar_one_or_none()
     if e is None:
         raise HTTPException(status.HTTP_404_NOT_FOUND, "Entry not found")
+    if entry_at is not None and entry_at != e.created_at:
+        raise HTTPException(412, "原记录已被替换，请重新打开列表。")
     if not e.is_private:
         return _to_out(e)
     keys = (
@@ -296,12 +325,25 @@ async def unlock_entry(
 
 # ---------- attachments (P0-1) ----------
 
+def _matches_upload(path: Path, incoming, dek: bytes | None) -> bool:
+    """Compare the original file with a replay without creating a plaintext copy on disk."""
+    source = path.open("rb") if dek is None else io.BytesIO(crypto.decrypt_payload(dek, path.read_text("ascii")))
+    with source:
+        incoming.seek(0)
+        while chunk := incoming.read(512 * 1024):
+            if source.read(len(chunk)) != chunk:
+                return False
+        return not source.read(1)
+
+
 @router.post("/{entry_id}/attachments")
 async def upload_attachment(
     entry_id: int,
     file: UploadFile = File(...),
     pin: str | None = Form(default=None),
     upload_id: str | None = Form(default=None, pattern=r"^[a-f0-9]{32}$"),
+    expected_updated_at: dt.datetime | None = Form(default=None),
+    match_submission: bool = Form(default=False),
     user: User = Depends(get_current_user),
     db: AsyncSession = Depends(get_db),
 ):
@@ -311,21 +353,42 @@ async def upload_attachment(
 
     from ..config import settings as cfg
 
+    def stale():
+        return HTTPException(409, "无法确认原记录的版本，附件未写入。请核对记录列表。",
+                             headers={"X-LifeOS-Entry-State": "stale"})
+
+    def check_version():
+        # The row number alone can be reused by SQLite. Older browser drafts
+        # can only prove ownership of a new record with their submission id.
+        if expected_updated_at is not None and expected_updated_at != e.updated_at:
+            raise stale()
+        if match_submission and (not upload_id or e.request_id != upload_id):
+            raise stale()
+
     e = (
         await db.execute(select(Entry).where(Entry.id == entry_id, Entry.user_id == user.id))
     ).scalar_one_or_none()
     if e is None:
-        raise HTTPException(status.HTTP_404_NOT_FOUND, "Entry not found")
+        raise HTTPException(404, "原记录已删除，附件未写入。", headers={"X-LifeOS-Entry-State": "stale"})
 
     if not file.filename or any(c in file.filename for c in "/\\:\x00"):
         raise HTTPException(400, "无效的附件名称")
-    encrypted = None
+    dek = None
     prefix = upload_id or _uuid.uuid4().hex
     stored_name = f"{prefix}_{file.filename}"
     rel_dir = Path(cfg.files_dir) / str(user.id) / str(entry_id)
-    rel_dir.mkdir(parents=True, exist_ok=True)
     out_path = rel_dir / stored_name
+    rel = f"{user.id}/{entry_id}/{stored_name}"
 
+    def previous_upload():
+        if upload_id:
+            return next((p for p in e.attachments or () if Path(p).name.startswith(prefix + "_")), None)
+
+    # A public draft can point to a reused, now private row number. Reject the
+    # wrong version before asking for a PIN, except for a possible lost receipt.
+    existing = previous_upload()
+    if not existing:
+        check_version()
     if e.is_private:
         keys = (
             await db.execute(text("SELECT * FROM user_keys WHERE user_id = :u"), {"u": user.id})
@@ -333,23 +396,42 @@ async def upload_attachment(
         if keys is None or not crypto.verify_pin(pin or "", keys["pin_verify_salt"], keys["pin_verify_hash"]):
             raise HTTPException(status.HTTP_401_UNAUTHORIZED, "Wrong PIN")
         dek = crypto.unwrap_dek(keys["wrapped_dek"], pin, keys["kek_salt"])
-        encrypted = _encrypt_bytes(dek, await file.read())
-    # Stage outside the SQLite write lock and recheck idempotency inside it.
+
+    async def replay(prior):
+        if prior is None:
+            return None
+        # Another choice can share the original name. Drop any SQLite lock
+        # before comparing the immutable file. This branch never writes a row.
+        await db.rollback()
+        try:
+            same = prior == rel and await asyncio.to_thread(_matches_upload, out_path, file.file, dek)
+        except (OSError, ValueError, InvalidTag):
+            raise HTTPException(409, "无法核对已保存的附件，请结束上传后检查原附件。") from None
+        if not same:
+            raise HTTPException(409, "所选文件与已保存的附件不同。请选择原文件，或结束上传后核对附件。")
+        return {"ok": True, "path": prior, "name": file.filename}
+
+    # A lost response is common on reload. Avoid writing another temporary
+    # copy, but recheck under the write lock for two concurrent requests.
+    if receipt := await replay(existing):
+        return receipt
+    rel_dir.mkdir(parents=True, exist_ok=True)
+    encrypted = _encrypt_bytes(dek, await file.read()) if dek is not None else None
     async with storage.staged_upload(file, rel_dir, encrypted=encrypted) as temp:
         locked = await db.execute(text("UPDATE entries SET id=id WHERE id=:id AND user_id=:uid"),
                                   {"id": entry_id, "uid": user.id})
         if not locked.rowcount:
-            raise HTTPException(404, "Entry not found")
+            raise stale()
         was_private = e.is_private
         await db.refresh(e)
         if was_private != e.is_private:
-            raise HTTPException(409, "记录的隐私状态已变化，请重试")
-        if upload_id:
-            prior = next((rel for rel in e.attachments or [] if Path(rel).name.startswith(prefix + "_")), None)
-            if prior:
-                return {"ok": True, "path": prior, "name": file.filename}
+            raise stale()
+        if receipt := await replay(previous_upload()):
+            return receipt
+        # The original upload may itself have bumped updated_at. Check its
+        # receipt first, then reject any new file on a changed target.
+        check_version()
         temp.replace(out_path)
-        rel = f"{user.id}/{entry_id}/{stored_name}"
         e.attachments = list(e.attachments or []) + [rel]
         await db.commit()
         return {"ok": True, "path": rel, "name": file.filename}
@@ -485,8 +567,9 @@ async def update_entry(
     e = (
         await db.execute(select(Entry).where(Entry.id == entry_id, Entry.user_id == user.id))
     ).scalar_one_or_none()
-    if e is None:
-        raise HTTPException(status.HTTP_404_NOT_FOUND, "Entry not found")
+    if e is None or (e.is_private and not pin and body.expected_updated_at
+                     and body.expected_updated_at != e.updated_at):
+        raise HTTPException(404, "原记录已删除。", headers={"X-LifeOS-Entry-State": "retired"})
 
     if body.goal_id is not None:
         if e.is_private:
@@ -526,6 +609,7 @@ async def update_entry(
 @router.delete("/{entry_id}")
 async def delete_entry(
     entry_id: int,
+    expected_updated_at: dt.datetime | None = None,
     user: User = Depends(get_current_user),
     db: AsyncSession = Depends(get_db),
 ):
@@ -534,8 +618,20 @@ async def delete_entry(
     ).scalar_one_or_none()
     if e is None:
         raise HTTPException(status.HTTP_404_NOT_FOUND, "Entry not found")
+    # Delete exactly the version the user confirmed. Only retire its submission
+    # and remove the search row after the conditional delete succeeds.
+    stmt = delete(Entry).where(
+        Entry.id == entry_id, Entry.user_id == user.id,
+        Entry.updated_at == (expected_updated_at or e.updated_at),
+    ).execution_options(synchronize_session=False)
+    if not (await db.execute(stmt)).rowcount:
+        raise HTTPException(409, "记录已有新版本，未删除。请核对列表后再操作。")
+    if not e.is_private and e.request_id and re.fullmatch(r"[a-f0-9]{32}", e.request_id):
+        # Retain only the submission number, never the deleted record or its ID.
+        await db.execute(sqlite_insert(CaptureReceipt).values(
+            user_id=user.id, request_id=e.request_id, kind="entry-del",
+        ).on_conflict_do_nothing(index_elements=["user_id", "request_id"]))
     await entry_index.ensure(db)
     await db.execute(text("DELETE FROM entries_fts WHERE rowid = :i"), {"i": entry_id})
-    await db.delete(e)
     await db.commit()
     return {"ok": True}

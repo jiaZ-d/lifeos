@@ -467,6 +467,7 @@ async def test_review_decisions_history_and_migration(acceptance_client, monkeyp
     await post(client, owner, f"/api/actions/{actions[0]['id']}/complete")
     reviewed = await post(client, owner, url + "/review")
     assert reviewed["history"][0]["action_status"] == "done"
+    assert reviewed["action_id"] == actions[0]["id"]
     assert reviewed["goal"]["progress"] == 0.4
     backup = await post(client, owner, "/api/stats/export")
     package = (await client.get("/api/stats/backups/" + backup["file"], headers=owner)).content
@@ -476,6 +477,10 @@ async def test_review_decisions_history_and_migration(acceptance_client, monkeyp
     copy = (await get(client, other, "/api/goals"))[0]
     migrated = await post(client, other, f"/api/goals/{copy['id']}/review")
     assert migrated["history"] == reviewed["history"]
+    assert migrated["action_id"] == (await get(client, other, "/api/actions"))[0]["id"]
+    assert migrated["action_id"] != reviewed["action_id"]
+    assert (await client.delete(f"/api/actions/{migrated['action_id']}", headers=other)).is_success
+    assert (await post(client, other, f"/api/goals/{copy['id']}/review"))["action_id"] is None
 
 
 async def test_habit_counts_days_and_reopen(acceptance_client):
@@ -510,6 +515,60 @@ async def test_entry_and_upload_retries(acceptance_client):
                    files={"file": ("retry.txt", b"only once")}, data={"upload_id": "b" * 32})
     rows = await get(client, owner, "/api/entries")
     assert len(rows) == 1 and len(rows[0]["attachments"]) == 1
+
+
+@pytest.mark.parametrize("private", [False, True])
+async def test_attachment_retry_needs_same_name_and_bytes(acceptance_client, private, monkeypatch):
+    from app.services import storage
+
+    client = acceptance_client
+    owner = await register(client, "file-compare")
+    fields = {"upload_id": "e" * 32}
+    if private:
+        fields["pin"] = "538124"
+        await post(client, owner, "/api/auth/pin/setup", json={"pin": fields["pin"]})
+    entry = await post(client, owner, "/api/entries", json={
+        "categories": ["work"], "title": "receipt", "is_private": private,
+        "pin": fields.get("pin"), "ai_allowed": False,
+    })
+    url = f"/api/entries/{entry['id']}/attachments"
+    fields["expected_updated_at"] = entry["updated_at"]
+    data = b"a" * (512 * 1024) + b"x"
+    original = await post(client, owner, url, data=fields, files={"file": ("memo.txt", data)})
+
+    def block_second_staging(*args, **kwargs):
+        pytest.fail("a known upload must not create a second temporary file")
+
+    monkeypatch.setattr(storage, "staged_upload", block_second_staging)
+    for filename, replacement in [("memo.txt", data[:-1] + b"y"), ("other.txt", data), ("memo.txt", data[:-1])]:
+        failed = await client.post(url, headers=owner, data=fields, files={"file": (filename, replacement)})
+        assert failed.status_code == 409 and "附件" in failed.json()["detail"]
+    retry = await post(client, owner, url, data=fields, files={"file": ("memo.txt", data)})
+    assert retry["path"] == original["path"]
+    assert (await get(client, owner, "/api/entries"))[0]["attachments"] == [original["path"]]
+    if private:
+        assert (await client.post(url, headers=owner, data={**fields, "pin": "123456"},
+                                  files={"file": ("memo.txt", data)})).status_code == 401
+        response = await client.post(url + "/0", headers=owner, json={"pin": fields["pin"]})
+    else:
+        response = await client.get(url + "/0", headers=owner)
+    assert response.status_code == 200 and response.content == data
+    assert not list(settings.files_dir.rglob(".upload-*.partial"))
+
+
+async def test_attachment_concurrent_writes_keep_one_original(acceptance_client):
+    client = acceptance_client
+    owner = await register(client, "file-race")
+    entry = await post(client, owner, "/api/entries", json={"categories": ["work"]})
+    url = f"/api/entries/{entry['id']}/attachments"
+    contents = [b"version one", b"version two"]
+    responses = await asyncio.gather(*(client.post(url, headers=owner, data={"upload_id": "a" * 32},
+                                                  files={"file": ("memo.txt", data)}) for data in contents))
+    assert sorted(r.status_code for r in responses) == [200, 409]
+    winner = next(body for body, r in zip(contents, responses) if r.is_success)
+    assert (await client.get(url + "/0", headers=owner)).content == winner
+    assert len((await get(client, owner, "/api/entries"))[0]["attachments"]) == 1
+    assert not list(settings.files_dir.rglob(".upload-*.partial"))
 
 
 async def test_rotation_retains_each_account(tmp_path, monkeypatch):

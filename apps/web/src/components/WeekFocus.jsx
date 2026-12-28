@@ -103,8 +103,10 @@ export default function WeekFocus({ focus, actions, day, onSaved, timer, busy, r
   return <section className="card weekly-focus" aria-label="本周成果">
     <div className="section-heading">
       <div className="focus-caption">
-        <span className="badge primary">{current?.result ? '本周已交付' : '本周成果'}</span>
-        <h2>{current?.outcome || '这周最想完成哪件事？'}</h2>
+        {current ? <>
+          <span className="badge primary">{current.result ? '本周已交付' : '本周成果'}</span>
+          <h2>{current.outcome}</h2>
+        </> : <><h2>本周成果</h2><p>这周最想完成哪件事？</p></>}
       </div>
       <div className="row">
         {current?.result
@@ -112,7 +114,7 @@ export default function WeekFocus({ focus, actions, day, onSaved, timer, busy, r
             <button className="text-button" onClick={() => setMode('reopen')}>重新打开成果</button></>
           : <>
             {current && <button className="text-button" onClick={() => setMode('result')}>确认本周成果</button>}
-            <button className={current && task ? 'ghost' : ''} onClick={() => setMode('step')}>
+            <button className={!current || task ? 'ghost' : ''} onClick={() => setMode('step')}>
               {!current ? '选定本周成果' : !task || done ? '选择下一步' : '调整重点'}
             </button>
           </>}

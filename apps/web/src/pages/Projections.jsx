@@ -148,10 +148,11 @@ export default function Projections() {
           <Check label="使用已授权的记录、健康摘要和目标" checked={form.use_personal_data}
             onChange={(e) => setForm({ ...form, use_personal_data: e.target.checked })} />
         </div>
+        <p className="muted" id="projection-scale">按当前状况为各项打分。1 分表示很不满意，10 分表示非常满意。默认 5 分，可逐项调整。</p>
         <div className="field-grid five">
           {Object.entries(DIMENSION_CN).map(([d, label]) => (
             <Field key={d} label={label}>
-              <select aria-label={`${label}自评`} value={form[d]}
+              <select aria-label={`${label}自评`} aria-describedby="projection-scale" value={form[d]}
                 onChange={(e) => setForm({ ...form, [d]: e.target.value })}>
                 {Array.from({ length: 10 }, (_, i) => i + 1).map((n) => <option key={n}>{n}</option>)}
               </select>

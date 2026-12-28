@@ -1,9 +1,10 @@
-"""Serve build-time gzip variants for public CSS and JavaScript only."""
+"""Serve the single-port frontend and precompressed public CSS and JavaScript."""
 import stat
 
 import anyio
 from starlette.datastructures import Headers
 from starlette.responses import FileResponse
+from starlette.routing import Match, Route
 from starlette.staticfiles import StaticFiles
 
 
@@ -54,3 +55,33 @@ class PublicAssets(StaticFiles):
             response = await super().get_response(path, scope)
         response.headers.add_vary_header("Accept-Encoding")
         return response
+
+
+class _PageRoute(Route):
+    # Even a partial GET match would turn unknown POSTs into HTTP 405 or
+    # shadow a real endpoint's Allow header. Leave the API namespace alone.
+    def matches(self, scope):
+        match, child = super().matches(scope)
+        if match != Match.NONE:
+            path = child["path_params"]["full_path"]
+            if path == "api" or path.startswith("api/"):
+                return Match.NONE, {}
+        return match, child
+
+
+def mount_frontend(app, directory):
+    root = directory.resolve()
+    app.mount("/assets", PublicAssets(directory=root / "assets"), name="assets")
+    if (root / "vditor").is_dir():
+        app.mount("/vditor", PublicAssets(directory=root / "vditor"), name="vditor")
+
+    async def page(request):
+        path = request.path_params["full_path"]
+        target = (root / path).resolve()
+        if not path or not target.is_relative_to(root) or not target.is_file():
+            target = root / "index.html"
+        # Always revalidate both the shell and the service worker after an upgrade.
+        headers = {"Cache-Control": "no-cache"} if target.name in ("index.html", "sw.js") else None
+        return FileResponse(target, headers=headers)
+
+    app.router.routes.append(_PageRoute("/{full_path:path}", page, methods=["GET"]))

@@ -12,7 +12,8 @@ from .progress import Progress
 async def focus(db, uid, today):
     progress = await Progress.load(db, uid)
     goals = await progress.goals(db, uid, today)
-    history = await reviews.recent_observations(db, uid, {g["id"]: g for g in goals}, today)
+    by_id = {g["id"]: g for g in goals}
+    history = await reviews.recent_observations(db, uid, by_id, today)
     delayed, scheduled = set(), set()
     rows = await db.execute(select(
         func.coalesce(Task.goal_id, Action.goal_id), Action.date, Action.status, Action.postpone_count
@@ -41,7 +42,10 @@ async def focus(db, uid, today):
     risks.sort(key=lambda g: (g["left"] is None or g["left"] > 0, g["gap"] or 0,
                               not g["delayed"], g["left"] if g["left"] is not None else 999999, g["id"]))
     intention = await week_intention(db, uid, today)
-    return {"active": active, "risk_count": len(risks), "focus": risks[:3], "intention": intention}
+    # Planning also accepts tasks without a goal. Reuse the loaded tree here;
+    # the preview checks existing bookings and available time when opened.
+    return {"active": active, "risk_count": len(risks), "focus": risks[:3], "intention": intention,
+            "has_plan_tasks": any(progress.actionable_tasks(by_id))}
 
 
 async def step_map(db, uid, row):

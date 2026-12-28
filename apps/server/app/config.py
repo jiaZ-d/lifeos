@@ -1,4 +1,5 @@
 """Application configuration (env-driven)."""
+import datetime as dt
 import json
 import shutil
 from pathlib import Path
@@ -8,6 +9,9 @@ from pydantic_settings import BaseSettings
 BASE_DIR = Path(__file__).resolve().parent.parent.parent  # apps/server
 DATA_DIR = BASE_DIR.parent / "data"  # lifeos/data
 CONFIG_DIR = BASE_DIR.parent / "config"  # lifeos/config (llm_config.json / server.json)
+
+
+SUMMARY_RECHECK_TIME = dt.time(1)
 
 
 class Settings(BaseSettings):
@@ -23,6 +27,14 @@ class Settings(BaseSettings):
     files_dir: Path = DATA_DIR / "files"
     daily_summary_hour: int = 21
     daily_summary_minute: int = 30
+
+    @property
+    def summary_time(self) -> dt.time:
+        return dt.time(self.daily_summary_hour, self.daily_summary_minute)
+
+    def summary_schedule(self) -> dict[str, str]:
+        return {"generate": self.summary_time.isoformat(timespec="minutes"),
+                "recheck": SUMMARY_RECHECK_TIME.isoformat(timespec="minutes")}
 
     model_config = {"env_prefix": "LIFEOS_", "env_file": ".env", "extra": "ignore"}
 

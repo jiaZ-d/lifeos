@@ -10,9 +10,15 @@ export function useNotePages(library, folder) {
     if (!library) return { notes: [], has_more: false }
     if (!folder) return { notes: library.notes, has_more: library.has_more }
     const notes = library.notes.filter(note => note.folder_id === folder.id)
-    return notes.length === folder.count
-      ? { notes, has_more: false }
-      : { notes: [], has_more: true, pending: true }
+    // These titles are already available and in the correct order. Keep them
+    // readable while checking the current first page, including any new arrivals.
+    if (notes.length === folder.count) return { notes, has_more: false }
+    // If every slot in the library page belongs to this book, that page
+    // already is the book's complete first page, including the last cursor.
+    if (library.has_more && notes.length && notes.length === library.notes.length) {
+      return { notes, has_more: true }
+    }
+    return { notes, has_more: true, pending: true, refreshing: true }
   }, [library, folder])
   const current = page?.source === source ? page : source
 
@@ -21,20 +27,28 @@ export function useNotePages(library, folder) {
     const controller = new AbortController()
     request.current = controller
     const query = new URLSearchParams()
-    if (folder) query.set('folder_id', folder.id)
-    const last = previous.notes.at(-1)
+    if (folder) {
+      query.set('folder_id', folder.id)
+      query.set('folder_created_at', folder.created_at)
+    }
+    // A partial list from /library is not a cursor. Even a retry must replace
+    // that list from the top, since notes may have moved in or out since then.
+    const retained = previous.refreshing ? [] : previous.notes
+    const last = retained.at(-1)
     if (last) {
       query.set('before', last.updated_at)
       query.set('before_id', last.id)
     }
-    setPage({ ...previous, source, pending: true, error: null })
+    if (!previous.pending) setPage({ ...previous, source, pending: true, error: null })
     try {
       const data = await api.get('/api/knowledge/notes?' + query, { signal: controller.signal })
       if (!controller.signal.aborted) {
-        setPage({ source, notes: [...previous.notes, ...data.notes], has_more: data.has_more })
+        setPage({ source, notes: retained.length ? [...retained, ...data.notes] : data.notes, has_more: data.has_more })
       }
     } catch (error) {
-      if (!controller.signal.aborted) setPage({ ...previous, source, pending: false, error: error.message })
+      if (controller.signal.aborted) return
+      if (error.status === 412) setPage({ source, stale: true, notes: [], has_more: false })
+      else setPage({ ...previous, source, pending: false, error: error.message })
     }
   }
 

@@ -1,10 +1,11 @@
 import React, { useEffect, useMemo, useState } from 'react'
 import { Link, useSearchParams } from 'react-router-dom'
 import { api } from '../api.js'
+import { useCompact } from '../lib/useCompact.js'
 import { newId } from '../lib/drafts.js'
 import WeeklyPlan from '../components/WeeklyPlan.jsx'
 import { GoalMaterials } from '../components/GoalLinks.jsx'
-import GoalReview, { gapText } from '../components/GoalReview.jsx'
+import GoalReview from '../components/GoalReview.jsx'
 import { Page } from '../components/Page.jsx'
 import { ConfirmModal, MenuItem, MoreMenu, PromptModal } from '../components/Modal.jsx'
 import { Icon } from '../components/Icon.jsx'
@@ -12,7 +13,7 @@ import DateInput from '../components/DateInput.jsx'
 import { Disclosure } from '../components/Disclosure.jsx'
 import { EmptyState, Loading, Notice } from '../components/Feedback.jsx'
 import { usePlanDialog } from '../components/PlanDialog.jsx'
-import { DIMENSION_CN, GRANULARITY_CN, MINUTES_OPTIONS, deadlineHint, formatDate } from '../lib/format.js'
+import { DIMENSION_CN, GRANULARITY_CN, MINUTES_OPTIONS, deadlineHint, formatDate, gapText } from '../lib/format.js'
 
 const EMPTY_GOAL = { title: '', dimension: 'growth', deadline: '', tracking: 'plan', target: '', unit: '' }
 const STATUS_BADGE = (status) => status === 'done' ? 'green' : status === 'doing' ? 'warn' : ''
@@ -22,6 +23,9 @@ export default function Goals() {
   const [goals, setGoals] = useState([])
   const [tasks, setTasks] = useState([])
   const [loading, setLoading] = useState(true)
+  const compact = useCompact()
+  const [creating, setCreating] = useState(false)
+  const showCreate = !compact || creating || (!loading && !goals.length)
   const [goalForm, setGoalForm] = useState(EMPTY_GOAL)
   const [notice, setNotice] = useState(null) // { text, error? }
   const [nextAction, setNextAction] = useState(null)
@@ -82,6 +86,7 @@ export default function Goals() {
         unit: goalForm.tracking === 'numeric' ? goalForm.unit.trim() : null, title: goalForm.title.trim(), deadline: goalForm.deadline || null,
       })
       setGoalForm(EMPTY_GOAL)
+      setCreating(false)
       if (goalForm.tracking === 'numeric') setReviewId(goal.id)
       else setNextAction({ id: goal.id, title: '', minutes: 0, requestId: newId() })
     })
@@ -92,13 +97,13 @@ export default function Goals() {
     if (!nextAction.title.trim()) return
     setAddingAction(true)
     try {
-      await api.post('/api/actions', {
+      const created = await api.post('/api/actions', {
         request_id: nextAction.requestId,
         goal_id: nextAction.id, title: nextAction.title.trim(), minutes: nextAction.minutes,
       })
-      await load()
-      setAddedGoal(nextAction.id)
+      setAddedGoal({ id: nextAction.id, action: created.id })
       setNextAction(null)
+      await load()
     } catch (error) {
       setNotice({ text: error.message, error: true })
     } finally {
@@ -202,11 +207,16 @@ export default function Goals() {
 
   return (
     <div className="goals-page">
-      <Page title="目标" desc="先安排今天能做的一步，再按需要拆解计划。" actions={
-        <>{plan.historyButton}<Link className="btn ghost" to="/board">查看看板</Link></>
+      <Page title="目标" desc={compact && goals.length ? null : '先安排今天能做的一步，再按需要拆解计划。'} actions={
+        <>
+          {compact && goals.length > 0 && <button type="button" aria-expanded={creating}
+            onClick={() => setCreating(value => !value)}>{creating ? '收起新建' : '新建目标'}</button>}
+          {plan.historyButton}
+          <Link className="btn ghost" to="/board">查看看板</Link>
+        </>
       }>
-      <form className="card row quick-add" onSubmit={addGoal}>
-        <input aria-label="目标名称" placeholder="想要实现什么？" value={goalForm.title} required maxLength={256}
+      {showCreate && <form className="card row quick-add" onSubmit={addGoal} onChange={() => setCreating(true)}>
+        <input autoFocus={compact && creating} aria-label="目标名称" placeholder="想要实现什么？" value={goalForm.title} required maxLength={256}
           onChange={(e) => setGoalForm({ ...goalForm, title: e.target.value })} />
         <select aria-label="目标领域" value={goalForm.dimension}
           onChange={(e) => setGoalForm({ ...goalForm, dimension: e.target.value })}>
@@ -227,8 +237,8 @@ export default function Goals() {
           maxLength={16} value={goalForm.unit} onChange={e => setGoalForm({ ...goalForm, unit: e.target.value })} />}
         <DateInput aria-label="截止日期（可空）" className="date-input" value={goalForm.deadline}
           onChange={(e) => setGoalForm({ ...goalForm, deadline: e.target.value })} />
-        <button disabled={loading}>添加目标</button>
-      </form>
+        <button disabled={loading || !goalForm.title.trim()}>添加目标</button>
+      </form>}
 
       {plan.dialog}
       <Notice notice={notice} />
@@ -242,7 +252,7 @@ export default function Goals() {
         setReviewId(id)
         scrollToGoal(id)
       }} />}
-      <div className="card goal-board">
+      {goals.length > 0 && <div className="card goal-board">
       {goals.map((g) => {
         const gKey = `g-${g.id}`
         const roots = rootsOf(g.id)
@@ -250,6 +260,14 @@ export default function Goals() {
         // 已完成的目标即使没有任务树也按 100% 显示
         const percent = Math.round((g.status === 'done' ? 1 : g.progress) * 100)
         const overdue = hint?.startsWith('已过期')
+        const Secondary = compact ? MenuItem : 'button'
+        const materials = <Secondary type="button" className="text-button" aria-expanded={materialsId === g.id}
+          onClick={() => setMaterialsId(materialsId === g.id ? null : g.id)}>
+          {materialsId === g.id ? '收起资料' : '关联资料'}
+        </Secondary>
+        const breakdown = g.status === 'active' && <Secondary type="button" className="text-button" onClick={() => plan.open(g, 'year')}>
+          <Icon name="sparkle" />AI 拆解计划
+        </Secondary>
         return (
           <div className={'goal-row' + (selectedId === g.id ? ' goal-selected' : '')} key={g.id} id={`goal-${g.id}`}>
             <div className="goal-head">
@@ -265,21 +283,21 @@ export default function Goals() {
                   : !g.task_count && <span className="badge">已完成 {g.direct_done ?? 0} / {g.direct_total ?? 0} 步</span>}
               </Disclosure>
               <div className="goal-actions">
-                <button type="button" className="text-button" aria-expanded={materialsId === g.id}
-                  onClick={() => setMaterialsId(materialsId === g.id ? null : g.id)}>
-                  {materialsId === g.id ? '收起资料' : '关联资料'}
-                </button>
+                {!compact && materials}
                 <button type="button" className="text-button" aria-expanded={reviewId === g.id}
                   onClick={() => setReviewId(reviewId === g.id ? null : g.id)}>
                   {reviewId === g.id ? '收起复盘' : '进度复盘'}
                 </button>
-                {g.status === 'active' && <>
-                  <button type="button" className="text-button" onClick={() => setNextAction({ id: g.id, title: '', minutes: 0, requestId: newId() })}>加到今日</button>
-                  <button type="button" className="text-button" onClick={() => plan.open(g, 'year')}>
-                    <Icon name="sparkle" />AI 拆解计划
-                  </button>
-                </>}
+                {g.status === 'active' && <button type="button" className={compact ? 'ghost' : 'text-button'}
+                  id={'goal-add-' + g.id} aria-expanded={nextAction?.id === g.id}
+                  onClick={e => {
+                    if (nextAction?.id === g.id) e.currentTarget.closest('.goal-row').querySelector('.action-form input')?.focus()
+                    else setNextAction({ id: g.id, title: '', minutes: 0, requestId: newId() })
+                  }}>加到今日</button>}
+                {!compact && breakdown}
                 <MoreMenu label={`「${g.title}」的更多操作`}>
+                  {compact && materials}
+                  {compact && breakdown}
                   <MenuItem onClick={() => setEditingGoal({ ...g, deadline: formatDate(g.deadline) })}>编辑目标</MenuItem>
                   {g.status === 'active' ? <>
                     <MenuItem onClick={() => pauseGoal(g)}>暂停目标</MenuItem>
@@ -321,7 +339,9 @@ export default function Goals() {
               <button disabled={addingAction || !nextAction.title.trim()}>加入今日</button>
               <button type="button" className="text-button" onClick={() => setNextAction(null)}>取消</button>
             </form>}
-            {addedGoal === g.id && <div className="notice" role="status">已添加到今日。 <Link to="/">查看待办 →</Link></div>}
+            {addedGoal?.id === g.id && <div className="notice" role="status">已添加到今日。
+              <Link data-return-focus={'goal-add-' + g.id} to={'/#today-action-' + addedGoal.action}>查看待办 →</Link>
+            </div>}
             {isOpen(gKey) && (
               <div className="task-tree">
                 {g.status === 'paused' && <p className="muted">已暂停自动排期。已安排的待办和历史记录仍会保留。</p>}
@@ -335,7 +355,7 @@ export default function Goals() {
           </div>
         )
       })}
-      </div>
+      </div>}
 
       {editingGoal && <PromptModal open title="编辑目标" confirm="保存目标" onSubmit={saveGoal} onClose={() => setEditingGoal(null)}>
         <label className="field">目标名称
@@ -352,7 +372,11 @@ export default function Goals() {
         </label>
       </PromptModal>}
       <ConfirmModal open={Boolean(confirm)} title={confirm?.title} body={confirm?.body}
-        confirm={confirm?.label || '删除'} danger={!confirm?.label} onConfirm={() => { const action = confirm.action; setConfirm(null); run(action) }}
+        confirm={confirm?.label || '删除'} danger={!confirm?.label}
+        onConfirm={async () => {
+          await run(confirm.action)
+          setConfirm(null)
+        }}
         onCancel={() => setConfirm(null)} />
       </Page>
     </div>
@@ -371,8 +395,9 @@ function WeeklyReview({ goals, week, onSelect, reload, initialOpen }) {
   return <details className="card review-week" open={initialOpen || undefined} onToggle={event => {
     if (event.target === event.currentTarget && event.currentTarget.open) setOpened(true)
   }}>
-    <summary>近 7 天回顾 · {gaps.length} 个目标落后 · 已采纳 {sum('accepted')} 项，完成 {sum('done')} 项</summary>
-    <p className="muted">按当前偏差排序，变化量与 7 天前的实际进度比较。已忽略 {sum('ignored')} 项建议。</p>
+    <summary>近 7 天回顾 · {gaps.length ? gaps.length + ' 个目标落后' : '暂无落后目标'}
+      {sum('accepted') > 0 && <span> · 已采纳 {sum('accepted')} 项，完成 {sum('done')} 项</span>}</summary>
+    <p className="muted">已忽略 {sum('ignored')} 项建议。按当前偏差排序，变化量与 7 天前的实际进度比较。</p>
     {sorted.map(g => {
       const past = week[g.id]
       const actual = Math.round(g.progress * 1000) / 10

@@ -111,6 +111,129 @@ if ($LASTEXITCODE -ne 0) { throw '前端构建失败' }
 
 记录本轮的测试目录、测试端口、通过或跳过的用例及验收限制。完成后先停止本轮启动的服务、关闭测试浏览器会话，再核对测试目录的绝对路径。验收材料需要保留时，将其留在本轮目录并记录保留范围。无需保留时，仅清理该轮专用目录及本轮创建的其他临时路径，范围包括测试库、SQLite 的 WAL/SHM 文件、附件、备份样本和浏览器测试资料。项目根目录的 `data/`、`config/` 以及其他轮次的资料应排除在清理范围外。
 
+## v2.11 接口与验收
+
+升级时同步更新浏览器资源和后端进程。没有新增表、索引、外部存储或后台任务。以下路径相对于 `/api`。
+
+| 请求 | 约定 |
+|---|---|
+| `GET /timeline?view=year&date=2024-02-29&limit=50` | 首次读取返回概览、相邻周期和第一批记录。`view` 也支持 `day`、`week`、`month`。`limit` 为 1 到 100，省略时保留旧版整期读取。日期最晚为 9998 年末。 |
+| 同一时间轴的其他窗口 | 跳首尾用 `edge=first` 或 `edge=last`。向后读传 `after_at`、`after_id`，向前读传 `before_at`、`before_id`。每次只选一组，均需 `limit`。使用返回游标 `next_cursor` 或 `previous_cursor` 的 `at`、`id` 原值，时间为本机时间，不附加时区。返回记录从早到晚排列，续页和首尾跳转省略全期信息。 |
+| 从原文返回 | 用 `around_at` 和 `around_id` 读取目标附近的有序窗口及最新全期概览。客户端同时核对时间和编号，目标消失时提示用户。 |
+| `GET /entries?entry_id=…&entry_at=…` 和 `POST /entries/unlock/{id}?entry_at=…` | 传入原始创建时间。原文不匹配时列表为空，解锁遇到替换时返回 412。PIN 只放在解锁请求体。 |
+| `GET /timeline/reports/{type}/{key}/sample` | 只读且不缓存。`week` 示例 `2024-W09`，`month` 示例 `2024-02`，`year` 示例 `2024`。响应有 `total_entries`、`category_counts`、`samples` 和 `revision`。每条摘录为主分类与最多 60 个字符的短文本，总计最多 40 条。 |
+| `POST /timeline/reports/local` | 请求体示例 `{"period_type":"year","period_key":"2024","compact":true}`。该端点始终在本机生成，不调用模型。旧进程没有这个端点时请求会失败，不会自动换到 AI 生成。 |
+| `POST /timeline/reports/generate` | 同上，可将核对时的 `revision` 作为 `expected_sample` 提交。若发送材料变化，返回 412 并暂停调用，需重新核对。不给此字段时按当前授权生成。`compact=true` 只返回统计和生成结果，默认保留完整 `facts.entries` 和 `facts.sample`。生成已有报告会返回预览，仍需用原有的写入版本和票据确认采用。 |
+| `GET /knowledge/notes` 和 `GET /knowledge/notes/{id}` | 笔记本分页可带 `folder_id` 和 `folder_created_at`。读取原文可带 `expected_updated_at`。目录或原文版本不符返回 412，刷新后再选。两项校验都保持旧调用方式可用。 |
+
+**隔离复跑**　先在根目录构建前端。下列脚本用临时数据、随机回环端口和合成账户，不需要现有服务或模型。浏览器测试用 Google Chrome 和 Playwright。运行环境与上方的隔离数据库测试相同。
+
+```powershell
+$python = (Resolve-Path 'apps/server/.venv/Scripts/python.exe').Path
+npm.cmd --prefix apps/web test
+npm.cmd --prefix apps/web run build
+& $python apps/server/scripts/browser_timeline.py
+& $python apps/server/scripts/browser_collections.py
+& $python apps/server/scripts/browser_reliability.py
+& $python apps/server/scripts/capability_audit.py --strict
+& $python apps/server/scripts/capability_audit.py --browser --strict
+& $python apps/server/scripts/timeline_performance.py --rows 10000 --length 4096 --repeats 5 --trace
+& $python apps/server/scripts/browser_latest.py --rows 10000 --repeats 3
+& $python apps/server/scripts/browser_performance.py --rows 10000 --repeats 5 --first-only
+& $python apps/server/scripts/browser_knowledge_performance.py --rows 10000 --length 4096 --repeats 5 --query-series
+& $python apps/server/scripts/knowledge_performance.py --rows 10000 --length 4096 --repeats 5 --trace
+```
+
+对照 v2.10 时，在独立的旧版构建副本里使用相同的测量脚本，仅 `timeline_performance.py` 和 `browser_latest.py` 加 `--legacy`。从首批 50 条已可见开始，前者核对末尾 50 个编号，后者核对最后 50 条标题和末条是否进入视口。两版都在临时服务中禁用模型，比较的是本机摘要。`--trace` 将 Python 分配峰值与耗时分开测量，未包含 SQLite 的原生缓存。
+
+**跨版验证**　`timeline_upgrade.py --previous <v2.10项目根目录>` 和 `knowledge_upgrade.py --previous <v2.9项目根目录>` 分别验证报告与笔记。传入受信任、已构建的旧版项目根目录。两个版本各自在独立进程中运行，仅传递本次合成数据、浏览器草稿及窗口标识，升级后重新登录。另见[验收数据与复跑边界](../../test-reports/LifeOS-v2.11-端到端验收.md)。
+
+## v2.10 接口与验收
+
+前后端一起升级后刷新页面。数据库表、索引与备份格式不变。本版对笔记本和领域的整组删除增加前置条件，旧页面和直接调用方需要升级。下表各路径均相对于 `/api/knowledge`。
+
+| 请求 | 使用方法 |
+|---|---|
+| `GET /library` 和 `GET /folders` | 目录包含领域和笔记本的 `created_at`。归档只取 `/folders`，每行含 `id`、`name`、`created_at`、`domain`。旧的 `/tree` 仍可使用。 |
+| `POST /search` | 正文中提交 `q`，可附 `folder_id` 和 `folder_created_at` 限定笔记本、`title_only` 只查标题。`limit` 默认和上限均为 40。把 `next_cursor` 中的三个字段合并到下页请求体。更改条件时丢弃游标。旧 `GET /search` 保持原形状。 |
+| `POST /domains/{id}/delete-preview` 和 `POST /folders/{id}/delete-preview` | 首次提交 `{}`。可附 `note_ids`、`folder_ids` 两个编号数组，各不超过 512 个，获得范围内的 `affected_notes`、`affected_folders`。响应含 `revision`、数量和最多三篇最近笔记。 |
+| 上述预览的分页请求 | 请求头 `X-LifeOS-Preview` 传回 `revision`。正文 `{"page":1}` 查看笔记，`{"page":1,"members":"folders"}` 查看领域下的笔记本及各自篇数。每页十项，返回 `members`、`page` 和 `pages`。同一版本覆盖所有页。 |
+| `DELETE /domains/{id}` 和 `DELETE /folders/{id}` | 即使为空也要带 `X-LifeOS-Preview`。本账户未携带版本返回 428，删除范围变化返回 409，不属于当前账户或已不存在返回 404。重新预览并由用户再次确认。响应丢失时先检查当前目录，避免自动重发删除。 |
+| 写入与移动 | 新建、修改和移动笔记，以及 `POST /api/inbox/confirm` 归档为笔记时可附 `expected_folder_created_at`。新建或移动笔记本、改名领域可附 `expected_domain_created_at`。移动笔记本也可附源笔记本创建时间及 `expected_source_id`。目标已替换时返回 412，保留输入并重新选择。 |
+
+展开有待整理内容的收件箱时准备归档面板。删除清单在点击删除时加载。对同一浏览器、同账户中可读取的其他窗口笔记草稿，仅在核对时使用关联编号。发现新的关联时暂停删除。确认保留草稿并删除目录后，草稿仍在原浏览器内。不同浏览器、其他设备以及未能写入浏览器存储的输入无法参与此项检查。
+
+在仓库根目录使用装有项目依赖和 Playwright 的 Python 运行。浏览器验收需先执行 `npm.cmd --prefix apps/web run build` 并安装本机 Chrome。所有命令使用临时账户、临时数据目录和随机本机端口。
+
+```powershell
+$python = Join-Path (Get-Location) 'apps\server\.venv\Scripts\python.exe'
+& $python apps/server/scripts/browser_collections.py
+& $python apps/server/scripts/browser_knowledge_performance.py --rows 400 --length 4096 --repeats 5
+& $python apps/server/scripts/browser_knowledge_performance.py --rows 10000 --length 4096 --repeats 5
+& $python apps/server/scripts/browser_knowledge_performance.py --rows 10000 --length 4096 --repeats 5 --query-series
+& $python apps/server/scripts/knowledge_performance.py --rows 10000 --length 160 --repeats 5
+& $python apps/server/scripts/knowledge_performance.py --rows 10000 --length 4096 --repeats 5 --trace
+& $python apps/server/scripts/knowledge_performance.py --rows 400 --length 131072 --repeats 5 --trace
+```
+
+对照 v2.9 时将相同的 `knowledge_performance.py` 及 `browser_knowledge_performance.py` 放入对应版本的 `apps/server/scripts`，运行时附加 `--legacy`。浏览器脚本会分别记录暂存、打开整理面板、笔记本可选、知识库首屏和检索的时间。单个笔记本同时记录首批可读标题和完整 50 条的时点。新版同时记录当前笔记本内检索、在已有结果上勾选「仅搜标题」的耗时，并检查每步对应的接口请求次数。`--query-series` 在同一页分别测试一次输入整段词、连续逐字输入和逐字后按回车。各预热一次后从首个输入事件开始计时，分开记录请求前等待、HTTP 往返、页面更新和两次动画帧回调。`--trace` 在计时后单独跟踪 Python 分配的内存。每个请求的峰值涵盖同一进程内的客户端和服务端，不含 SQLite 原生缓冲区或浏览器。详见[验收记录](../../test-reports/LifeOS-v2.10-端到端验收.md)。
+
+另可用 `knowledge_upgrade.py --previous` 指定一个可信的 v2.9 项目目录，前提是旧版和当前版都已构建前端。脚本分别启动两个版本的隔离服务，将旧版写入的合成数据库与草稿用于新版测试，检查目标关联、重复提交、旧删除调用和跨账户备份导入。不同端口之间仅传递合成草稿与窗口标识，登录凭据在各自实例中重新获取。旧版本源码与本机安装实例的用户数据均保持原样。
+
+## v2.9 接口与验收
+
+前后端一起升级后刷新页面。继续使用现有 SQLite、备份表和本机附件目录。下表记录 v2.9 的兼容行为。v2.10 起领域与笔记本的删除必须按上节先核对版本。
+
+| 调用 | 约定 |
+|---|---|
+| `POST /api/knowledge/notes` | 可提交 32 位小写十六进制 `request_id`。同一账户、同一编号、相同标题、正文、笔记本与关联目标返回同一笔记。响应含 `id`、`title`、`created_at`、`updated_at`。原件变化或被删除时返回 409。省略编号仍可主动新建多份内容相同的笔记。 |
+| `PUT /api/knowledge/notes/{id}` | 提交 `expected_updated_at`。若丢失保存回执，页面重新读取原笔记，确认同一原件且四个字段完全相同后才结束草稿。另存副本使用新的提交编号。 |
+| `POST /api/entries` 和新建笔记冲突 | 同一账户下，可核对的普通记录或笔记分别在 409 响应中提供 `X-LifeOS-Entry-Id` 或 `X-LifeOS-Note-Id`，并附 `X-LifeOS-Created-At`。正文不在冲突响应中返回。私密记录没有这个核对入口。 |
+| `DELETE /api/entries/{id}` 与 `DELETE /api/knowledge/notes/{id}` | 查询参数 `expected_updated_at` 携带列表中的版本。不同版本返回 409，页面保留输入并刷新列表。范围限单条删除，领域与笔记本的批量删除沿用原有确认流程。 |
+| `POST /api/entries/{id}/attachments` | 表单提交 `upload_id` 和正文回执的 `expected_updated_at`。没有时间的旧草稿传 `match_submission=true` 要求上传编号匹配原新建编号。已确认的同一文件可以重放成功回执。其他文件在暂存前和落盘前复查目标，无法确认时返回 404 或 409 和 `X-LifeOS-Entry-State: stale`。删除过的普通记录再次用原编号提交时返回 409 和 `X-LifeOS-Entry-State: retired`。 |
+| `POST /api/search/quick` | JSON 使用 `q`、`scope` 和可选 `after`。`all` 最多返回 8 条待办及目标、笔记、公开记录各 5 条。`todos`、`goals`、`notes`、`entries` 每页最多 12 条。省略 `scope` 保持旧版目标和记录检索行为。 |
+
+指定范围后，响应的 `more` 提示哪些分类还有结果，单类分页把 `next` 原样传为下一次的 `after`。变更关键词或分类后重新从首页查。`unavailable` 列出失败分类，其他分类的结果仍能使用。关键词放在请求体里。笔记和公开记录的关键词上限是 120 字，待办和目标是 256 字。空关键词可查看今日待办、目标和最近笔记。记录需要至少一个字。
+
+在仓库根目录构建前端，用装有 Playwright 的 Python 环境和本机 Chrome 运行。可选 `--screens` 保存合成账号的截图，`browser_search.py` 可用 `--output` 写出 JSON 明细。
+
+```powershell
+$python = Join-Path (Get-Location) 'apps\server\.venv\Scripts\python.exe'
+& $python apps/server/scripts/browser_continuity.py
+& $python apps/server/scripts/browser_search.py --rows 10000 --goals 2000 --repeats 5
+& $python apps/server/scripts/browser_editor_paint.py --rows 10000 --repeats 5 --fresh
+& $python apps/server/scripts/browser_editor_paint.py --rows 10000 --repeats 5 --all-notes
+& $python apps/server/scripts/capability_audit.py --strict --browser
+& $python apps/server/scripts/restart_smoke.py
+```
+
+`browser_continuity.py` 检查回执丢失、跨窗口转移、浏览器存储异常、编号复用、版本变化、误删拦截、分页、输入法、键盘遮挡与字号变化。Windows 上仅测试服务线程使用套接字选择器，避免浏览器取消请求后临时库无法释放。服务退出超时仍然算失败。使用 `--fresh` 时，每次进入知识库使用独立的 HTTP 缓存，编辑器正文显示耗时来自 Chrome Element Timing。使用 `--all-notes` 会先从最近 5 篇切到全部笔记的 50 行列表，打开第一篇，分别记录正文插入、两帧结束和文字可见三个时点。仅指定此参数时，多次访问沿用同一个浏览器缓存。
+
+检索脚本的 `responseBytes` 是浏览器解码后的响应体字节数，页面耗时从输入事件量到目标元素出现后再经过两次动画帧。详见[本轮验收](../../test-reports/LifeOS-v2.9-端到端验收.md)。
+
+## v2.8 接口与验收
+
+继续使用原有数据库和备份格式。前后端应一起升级，以便显示配置中的小结时间、计划入口和复盘关联的待办。
+
+| 接口 | 新增字段与行为 |
+|---|---|
+| `GET /api/today` 与 `GET /api/timeline?view=day` | `summary_schedule.generate` 为当日生成时刻，`recheck` 为次日补查时刻。两个字段均为服务所在电脑的本地时间，精确到分钟。 |
+| `GET /api/today/focus` | `has_plan_tasks` 包括未关联目标的可执行叶子任务。它只决定是否显示入口，已安排和超出预算的任务仍由预览接口处理。 |
+| `POST /api/goals/{goal_id}/review` | 当日已采纳且对应待办仍存在时，`action_id` 指向当前账户的待办。其他情况为空。 |
+| `POST /api/entries` 与附件上传 | 沿用原有请求标识，实现同一表单重试。正文只接收当前分类的专属字段，其他分类草稿留在客户端直到保存或放弃。 |
+| 普通记录的 409 冲突 | 同一账户重复使用已存普通记录的请求标识，但提交内容不同时，响应头 `X-LifeOS-Entry-Id` 提供已存编号。私密记录或隐私属性不一致时不提供。编辑冲突沿用原编号。用户点「核对版本」时才用 `GET /api/entries?entry_id=…` 读取已存内容。继续编辑后，`PUT` 仍校验核对时取得的 `expected_updated_at`。 |
+| 附件重试 | 同一个 `upload_id` 必须对应同名、同内容的附件。私密附件先验证 PIN。找不到原文件或内容不符返回 409，保留原件和正文。 |
+
+构建前端后，从仓库根目录运行。沿用上文的 Chrome 和 Playwright 环境。截图目录可省略。
+
+```powershell
+$python = Join-Path (Get-Location) 'apps\server\.venv\Scripts\python.exe'
+& $python apps/server/scripts/browser_ui.py
+& $python apps/server/scripts/browser_ui.py --screens .tmp-run/ui-review
+```
+
+`browser_ui.py` 启动隔离服务和触屏浏览器，检查六类草稿、对比度、响应丢失、并发修改、版本核对、附件失败和错选、私密内容、按需分包故障、浏览器返回、时间轴、弹窗、长标题和看板定位。13 个页面分别检查 16 种宽度。使用合成账号，禁用 Service Worker 并拦截外部浏览器请求。离线缓存和恢复另见 `browser_decisions.py` 与 `browser_workspaces.py`。运行结果见[本轮验收](../../test-reports/LifeOS-v2.8-端到端验收.md)。
+
 ## v2.7 接口与验收
 
 下列接口均要求当前账户认证。保留旧版无分页读取及表单上传。

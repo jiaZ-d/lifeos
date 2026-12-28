@@ -1,31 +1,43 @@
-import React, { useEffect, useState } from 'react'
-import { Link } from 'react-router-dom'
+import React, { useEffect, useLayoutEffect, useState } from 'react'
+import { Link, useLocation } from 'react-router-dom'
 import { api } from '../api.js'
 import ReservedStep from '../components/ReservedStep.jsx'
 import ActualTime from '../components/ActualTime.jsx'
 import WorkHistory from '../components/WorkHistory.jsx'
-import WaitingAction from '../components/WaitingAction.jsx'
+import WaitingAction, { WaitingDialog } from '../components/WaitingAction.jsx'
 import ActionEditor from '../components/ActionEditor.jsx'
 import { OfflineCapture } from '../components/LocalInbox.jsx'
 import QuickCapture from '../components/QuickCapture.jsx'
 import TodayFocus from '../components/TodayFocus.jsx'
-import TimeAdjustment from '../components/TimeAdjustment.jsx'
 import FocusTimer, { StartTimer } from '../components/FocusTimer.jsx'
 import WeekFocus from '../components/WeekFocus.jsx'
 import PlanBudget from '../components/PlanBudget.jsx'
 import { Page } from '../components/Page.jsx'
-import { ConfirmModal } from '../components/Modal.jsx'
+import { ConfirmModal, MenuItem, MoreMenu, Overlay, useReturnFocus } from '../components/Modal.jsx'
 import { Icon } from '../components/Icon.jsx'
 import { Markdown } from '../components/Markdown.jsx'
 import { Stat } from '../components/Stat.jsx'
 import { GrowthPicker } from '../components/GrowthPicker.jsx'
 import { Callout, EmptyState, Loading, Notice } from '../components/Feedback.jsx'
 import { Check } from '../components/Field.jsx'
-import { formatDateCN, summaryBody } from '../lib/format.js'
+import { formatDateCN, summaryBody, summarySchedule } from '../lib/format.js'
 import { RECURRENCE_CN } from '../lib/parse.js'
+import { useCompact } from '../lib/useCompact.js'
 
 export default function Today() {
+  const compact = useCompact()
+  const [planView, setPlanView] = useState(null)
+  const [waiting, setWaiting] = useState(null)
   const [data, setData] = useState(null)
+  const { hash } = useLocation()
+  const date = data?.date
+  const target = /^#today-action-([1-9]\d*)$/.exec(hash)?.[1]
+  useLayoutEffect(() => {
+    if (!date || !target) return
+    const row = document.getElementById(hash.slice(1))
+    row?.focus({ preventScroll: true })
+    row?.scrollIntoView({ block: 'center' })
+  }, [hash, date, target])
   const [growth, setGrowth] = useState(null)
   const [focus, setFocus] = useState(undefined)
   const [retry, setRetry] = useState(0)
@@ -177,21 +189,43 @@ export default function Today() {
   const progress = counts.total ? counts.done / counts.total * 100 : 0
   const isNewAccount = growth && growth.configured === false && growth.points === 0
 
+  const weeklyFocus = <WeekFocus day={data.date} focus={focus} actions={actions} timer={data.timer}
+    busy={busy} run={run} edit={edit} toggleAction={toggleAction} onSaved={intention => {
+      setFocus(current => ({ ...current, intention }))
+      initialLoad()
+    }} />
+  const canPlan = focus !== undefined && focus?.has_plan_tasks !== false
+  const historyIcon = compact && canPlan
+  const planTools = (
+    <div className="row today-controls">
+      {canPlan && <button type="button" disabled={busy} className={compact ? 'text-button' : 'ghost'}
+        onClick={() => setPlanView('add')}>从计划挑选</button>}
+      <button type="button" className={historyIcon ? 'icon-button' : 'text-button'}
+        aria-label="调整记录" title="调整记录" onClick={() => setPlanView('history')}>
+        {historyIcon ? <Icon name="history" /> : '调整记录'}
+      </button>
+    </div>
+  )
+
   return (
     <div className="today-page">
       <Page title="今日工作台" desc={formatDateCN(data.date)} actions={
         <>
-        <Link className="btn ghost" to="/agenda"><Icon name="calendar" />待办安排</Link>
-        <button type="button" className="ghost" onClick={askNotify}>
-          <Icon name="bell" />待办提醒
+        <Link className="btn ghost agenda-shortcut" to="/agenda"><Icon name="calendar" />待办安排</Link>
+        <button type="button" className="ghost" aria-label="待办提醒" title="待办提醒" onClick={askNotify}>
+          <Icon name="bell" />{!compact && '待办提醒'}
         </button>
         </>
       }>
       <Notice notice={notice} />
-      <WeekFocus day={data.date} focus={focus} actions={actions} timer={data.timer} busy={busy} run={run} edit={edit} toggleAction={toggleAction} onSaved={async intention => {
-        setFocus(current => ({ ...current, intention }))
-        initialLoad()
-      }} />
+      {target && !actions.some(a => String(a.id) === target) &&
+        <div className="notice" role="status" tabIndex={-1} id={hash.slice(1)}>
+          这条待办已不在今日列表中。<Link className="inline-link" to={'/agenda?action=' + target}>查看安排 →</Link>
+        </div>}
+      {focus?.intention && weeklyFocus}
+      {planView && <PlanningDialog data={data} reload={initialLoad} setNotice={setNotice}
+        view={planView} setView={setPlanView} edit={edit} />}
+      {waiting && <WaitingDialog item={waiting} today={data.date} close={() => setWaiting(null)} onSaved={refreshed} />}
 
       <section className="card summary" aria-label="今日进度">
         <Stat className="summary-main" label="今日完成" value={counts.done} total={counts.total}>
@@ -200,6 +234,12 @@ export default function Today() {
         <div className="stat-grid">
           <Stat label="已记录用时" value={counts.actual_minutes ?? '—'} unit="分钟" />
           <Stat label="待决定" value={debts.length} unit="条" />
+        </div>
+        <div className="today-budget">
+          {data.budget && <PlanBudget key={JSON.stringify([data.date, data.budget, actions.map(a => a.id)])}
+            budget={data.budget} recommendation={data.recommendation} busy={busy} run={run} />}
+          {firstOpenIndex >= 0 && <button type="button" disabled={busy} className="text-button"
+            onClick={() => setPlanView('preview')}>重新安排</button>}
         </div>
         {growth && growth.configured !== false && <div className="summary-aside growth-now">
           <div className="t">
@@ -232,17 +272,9 @@ export default function Today() {
       )}
 
       <div className="today-grid">
-        <section className="card">
-          <div className="section-heading">
-            <h2>待办</h2>
-            <div className="row today-controls">
-              <TimeAdjustment data={data} reload={initialLoad} setNotice={setNotice} busy={busy} edit={edit} />
-            </div>
-          </div>
+        <section className="card task-list" aria-label="今日待办">
           {data.timer && <FocusTimer timer={data.timer} busy={busy} reload={initialLoad} run={run} />}
-          {data.budget && <PlanBudget key={JSON.stringify([data.date, data.budget, actions.map(a => a.id)])}
-            budget={data.budget} recommendation={data.recommendation} busy={busy} run={run} />}
-          <QuickCapture reload={initialLoad} today={data.date} goals={focus?.active} busy={busy} run={run} />
+          <QuickCapture reload={initialLoad} today={data.date} goals={focus?.active} busy={busy} run={run} tools={planTools} />
           {due.length > 0 && <div className="panel-soft waiting-due">
             <strong>等待事项到期提醒 · {due.length} 条</strong>
             {due.slice(0, 3).map(entry => <div key={entry.id} className="row">
@@ -253,46 +285,11 @@ export default function Today() {
             <Link to="/agenda?scope=waiting">查看等待中 →</Link>
           </div>}
           {actions.map((action, index) => (
-            <div id={'today-action-' + action.id} className={`action-item ${action.status === 'done' ? 'done' : ''}`} key={action.id}>
-              <label className="action-check">
-                <input type="checkbox" checked={action.status === 'done'} disabled={busy || data.timer?.action_id === action.id}
-                  onChange={() => toggleAction(action)} />
-                <span className="action-copy">
-                  <span className="title">{action.title}</span>
-                  {action.reserve_date && <small className="resume-note">今天 {action.minutes} 分钟 · 明天预留 {action.reserve_minutes} 分钟</small>}
-                  {action.resume_note && action.status === 'open' && <small className="resume-note">接着做 · {action.resume_note}</small>}
-                  {action.session_only && action.task_id && <small className="muted">推进一次 · 任务需另行完成</small>}
-                  {action.postpone_count >= 2 && action.status === 'open' &&
-                    <small className="muted">已顺延 {action.postpone_count} 次，本轮自动顺延 {action.rollover_count} 次</small>}
-                  {(action.goal_title || planIds.includes(action.id)) && <span className="muted">
-                    {[planIds.includes(action.id) && '自动排程', action.goal_title].filter(Boolean).join(' · ')}
-                  </span>}
-                </span>
-              </label>
-              {!action.reserve_date && action.postpone_count >= 2 && action.status === 'open' &&
-                <button type="button" className="text-button" onClick={() => adjust(action)} disabled={busy}>调整这一步</button>}
-              {action.review_goal_id && <Link className="badge" to={`/goals?review=${action.review_goal_id}`}>来自复盘</Link>}
-              {action.recurrence && <span className="badge flame" title="完成后自动生成下一次"><Icon name="undo" size={12} />{RECURRENCE_CN[action.recurrence]}</span>}
-              {index === firstOpenIndex && <span className="badge primary">{chosen >= 0 ? '今日重点' : '下一步'}</span>}
-              {action.status === 'done'
-                ? <ActualTime action={action} disabled={busy} onSaved={initialLoad} />
-                : !action.reserve_date && action.minutes > 0 && <span className="muted">{action.minutes} 分钟</span>}
-              {action.status === 'open' && action.recorded_minutes > 0 &&
-                <WorkHistory action={action} onSaved={initialLoad} disabled={busy} />}
-              {action.status === 'open' && !data.timer && <StartTimer action={action} busy={busy} run={run} />}
-              {action.id === data.timer?.action_id && <span className="badge primary">专注中</span>}
-              {action.status === 'open' && <button type="button" className="icon-button" disabled={busy}
-                aria-label={'编辑待办 · ' + action.title} title="改标题、时长或日期" onClick={() => edit(action)}>
-                <Icon name="edit" />
-              </button>}
-              {action.status === 'open' && action.id !== data.timer?.action_id &&
-                <WaitingAction item={action} today={data.date} disabled={busy} onSaved={refreshed} />}
-              <button type="button" className="icon-button destructive" disabled={busy || action.id === data.timer?.action_id}
-                aria-label={`删除 ${action.title}`} title="删除待办"
-                onClick={() => setConfirm({ kind: 'delete', item: action })}>
-                <Icon name="trash" />
-              </button>
-            </div>
+            <TodayAction key={action.id} action={action} compact={compact} busy={busy} timer={data.timer}
+              priority={index === firstOpenIndex ? (chosen >= 0 ? '今日重点' : '下一步') : null}
+              planned={planIds.includes(action.id)} run={run} onSaved={initialLoad}
+              toggle={toggleAction} edit={edit} adjust={adjust} wait={setWaiting}
+              remove={item => setConfirm({ kind: 'delete', item })} />
           ))}
           {!actions.length && <EmptyState title="今天还没有待办。">
             <Link to="/goals">从一个目标开始 →</Link>
@@ -300,6 +297,7 @@ export default function Today() {
         </section>
 
         <div className="today-aside stack">
+          {!focus?.intention && weeklyFocus}
           <TodayFocus data={focus} retry={() => setRetry(n => n + 1)} />
           {isNewAccount && onboardingOpen && growth && (
             <details className="card onboarding-card">
@@ -343,7 +341,7 @@ export default function Today() {
             <Link to="/goals">查看目标偏差与行动建议 →</Link>
             {summary
               ? <Markdown content={summaryBody(summary)} />
-              : <p className="muted">每日 21:30 {autoReview ? '自动复盘' : '在本地生成小结'}，已有小结会保留。</p>}
+              : <p className="muted">{summarySchedule(data.summary_schedule)}</p>}
             </>}
           </section>
           {debts.length > 0 && <section className="card">
@@ -405,24 +403,109 @@ export default function Today() {
           ? `将彻底删除 ${selectedDebts.length} 条欠账（不计入已放弃统计），不可恢复。`
           : confirm?.item.title + (confirm?.kind === 'delete' && confirm.item.recorded_minutes ? '。分段用时和续做提示也会删除。' : '')}
         confirm={confirm?.kind === 'batch-debt' ? '删除' : giveup ? '放弃' : '删除'} danger busy={busy}
-        onConfirm={() => {
+        onConfirm={async () => {
           const current = confirm
-          setConfirm(null)
           if (current.kind === 'batch-debt') {
             const ids = [...selectedDebts]
             setSelectedDebts([])
-            run(async () => {
+            await run(async () => {
               const r = await api.post('/api/actions/batch-delete', { ids })
               return `已删除 ${r.deleted} 条欠账。`
             })
-            return
-          }
-          run(() => giveup
+          } else await run(() => giveup
             ? api.post(`/api/actions/${current.item.id}/debt/giveup`)
             : api.del(`/api/actions/${current.item.id}`))
+          setConfirm(null)
         }}
         onCancel={() => setConfirm(null)} />
       </Page>
     </div>
   )
+}
+
+// The editor and plan history are only needed after a planning action.
+// Keep the workspace and its drafts usable if a deployment interrupted loading.
+// Cache only the component, so subsequent opens skip the loading dialog.
+let loadedPanel
+function PlanningDialog(props) {
+  const [Panel, setPanel] = useState(() => loadedPanel)
+  useReturnFocus()
+  useEffect(() => {
+    if (Panel !== undefined) return
+    let active = true
+    import('../components/TimeAdjustment.jsx')
+      .then(module => {
+        loadedPanel = module.default
+        if (active) setPanel(() => module.default)
+      })
+      .catch(() => { if (active) setPanel(null) })
+    return () => { active = false }
+  }, [Panel])
+  if (Panel) return <Panel {...props} />
+  const close = () => props.setView(null)
+  return <Overlay onClose={close} labelledBy="plan-load-title">
+    <h2 className="modal-title" id="plan-load-title">{Panel === null ? '无法打开计划' : '正在打开计划…'}</h2>
+    {Panel === null && <p role="alert">请检查与本机服务的连接，刷新页面后重试。未提交任何更改。</p>}
+    <div className="modal-actions"><button className="ghost" onClick={close}>取消</button></div>
+  </Overlay>
+}
+
+function TodayAction({ action, compact, busy, timer, priority, planned, run, onSaved, toggle, edit, adjust, wait, remove }) {
+  const open = action.status === 'open'
+  const timing = timer?.action_id === action.id
+  const meta = [
+    open && !action.reserve_date && action.minutes > 0 && action.minutes + ' 分钟',
+    action.goal_title, planned && '自动排程',
+  ].filter(Boolean).join(' · ')
+  const canAdjust = open && !action.reserve_date && action.postpone_count >= 2
+
+  return <div id={'today-action-' + action.id} tabIndex={-1}
+    className={['action-item', !open && 'done', priority && 'next-action'].filter(Boolean).join(' ')}>
+    <div className="action-body">
+      <label className="action-check">
+        <input type="checkbox" checked={action.status === 'done'} disabled={busy || timing} onChange={() => toggle(action)} />
+        <span className="action-copy">
+          <span className="action-title">
+            {priority && <span className="badge primary">{priority}</span>}
+            <span className="title">{action.title}</span>
+          </span>
+          {meta && <span className="muted">{meta}</span>}
+          {action.reserve_date && <small className="resume-note">今天 {action.minutes} 分钟 · 明天预留 {action.reserve_minutes} 分钟</small>}
+          {action.resume_note && open && <small className="resume-note">接着做 · {action.resume_note}</small>}
+          {action.session_only && action.task_id && <small className="muted">推进一次 · 任务需另行完成</small>}
+          {action.postpone_count >= 2 && open &&
+            <small className="muted">已顺延 {action.postpone_count} 次，本轮自动顺延 {action.rollover_count} 次</small>}
+        </span>
+      </label>
+      {(canAdjust || action.review_goal_id || action.recurrence || (open && action.recorded_minutes > 0)) &&
+        <div className="action-details">
+          {canAdjust && <button type="button" className="text-button" onClick={() => adjust(action)} disabled={busy}>调整这一步</button>}
+          {action.review_goal_id && <Link className="badge" to={'/goals?review=' + action.review_goal_id}>来自复盘</Link>}
+          {action.recurrence && <span className="badge flame" title="完成后自动生成下一次">
+            <Icon name="undo" size={12} />{RECURRENCE_CN[action.recurrence]}</span>}
+          {open && action.recorded_minutes > 0 && <WorkHistory action={action} onSaved={onSaved} disabled={busy} />}
+        </div>}
+    </div>
+    <div className="action-tools">
+      {!open && <ActualTime action={action} disabled={busy} onSaved={onSaved} />}
+      {open && !timer && <StartTimer action={action} busy={busy} run={run} />}
+      {timing && <span className="badge primary">专注中</span>}
+      {compact ? <MoreMenu label={'「' + action.title + '」的更多操作'}>
+        {open && <MenuItem icon="edit" disabled={busy} onClick={() => edit(action)}>编辑待办</MenuItem>}
+        {open && !timing && <MenuItem icon="timeline" disabled={busy} onClick={() => wait(action)}>等待</MenuItem>}
+        <MenuItem icon="trash" danger disabled={busy || timing} onClick={() => remove(action)}>删除待办</MenuItem>
+      </MoreMenu> : <>
+        {open && <button type="button" className="icon-button" disabled={busy}
+          aria-label={'编辑待办 · ' + action.title} title="改标题、时长或日期" onClick={() => edit(action)}>
+          <Icon name="edit" />
+        </button>}
+        {open && !timing && <button type="button" className="text-button" aria-label={'等待 · ' + action.title}
+          disabled={busy} onClick={() => wait(action)}>等待</button>}
+        <button type="button" className="icon-button destructive" disabled={busy || timing}
+          aria-label={'删除 ' + action.title} title="删除待办" onClick={() => remove(action)}>
+          <Icon name="trash" />
+        </button>
+      </>}
+    </div>
+  </div>
 }

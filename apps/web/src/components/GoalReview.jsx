@@ -2,13 +2,8 @@ import React, { useEffect, useState } from 'react'
 import { Link } from 'react-router-dom'
 import { ReviewEvidence, ReviewScope } from './ReviewEvidence.jsx'
 import DateInput from './DateInput.jsx'
+import { gapText } from '../lib/format.js'
 import { api } from '../api.js'
-
-export function gapText(gap) {
-  if (gap == null) return '未设期限'
-  if (gap === 0) return '符合进度'
-  return `${gap < 0 ? '落后' : '领先'} ${Math.abs(gap)} 个百分点`
-}
 
 function FollowUp({ report }) {
   if (!report || (!report.items.length && !report.pending)) return null
@@ -140,7 +135,9 @@ export default function GoalReview({ goal, reload }) {
           <button className="ghost" disabled={busy}>更新进度</button>
         </form>}
         {data.decision === 'accepted'
-          ? <div role="status">今日已采纳建议。 <Link to="/">查看今日待办 →</Link></div>
+          ? <div role="status">今日已采纳建议。 {data.action_id
+            ? <Link to={'/#today-action-' + data.action_id}>查看今日待办 →</Link>
+            : '关联的待办已删除。'}</div>
           : data.decision === 'ignored' ? <span>今日已忽略建议。</span>
           : data.goal.progress >= 1 ? <span>已达到目标进度。</span>
           : goal.status === 'active' && <div className="form-stack">

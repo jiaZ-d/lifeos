@@ -166,7 +166,8 @@ def exercise(browser, url, root):
     expect(target).to_be_focused()
     assert abs(position(target) - y) <= 2, (position(target), y)
     page.wait_for_load_state("networkidle")
-    assert sum(path.startswith("/api/knowledge/search?") for path in requests) == 2, requests
+    assert requests.count("/api/knowledge/search") == 2, requests
+    assert not any(path.startswith("/api/knowledge/search?") for path in requests), requests
     for count in (120, 160, 200, 240):
         approach(matches)
         expect(notes).to_have_count(count)
@@ -237,6 +238,39 @@ def exercise(browser, url, root):
     assert requests.count("/vditor/dist/js/icons/ant.js") == 2, requests
     assert not errors, errors
     print("PASS missing typesetter falls back to Markdown, saves, and reopens in the full editor without reload")
+
+    # The typesetter may fail before React has even received the component.
+    # A single click must still make exactly one attempt and preserve fields
+    # typed while the editor module is in flight.
+    pending_editor = []
+    engine = "/vditor/dist/js/lute/lute.min.js"
+    before = requests.count(engine)
+    module = "**/assets/KnowledgeEditor-*.js"
+    # Keep the interception active while the one-shot script failure expires.
+    # Removing the final route would release the outstanding module request.
+    page.route(module, lambda route: pending_editor.append(route))
+    page.route("**" + engine, lambda route: route.abort(), times=1)
+    page.goto(url + "/knowledge")
+    notes.first.click()
+    expect(page.locator(".kb-article")).to_contain_text("脚本丢失时也能写作")
+    with page.expect_event("requestfailed", predicate=lambda req: req.url.endswith(engine)):
+        button("编辑笔记").click()
+    title.fill("编辑组件仍在加载")
+    expect(page.locator(f'script[src="{engine}"]')).to_have_count(0)
+    assert len(pending_editor) == 1
+    pending_editor[0].continue_()
+    page.unroute(module)
+    expect(plain).to_have_value(re.compile("脚本丢失时也能写作"))
+    expect(title).to_have_value("编辑组件仍在加载")
+    assert requests.count(engine) == before + 1, requests
+    button("保存笔记").click()
+    expect(page.locator(".kb-document-heading h2")).to_have_text("编辑组件仍在加载")
+    button("编辑笔记").click()
+    expect(editor).to_contain_text("脚本丢失时也能写作")
+    assert requests.count(engine) == before + 2 and not errors, (requests, errors)
+    button("放弃修改").click()
+    expect(page.locator(".kb-article")).to_contain_text("脚本丢失时也能写作")
+    print("PASS early typesetter failure before editor mount, one request per edit, input retained and retry works")
 
     # An unresolved or failed initial GET must not present editable fake defaults.
     pending = []

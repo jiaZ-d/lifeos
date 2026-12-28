@@ -22,7 +22,7 @@ function script(id, path) {
 
 // Start the small scripts alongside the editor module on an explicit edit.
 let tools
-export function prepareEditorTools() {
+function prepareEditorTools() {
   tools ??= Promise.all([
     script('vditorI18nScriptzh_CN', 'i18n/zh_CN.js'),
     script('lifeosEditorIcons', 'icons/ant.js'),
@@ -30,17 +30,23 @@ export function prepareEditorTools() {
   return tools
 }
 
-// Start the heavy typesetter once the host is mounted. Share in-flight loads
-// across mode changes. A failed script can be retried on the next edit.
+// Start only on an explicit edit, in parallel with the editor module.
+// A failed attempt must reach the first mount before becoming retryable.
 let runtime
-export function editorRuntime() {
+export function prepareEditorRuntime() {
   runtime ??= Promise.all([
     prepareEditorTools(),
     script('vditorLuteScript', 'lute/lute.min.js'),
-  ]).then(([toolsReady, luteReady]) => {
+  ])
+  return runtime
+}
+
+export async function editorRuntime() {
+  const attempt = prepareEditorRuntime()
+  const [toolsReady, luteReady] = await attempt
+  if (runtime === attempt) {
     if (!toolsReady) tools = null
     if (!toolsReady || !luteReady) runtime = null
-    return toolsReady && luteReady
-  })
-  return runtime
+  }
+  return toolsReady && luteReady
 }

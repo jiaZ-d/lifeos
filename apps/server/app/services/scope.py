@@ -9,7 +9,7 @@ All LLM context assembly must go through `ai_visible_entries`.
 """
 from __future__ import annotations
 
-from sqlalchemy import select
+from sqlalchemy import func, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from ..models import Entry, EntryCategory, PrivacySetting
@@ -44,15 +44,34 @@ async def ai_visible_entries(db: AsyncSession, user_id: int) -> list[Entry]:
     return await filter_ai_entries(db, user_id, entries)
 
 
-async def filter_ai_entries(db: AsyncSession, user_id: int, entries) -> list[Entry]:
+async def excluded_categories(db: AsyncSession, user_id: int) -> set[EntryCategory]:
     preferences = dict((await db.execute(
         select(PrivacySetting.category, PrivacySetting.ai_allowed).where(
             PrivacySetting.user_id == user_id, PrivacySetting.ai_allowed.is_not(None)
         )
     )).all())
+    return {category for category in EntryCategory
+            if not preferences.get(category, category not in DEFAULT_AI_EXCLUDED)}
+
+
+async def ai_entry_condition(db: AsyncSession, user_id: int):
+    """SQL counterpart of filter_ai_entries. Callers also constrain owner and time."""
+    visible = Entry.is_private.is_(False) & Entry.ai_allowed.is_(True)
+    excluded = await excluded_categories(db, user_id)
+    if not excluded:
+        return visible
+    # Most entries have just the primary category. Check every secondary
+    # category on other rows, including noncanonical JSON from old backups.
+    tags = func.json_each(Entry.categories).table_valued("value")
+    blocked = select(1).select_from(tags).where(tags.c.value.in_(excluded)).exists()
+    single = Entry.categories == func.json_array(Entry.primary_category)
+    return visible & Entry.primary_category.not_in(excluded) & (single | ~blocked)
+
+
+async def filter_ai_entries(db: AsyncSession, user_id: int, entries) -> list[Entry]:
+    excluded = await excluded_categories(db, user_id)
     return [
         entry for entry in entries
         if not entry.is_private and entry.ai_allowed
-        and all(preferences.get(category, category not in DEFAULT_AI_EXCLUDED)
-               for category in set(entry.categories or []) | {entry.primary_category.value})
+        and entry.primary_category not in excluded and excluded.isdisjoint(entry.categories or [])
     ]

@@ -1,4 +1,5 @@
 import React, { useEffect, useRef, useState } from 'react'
+import './Stats.css'
 import { Link, useSearchParams } from 'react-router-dom'
 import { api } from '../api.js'
 import { Page } from '../components/Page.jsx'
@@ -71,7 +72,7 @@ function Trend({ trend }) {
 
 export default function Stats() {
   const [params] = useSearchParams()
-  if (params.get('view') === 'long') return <Page title="长期回顾" desc="对照各期的目标进展和时间投入，选择今天能推进的一步。"
+  if (params.get('view') === 'long') return <Page title="月季回顾" desc="对照各期的目标进展和时间投入，选择今天能推进的一步。"
     actions={<Link className="inline-link" to="/stats">返回统计 →</Link>}>
     <LongTermReview />
   </Page>
@@ -81,7 +82,7 @@ export default function Stats() {
 
 function Weekly({ current, week }) {
   const [revision, setRevision] = useState(0)
-  return <Page title="每周回顾" desc="核对成果、投入和改期，再安排下一周。"
+  return <Page title="周回顾" desc="核对成果、投入和改期，再安排下一周。"
     actions={<Link className="inline-link" to="/stats">查看完整统计 →</Link>}>
     <WeekResults key={week || String(current)} week={week} current={current}
       revision={revision} onTimeChange={() => setRevision(n => n + 1)} />
@@ -122,7 +123,10 @@ function Overview({ current, week }) {
 
   return (
     <Page title="统计" desc="对照时间投入和目标进展，调整接下来的计划。"
-      actions={<Link className="btn" to="/stats?view=long">月度与季度回顾 →</Link>}>
+      actions={<>
+        <Link className="btn ghost" to="/stats?view=week&current=1">本周回顾</Link>
+        <Link className="btn ghost" to="/stats?view=long">月季回顾</Link>
+      </>}>
       <ExecutionReview revision={revision} onTimeChange={refresh} />
       {weekly}
       <ReviewImpact revision={revision} />

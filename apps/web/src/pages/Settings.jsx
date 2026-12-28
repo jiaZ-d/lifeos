@@ -1,4 +1,5 @@
 import React, { useEffect, useRef, useState } from 'react'
+import './Settings.css'
 import { useLocation, useOutletContext } from 'react-router-dom'
 import { api } from '../api.js'
 import { Page } from '../components/Page.jsx'

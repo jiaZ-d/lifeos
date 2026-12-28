@@ -1,0 +1,32 @@
+/* Keep the decision visible while a long selection or large text scrolls. */
+.modal-card:has(> .kb-delete-body) { display: flex; flex-direction: column; }
+.kb-delete-body {
+  min-height: 4rem; min-width: 0; overflow: auto; overscroll-behavior: contain;
+  display: grid; grid-template-columns: minmax(0, 1fr); gap: var(--space-3); overflow-wrap: anywhere;
+}
+.kb-delete-scope { padding: var(--space-3); border-radius: var(--radius-sm); background: var(--card-soft); }
+.kb-delete-scope strong { display: block; line-height: 1.45; }
+.kb-delete-scope p:last-child { margin-top: 4px; color: var(--danger-text); font-weight: 600; }
+.kb-delete-books button { display: block; max-width: 100%; white-space: normal; }
+.kb-delete-recent h3 { color: var(--muted); font-size: var(--text-sm); font-weight: 500; }
+.kb-delete-recent ul { list-style: none; padding: 0; margin: 0; }
+.kb-delete-recent li {
+  display: flex; gap: 0 var(--space-2); justify-content: space-between; align-items: baseline; flex-wrap: wrap;
+  padding-block: 6px; border-bottom: 1px solid var(--border);
+}
+.kb-delete-recent li span { min-width: 0; }
+.kb-delete-recent time { font-size: var(--text-xs); color: var(--muted); font-variant-numeric: tabular-nums; }
+.kb-delete-drafts { padding: var(--space-3); color: var(--warn); background: var(--warn-weak); border-radius: var(--radius-sm); }
+.kb-delete-body ~ .modal-actions { flex: none; }
+.kb-delete-body ~ .modal-actions button { max-width: 100%; white-space: normal; overflow-wrap: anywhere; }
+.kb-delete-heading, .kb-delete-pages {
+  display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 4px var(--space-2);
+}
+.kb-delete-pages { padding-bottom: var(--space-2); border-bottom: 1px solid var(--border); }
+.kb-delete-recent li strong {
+  margin-left: 6px; padding: 2px 5px; background: var(--warn-weak); color: var(--warn);
+  border-radius: var(--radius-xs); font-size: var(--text-xs); white-space: nowrap;
+}
+@media (pointer: coarse) and (min-height: 500px) {
+  .kb-delete-body button, .kb-delete-pages button, .kb-delete-body ~ .modal-actions button { min-height: 42px; }
+}

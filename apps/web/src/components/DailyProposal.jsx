@@ -70,7 +70,7 @@ export default function DailyProposal({ close, applied }) {
 
   return <Overlay width={640} labelledBy={id} onClose={() => !saving && close()}>
     <div className="section-heading">
-      <h2 id={id} className="modal-title">添加未排任务</h2>
+      <h2 id={id} className="modal-title">从计划挑选</h2>
       {draft && <span className="badge">{sourceLabel[draft.origin]}</span>}
     </div>
     {error && <div className="notice error" role="alert">{error}</div>}

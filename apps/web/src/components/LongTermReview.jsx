@@ -1,5 +1,6 @@
 import React, { useEffect, useState } from 'react'
 import { Link } from 'react-router-dom'
+import { gapText } from '../lib/format.js'
 import EstimateErrors from './EstimateErrors.jsx'
 import { api } from '../api.js'
 import { Segmented } from './Segmented.jsx'
@@ -32,7 +33,7 @@ function Advice({ today }) {
         {today.suggestions.map(g => <div key={g.id} className="advice-row">
           <Link className="inline-link" to={'/goals?review=' + g.id}>{g.title}</Link>
           <b>{g.minutes} 分钟</b>
-          <small className="muted">{g.gap < 0 && '落后 ' + -g.gap + ' 个百分点 · '}
+          <small className="muted">{g.gap < 0 && gapText(g.gap) + ' · '}
             {g.days ? '参考 ' + g.days + ' 天相近待办' : '按 15 分钟起步'}，受剩余时间限制</small>
         </div>)}
         <small>建议仅供参考，点击目标可复盘并手动安排。</small>

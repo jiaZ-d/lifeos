@@ -1,5 +1,6 @@
 import React, { useEffect, useState } from 'react'
 import { Link, useSearchParams } from 'react-router-dom'
+import { useViewChoice } from '../lib/usePagePosition.js'
 import { api } from '../api.js'
 import { GoalField } from '../components/GoalLinks.jsx'
 import { Page } from '../components/Page.jsx'
@@ -20,7 +21,7 @@ const PRIORITY_CN = { 1: '高优先', 3: '低优先' } // 2 是默认值，不�
 const EMPTY_FORM = { title: '', due: '', priority: 2, goal: null, parent: null }
 
 export default function Board() {
-  const [dimension, setDimension] = useState('week')
+  const [dimension, setDimension] = useViewChoice('dimension', 'week')
   const [board, setBoard] = useState(null)
   const [params, setParams] = useSearchParams()
   const filter = Number(params.get('goal')) || null
@@ -112,13 +113,13 @@ export default function Board() {
     }
   }
 
-  const removeCard = () => {
+  const removeCard = async () => {
     const card = deleting
-    setDeleting(null)
-    guard(async () => {
+    await guard(async () => {
       await api.del(`/api/tasks/${card.id}`)
       return '已删除。'
     })
+    setDeleting(null)
   }
 
   const plan = usePlanDialog({ reload: refresh, setNotice })
@@ -150,8 +151,17 @@ export default function Board() {
       {!board && <Loading label="正在加载看板…" />}
       {board?.dimension === dimension && (
         <div className="kanban">
+          {COLUMNS.some(([key]) => board.columns[key].length >= 3) &&
+            <div className="column-jumps" role="group" aria-label="定位看板列">
+              {COLUMNS.map(([key, label]) => <button key={key} type="button" className="text-button"
+                aria-controls={'column-' + key} onClick={() => {
+                  const column = document.getElementById('column-' + key)
+                  column.focus({ preventScroll: true })
+                  column.scrollIntoView({ block: 'start' })
+                }}>{label} <span>{board.columns[key].length}</span></button>)}
+            </div>}
           {COLUMNS.map(([key, label]) => (
-            <div className="col" key={key}>
+            <div className="col" key={key} id={'column-' + key} role="group" aria-label={label} tabIndex={-1}>
               <div className="kanban-col-head">{label}<span className="badge">{board.columns[key].length}</span></div>
               {board.columns[key].map((c) => {
                 // 目标层级的卡片全部由下层推导，不必逐张标注；

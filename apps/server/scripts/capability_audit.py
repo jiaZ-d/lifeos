@@ -266,16 +266,21 @@ def browser_checks(root):
             })
             page.route("**/api/entries/*/attachments",
                        lambda route: route.fulfill(status=503, json={"detail": "simulated failure"}), times=1)
-            save = page.get_by_role("button", name="保存", exact=True)
-            save.click()
+            writes = []
+            page.on("request", lambda req: writes.append(req.url) if req.method == "POST" and
+                    req.url.startswith(base + "/api/entries") else None)
+            page.get_by_role("button", name="保存", exact=True).click()
             page.get_by_text("simulated failure", exact=False).wait_for()
-            save.click()
+            expect(form).to_be_disabled()
+            page.get_by_role("button", name="重试上传附件", exact=True).click()
             expect(form).to_have_value("")
             headers = {"Authorization": "Bearer " + page.evaluate("localStorage.getItem('lifeos_token')")}
             response = page.request.get(base + "/api/entries", headers=headers)
             assert response.ok
             matches = [row for row in response.json() if row["content"] == "upload-retry"]
             return {"first_window_restored": restored, "entries_after_retry": len(matches),
+                    "body_writes": writes.count(base + "/api/entries"),
+                    "upload_attempts": sum(url.endswith("/attachments") for url in writes),
                     "attachments_per_entry": [len(row["attachments"] or []) for row in matches]}
         finally:
             browser.close()
@@ -286,7 +291,8 @@ def check_results(data):
     if "first_window_restored" in data:
         return {
             "window_draft": data["first_window_restored"] == "draft-A",
-            "attachment_retry": data["entries_after_retry"] == 1 and data["attachments_per_entry"] == [1],
+            "attachment_retry": (data["body_writes"] == 1 and data["upload_attempts"] == 2
+                                 and data["entries_after_retry"] == 1 and data["attachments_per_entry"] == [1]),
         }
     review = data["scheduled_review"]
     scope = data["monthly_scope"]

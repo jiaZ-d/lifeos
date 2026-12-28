@@ -9,7 +9,7 @@ from pathlib import Path
 from sqlalchemy import delete as sa_delete, select
 
 from .. import db as appdb
-from ..config import settings
+from ..config import SUMMARY_RECHECK_TIME, settings
 from ..models import LLMCache, User
 from . import backup_auto
 from .planning import AUTO_PLAN_TIME, plan_candidates, run_auto_plan
@@ -20,10 +20,10 @@ log = logging.getLogger("lifeos.scheduler")
 
 def due_jobs(now: dt.datetime, *, catch_up: bool = False) -> list[str]:
     schedule = {
-        "prev_summary": dt.time(1),
+        "prev_summary": SUMMARY_RECHECK_TIME,
         "auto_plan": AUTO_PLAN_TIME,
         "auto_backup": dt.time(2, 30),
-        "today_summary": dt.time(settings.daily_summary_hour, settings.daily_summary_minute),
+        "today_summary": settings.summary_time,
     }
     minute = now.time().replace(second=0, microsecond=0)
     return [job for job, at in schedule.items() if minute == at or (catch_up and minute > at)]

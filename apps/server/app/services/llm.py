@@ -431,15 +431,18 @@ def local_period_report(label: str, facts: dict) -> str:
         parts.append(f"其中 {facts['recorded_actions']} 项已记录实际用时，合计 {facts['actual_minutes']} 分钟。")
     grouped: dict[str, list[str]] = {}
     for category, title in facts.get("entries") or []:
-        grouped.setdefault(CATEGORY_CN.get(category, category), []).append(title)
+        grouped.setdefault(category, []).append(title)
     if grouped:
+        counts = facts.get("category_counts") or {}
         parts += ["", "**各分类记录**", ""]
-        parts += [f"- {name}：{len(titles)} 条" for name, titles in grouped.items()]
+        for key, titles in grouped.items():
+            parts.append(f"- {CATEGORY_CN.get(key, key)}：{counts.get(key, len(titles))} 条")
         parts += ["", "**记录摘录**", ""]
-        for name, titles in grouped.items():
+        for key, titles in grouped.items():
             shown = "；".join(titles[:4])
-            more = f" 等 {len(titles)} 条" if len(titles) > 4 else ""
-            parts.append(f"- {name}：{shown}{more}")
+            count = counts.get(key, len(titles))
+            more = f" 等 {count} 条" if count > 4 else ""
+            parts.append(f"- {CATEGORY_CN.get(key, key)}：{shown}{more}")
     else:
         parts += ["", "本次没有获准汇总的记录，已保留原有隐私设置。" if total else "这段时期还没有可汇总的记录。"]
     return "\n".join(parts)

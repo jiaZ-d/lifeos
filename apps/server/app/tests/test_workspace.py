@@ -4,8 +4,9 @@ import datetime as dt
 from sqlalchemy import select
 
 from app import db as database
+from app.config import settings
 from app.models import Action, GoalSnapshot
-from app.services import weekly
+from app.services import scheduler, weekly
 from .acceptance import acceptance_client, get, post, register
 
 
@@ -46,9 +47,37 @@ async def test_link_private_and_other_account_guards(acceptance_client):
     assert await get(client, other, f"/api/entries?entry_id={entry['id']}") == []
     conflict = await client.post("/api/entries", headers=auth, json={**form, "goal_id": None})
     assert conflict.status_code == 409
+    assert conflict.headers["X-LifeOS-Entry-Id"] == str(entry["id"])
     assert [m["title"] for m in (await get(client, auth, url))["items"]] == ["Journal"]
     assert (await client.put(f"/api/entries/{entry['id']}", headers=auth, json={"goal_id": None})).is_success
     assert not (await get(client, auth, url))["items"]
+
+
+async def test_entry_conflict_references_only_the_owners_public_version(acceptance_client):
+    client = acceptance_client
+    me = await register(client, "draft-author")
+    other = await register(client, "draft-other")
+    url = "/api/entries"
+    key = "X-LifeOS-Entry-Id"
+    form = {"content": "First draft", "categories": ["work"], "request_id": "c" * 32}
+    first = await post(client, me, url, json=form)
+    assert (await post(client, me, url, json=form))["id"] == first["id"]
+    second = await post(client, other, url, json=form)
+    assert second["id"] != first["id"]
+    for auth, entry in [(me, first), (other, second)]:
+        r = await client.post(url, headers=auth, json={**form, "content": "Changed"})
+        assert r.status_code == 409 and r.headers[key] == str(entry["id"])
+        assert "First draft" not in r.text and "Changed" not in r.text
+        assert (await get(client, auth, url))[0]["content"] == "First draft"
+    assert not await get(client, other, url + "?entry_id=" + str(first["id"]))
+
+    private = {**form, "pin": "753691", "is_private": True, "ai_allowed": False, "request_id": "d" * 32}
+    await post(client, me, "/api/auth/pin/setup", json={"pin": private["pin"]})
+    await post(client, me, url, json=private)
+    for attempt in [{**private, "content": "New secret"}, {**form, "request_id": private["request_id"]}]:
+        r = await client.post(url, headers=me, json=attempt)
+        assert r.status_code == 409 and key not in r.headers
+        assert "First draft" not in r.text and "New secret" not in r.text
 
 
 async def test_materials_backup_remap_delete_and_pagination(acceptance_client):
@@ -111,6 +140,42 @@ async def test_focus_current_owner_active_risk_order_and_no_writes(acceptance_cl
     assert (await get(client, other, "/api/today/focus"))["active"] == []
     async with database.SessionLocal() as db:
         assert not (await db.scalars(select(GoalSnapshot))).all()
+
+
+async def test_plan_picker_uses_the_same_eligible_tasks_as_planning(acceptance_client):
+    client = acceptance_client
+    owner = await register(client, "picker")
+    other = await register(client, "other-picker")
+    goal = await post(client, owner, "/api/goals", json={"title": "Independent project"})
+    focus = "/api/today/focus"
+    assert not (await get(client, owner, focus))["has_plan_tasks"]
+    await post(client, owner, "/api/tasks", json={
+        "title": "Linked", "granularity": "week", "goal_id": goal["id"],
+    })
+    assert (await get(client, owner, focus))["has_plan_tasks"]
+    assert (await client.put(f"/api/goals/{goal['id']}", headers=owner, json={"status": "paused"})).is_success
+    assert not (await get(client, owner, focus))["has_plan_tasks"]
+    loose = await post(client, owner, "/api/tasks", json={"title": "Standalone", "granularity": "week"})
+    data = await get(client, owner, focus)
+    assert data["has_plan_tasks"] and not data["active"]
+    assert not (await get(client, other, focus))["has_plan_tasks"]
+    assert (await client.put(f"/api/tasks/{loose['id']}", headers=owner, json={"status": "done"})).is_success
+    assert not (await get(client, owner, focus))["has_plan_tasks"]
+
+
+async def test_summary_schedule_in_both_views_follows_the_scheduler(acceptance_client, monkeypatch):
+    client = acceptance_client
+    owner = await register(client, "summary-times")
+    monkeypatch.setattr(settings, "daily_summary_hour", 8)
+    monkeypatch.setattr(settings, "daily_summary_minute", 5)
+    expected = {"generate": "08:05", "recheck": "01:00"}
+    assert (await get(client, owner, "/api/today"))["summary_schedule"] == expected
+    assert (await get(client, owner, "/api/timeline?view=day"))["summary_schedule"] == expected
+    day = dt.date.today()
+    for key, job in (("generate", "today_summary"), ("recheck", "prev_summary")):
+        moment = dt.datetime.combine(day, dt.time.fromisoformat(expected[key]))
+        assert job in scheduler.due_jobs(moment)
+        assert job not in scheduler.due_jobs(moment - dt.timedelta(minutes=1))
 
 
 async def test_weekly_observation_keeps_original_week_and_paired_errors(acceptance_client):

@@ -15,6 +15,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from ..route_group import RouteGroup
 from ..auth import get_current_user
+from ..config import settings
 from ..db import get_db
 from ..services import effort, plan_receipts, timers, workspace
 from ..services.progress import Progress, goal_list
@@ -455,9 +456,13 @@ def action_text_match(term):
     return func.instr(func.lower(Action.title), term.lower()) > 0
 
 
+def action_search_rank(today):
+    return Action.status == ActionStatus.open, func.abs(func.julianday(Action.date) - func.julianday(today))
+
+
 def action_search_order(today):
-    return ((Action.status == ActionStatus.open).desc(),
-            func.abs(func.julianday(Action.date) - func.julianday(today)), Action.id.desc())
+    opened, distance = action_search_rank(today)
+    return opened.desc(), distance, Action.id.desc()
 
 
 @router.get("/actions/browse")
@@ -829,6 +834,7 @@ async def today(
     return {
         "date": today_d.isoformat(),
         "actions": [display_action(a) for a in active_actions],
+        "summary_schedule": settings.summary_schedule(),
         "timer": await timers.describe(db, user.id),
         "debts": [display_action(a) for a in debts],
         "waiting_due": [display_action(a) for a in waiting_due],

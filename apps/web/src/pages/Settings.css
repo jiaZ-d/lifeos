@@ -1,0 +1,75 @@
+/* 设置：整块一张卡片，左侧页签栏内嵌其中（与内容面板共享边框，天然对齐） */
+.settings-layout {
+  display: grid; grid-template-columns: 184px minmax(0, 1fr); align-items: stretch;
+  border: 1px solid var(--border); border-radius: var(--radius-lg);
+  background: var(--card); box-shadow: var(--shadow-sm); overflow: hidden;
+}
+.settings-nav {
+  display: grid; gap: 2px; align-content: start;
+  padding: var(--space-5) 0;
+  background: var(--card-soft); border-right: 1px solid var(--border);
+}
+.settings-nav button {
+  white-space: normal; overflow-wrap: anywhere; min-width: 0;
+  display: flex; align-items: center; justify-content: flex-start; gap: var(--space-2); width: 100%;
+  padding: 9px var(--space-6); border: 0; border-radius: 0;
+  background: transparent; color: var(--muted); font-size: var(--text-sm);
+  font-weight: 500; text-align: left; cursor: pointer;
+}
+.settings-nav button .icon { width: 15px; height: 15px; }
+.settings-nav button:hover { background: var(--primary-weak); color: var(--primary); }
+.settings-nav button.active, .settings-nav button.active:hover {
+  background: var(--card); color: var(--primary); font-weight: 600;
+  box-shadow: inset 3px 0 0 var(--primary);
+}
+.settings-pane { padding: var(--space-5) var(--space-6); min-width: 0; }
+.settings-section > * + * { margin-top: var(--space-3); }
+.settings-section > .sub-heading + * { margin-top: 6px; }
+/* API 令牌页签：明文一次性展示与审计表 */
+.token-plain {
+  font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+  font-size: var(--text-sm); word-break: break-all;
+  padding: 8px 10px; border: 1px solid var(--border); border-radius: var(--radius-sm);
+  background: var(--card); user-select: all;
+}
+.audit-table { width: 100%; font-size: var(--text-sm); border-collapse: collapse; }
+.audit-table th, .audit-table td { text-align: left; padding: 6px 8px; border-top: 1px solid var(--border); vertical-align: top; overflow-wrap: anywhere; }
+.audit-table th { color: var(--muted); font-weight: 600; border-top: 0; white-space: nowrap; }
+.audit-args { max-width: 380px; font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace; font-size: 0.75rem; color: var(--muted); }
+/* 审计日志整宽排在令牌管理下方；行多时独立滚动，不撑长页面 */
+.sub-panel { padding: 2px 14px; border: 1px solid var(--border); border-radius: var(--radius-sm); background: var(--card); }
+.audit-scroll { max-height: 460px; overflow: auto; border: 1px solid var(--border); border-radius: var(--radius-sm); background: var(--card); }
+.audit-scroll .audit-table th { position: sticky; top: 0; z-index: 1; background: var(--card-soft); }
+/* 来源列：IP 下方用小字注明所用凭证 */
+.audit-credential { display: block; color: var(--muted); font-size: 0.75rem; }
+.audit-table td:first-child { white-space: nowrap; }
+.audit-foot { justify-content: space-between; }
+.settings-section > .sub-heading:not(:first-child) { margin-top: var(--space-4); }
+
+/* ---------- 成就徽章 ---------- */
+.achievement-grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(min(190px, 100%), 1fr)); gap: var(--space-2); }
+.achievement {
+  display: grid; gap: 2px; padding: 10px 12px;
+  border: 1px solid var(--border); border-radius: var(--radius-sm);
+  background: var(--card-soft); font-size: var(--text-sm);
+}
+.achievement.on { border-color: var(--primary-border); background: var(--primary-weak); }
+.achievement-title { display: flex; align-items: center; gap: 6px; font-weight: 700; }
+.achievement-title > span:first-child { overflow: hidden; white-space: nowrap; text-overflow: ellipsis; }
+.achievement-title .more-menu { margin-left: auto; flex-shrink: 0; }
+.achievement-title .more-menu > button { width: 22px; height: 22px; padding: 0; }
+.achievement-title .more-menu .icon { width: 14px; height: 14px; }
+
+@media (max-width: 900px) {
+  .settings-layout { grid-template-columns: minmax(0, 1fr); }
+  /* 手机上页签变成卡片顶部的横向胶囊列表 */
+  .settings-nav { display: flex; gap: 6px; overflow-x: auto; padding: 10px 12px; border-right: 0; border-bottom: 1px solid var(--border); }
+  .settings-nav button { flex: 0 0 auto; width: auto; padding: 7px 12px; border: 1px solid var(--border); border-radius: var(--radius-full); background: var(--card); }
+  .settings-nav button.active, .settings-nav button.active:hover { background: var(--primary); color: var(--on-primary); box-shadow: none; }
+  .settings-pane { padding: var(--space-4); }
+}
+@media (max-width: 680px) {
+  .settings-nav { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(100%, 4.65rem), 1fr)); padding: 10px; }
+  .settings-nav button { padding: 8px 2px; display: flex; justify-content: center; text-align: center; }
+  .settings-nav button .icon { display: none; }
+}

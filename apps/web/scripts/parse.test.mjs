@@ -1,5 +1,6 @@
 import test from 'node:test'
 import assert from 'node:assert/strict'
+import { formatDateCN, formatRange } from '../src/lib/format.js'
 import { parseQuickInput, parseRecord } from '../src/lib/parse.js'
 
 const parse = input => parseQuickInput(input, new Date(2026, 11, 30, 23, 57))
@@ -43,4 +44,13 @@ test('quick record preserves the original wording', () => {
   })
   assert.equal(parseRecord('阅读一小时').category, 'study')
   assert.equal(parseRecord('睡觉 8小时').minutes, 480)
+})
+
+test('calendar labels use civil dates even across timezones, leap years and early years', () => {
+  assert.equal(formatDateCN('0001-01-01'), '1 月 1 日 周一')
+  assert.equal(formatDateCN('2024-02-29T23:10:00-07:00'), '2 月 29 日 周四')
+  assert.equal(formatRange('0099-12-01', '0100-01-01'), '0099-12-01 ~ 0099-12-31')
+  assert.equal(formatRange('0001-01-01', '0001-01-02'), '0001-01-01')
+  assert.equal(formatRange('2024-02-01', '2024-03-01'), '2024-02-01 ~ 2024-02-29')
+  assert.equal(formatRange('2023-02-01', 'bad date'), '2023-02-01')
 })

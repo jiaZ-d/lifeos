@@ -1,6 +1,7 @@
 import React, { useEffect, useState } from 'react'
 import { Link } from 'react-router-dom'
 import EstimateErrors from './EstimateErrors.jsx'
+import { useViewChoice } from '../lib/usePagePosition.js'
 import { api } from '../api.js'
 import { Stat } from './Stat.jsx'
 import { Loading } from './Feedback.jsx'
@@ -60,7 +61,7 @@ function Delivery({ intention, nextWeek, schedule }) {
 }
 
 export default function WeekResults({ revision, onTimeChange, current, week }) {
-  const [query, setQuery] = useState(week ? 'week_start=' + encodeURIComponent(week) : 'weeks_ago=' + (current ? 0 : 1))
+  const [query, setQuery] = useViewChoice('week', week ? 'week_start=' + encodeURIComponent(week) : 'weeks_ago=' + (current ? 0 : 1))
   const [pending, setPending] = useState(null)
   const [saved, setSaved] = useState(null)
   const [data, setData] = useState(null)
@@ -93,9 +94,9 @@ export default function WeekResults({ revision, onTimeChange, current, week }) {
     {error ? <p role="alert">{error} <button className="text-button" onClick={() => setRetry(n => n + 1)}>重试</button></p>
       : !data ? <Loading label="正在读取周计划…" /> : <>
         <div className="week-context">
-          <span>{data.start} 至 {data.end}{offset === 0 && ' · 进行中'}</span>
+          <span>{offset === 0 ? '本周 · ' : offset === 1 ? '上周 · ' : ''}{data.start} 至 {data.end}{offset === 0 && ' · 进行中'}</span>
           <strong>全周投入 · {data.effort_minutes != null ? '已记 ' + data.effort_minutes + ' 分钟' : '用时未记'}</strong>
-          <Link className="inline-link" to={'/timeline?week=' + data.start}>查看这周记录与周报 →</Link>
+          <Link id="week-timeline" className="inline-link" to={'/timeline?week=' + data.start}>查看这周记录与周报 →</Link>
         </div>
         {data.intention && <Delivery intention={data.intention} nextWeek={data.next_week} schedule={setPending} />}
         {saved && <p role="status">已安排到 {saved.date}。 <Link className="inline-link" to={'/agenda?action=' + saved.id}>查看下周待办 →</Link></p>}
@@ -105,7 +106,7 @@ export default function WeekResults({ revision, onTimeChange, current, week }) {
             setPending(null)
             setRetry(n => n + 1)
           }} />}
-        <p className="muted">以下只统计从下周计划确认的待办，改期后仍归入原周。</p>
+        <p className="muted">全周投入包含普通待办。下面只统计从「下周计划」确认的待办，改期后仍归入原周。</p>
         {!data.total ? <p>{data.intention ? '本周没有从下周草案确认的待办。' : '这周没有可追踪的计划。'}<Link className="inline-link" to="/goals?week=next">安排下周 →</Link></p> : <>
           <div className="stat-grid">
             <Stat label="周末前完成" value={data.completed} total={data.total} unit="项" />

@@ -85,13 +85,23 @@ def main():
                         path = f"/api/actions/{action['id']}"
                         client.post(path + "/complete").raise_for_status()
                         client.put(path + "/actual", json={"minutes": 31}).raise_for_status()
+                        domain = client.post("/api/knowledge/domains", json={"name": "Test"}).raise_for_status().json()
+                        book = client.post(f"/api/knowledge/domains/{domain['id']}/folders",
+                                           json={"name": "Notebook"}).raise_for_status().json()
+                        note = {"folder_id": book["id"], "title": "Persistent", "request_id": "a" * 32}
+                        receipt = client.post("/api/knowledge/notes", json=note).raise_for_status().json()
                         batch = client.post("/api/stats/backup-now").raise_for_status().json()
                         snapshot = root / "data/backups" / batch["files"][0]
                         saved_at = snapshot.stat().st_mtime_ns
                         for username in ("sender", "before", "after"):
                             who = client.post("/api/auth/register", json={**credentials, "username": username}).raise_for_status().json()
+                            if username == "after":
+                                restored_token = who["token"]
                             if username == "sender":
                                 client.headers["Authorization"] = "Bearer " + who["token"]
+                                removed = {"categories": ["work"], "content": "Removed", "request_id": "c" * 32}
+                                prior = client.post("/api/entries", json=removed).raise_for_status().json()
+                                client.delete(f"/api/entries/{prior['id']}").raise_for_status()
                                 entry = client.post("/api/entries", json={"categories": ["work"]}).raise_for_status().json()
                                 client.post(f"/api/entries/{entry['id']}/attachments",
                                             files={"file": ("proof.bin", b"restore proof")}).raise_for_status()
@@ -103,6 +113,13 @@ def main():
                         assert client.get("/api/llm/daily-summary").raise_for_status().json()["auto_ai_review"]
                         totals = client.get("/api/stats/execution").raise_for_status().json()["totals"]
                         assert totals["measured"] == 31 and totals["estimated"] == 25
+                        assert client.post("/api/knowledge/notes", json=note).raise_for_status().json() == receipt
+                        assert len(client.get("/api/knowledge/recent").raise_for_status().json()) == 1
+                        client.headers["Authorization"] = "Bearer " + restored_token
+                        retry = client.post("/api/entries", json=removed)
+                        assert retry.status_code == 409 and retry.headers["X-LifeOS-Entry-State"] == "retired"
+                        assert len(client.get("/api/entries").raise_for_status().json()) == 1
+                        print("PASS note retry after restart and deleted entry retry after interrupted backup restore")
                         db = sqlite3.connect(root / "data/lifeos.db")
                         try:
                             assert db.execute("PRAGMA integrity_check").fetchall() == [("ok",)]

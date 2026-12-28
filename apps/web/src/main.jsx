@@ -1,7 +1,8 @@
 // LifeOS frontend entry
 import React from 'react'
 import ReactDOM from 'react-dom/client'
-import { createBrowserRouter, RouterProvider } from 'react-router-dom'
+import { createBrowserRouter, defer, RouterProvider } from 'react-router-dom'
+import { api, getToken } from './api.js'
 import App from './App.jsx'
 import Login from './pages/Login.jsx'
 import Today from './pages/Today.jsx'
@@ -19,7 +20,14 @@ const router = createBrowserRouter([
       { path: 'agenda', lazy: page(() => import('./pages/Agenda.jsx')) },
       { path: 'records', lazy: page(() => import('./pages/Records.jsx')) },
       { path: 'timeline', lazy: page(() => import('./pages/Timeline.jsx')) },
-      { path: 'knowledge', lazy: page(() => import('./pages/Knowledge.jsx')) },
+      {
+        path: 'knowledge', lazy: page(() => import('./pages/Knowledge.jsx')),
+        // Start the directory in parallel with this route's assets. Never hold
+        // navigation or local draft recovery on the network response.
+        loader: ({ request }) => getToken()
+          ? defer({ library: api.get('/api/knowledge/library', { signal: request.signal }) }) : null,
+        shouldRevalidate: () => false,
+      },
       { path: 'goals', lazy: page(() => import('./pages/Goals.jsx')) },
       { path: 'board', lazy: page(() => import('./pages/Board.jsx')) },
       { path: 'projections', lazy: page(() => import('./pages/Projections.jsx')) },

@@ -30,7 +30,8 @@ export function staticAssets() {
       for (const file of files) {
         const path = join(dir, file)
         const content = readFileSync(path)
-        if (content.length < 12 * 1024) continue
+        // Per-route stylesheets are smaller than most JS bundles.
+        if (content.length < (file.endsWith('.css') ? 2 : 12) * 1024) continue
         writeFileSync(path + '.gz', gzipSync(content))
       }
     },

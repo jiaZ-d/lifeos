@@ -19,14 +19,22 @@ export function draftKey(account, area) {
   return `lifeos:draft:v1:${account.user_id}:${account.created_at}:${windowId}:${area}`
 }
 
-export function otherDrafts(key) {
+export function isOtherDraft(key, candidate) {
   const suffix = key.slice(key.lastIndexOf(':'))
   const prefix = key.slice(0, -suffix.length - windowId.length)
+  return candidate !== key && candidate?.length === key.length &&
+    candidate.startsWith(prefix) && candidate.endsWith(suffix)
+}
+
+export function otherDrafts(key, preview) {
   try {
     return Object.keys(localStorage)
-      .filter(k => k !== key && k.startsWith(prefix) && k.endsWith(suffix))
-      .map(k => ({ key: k, data: readDraft(k, null) }))
-      .filter(item => item.data?.form || item.data?.tabs?.length || (suffix === ':quick' && item.data?.text?.trim()))
+      .filter(k => isOtherDraft(key, k))
+      .flatMap(key => {
+        const data = readDraft(key, null)
+        const label = preview(data)
+        return typeof label === 'string' && label ? [{ key, data, label: label.slice(0, 48) }] : []
+      })
       .sort((a, b) => (b.data.savedAt || 0) - (a.data.savedAt || 0))
   } catch {
     return []

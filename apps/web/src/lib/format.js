@@ -15,16 +15,6 @@ export const GRANULARITY_CN = { year: '子目标', month: '月度规划', week: 
 
 export const CONFIDENCE_CN = { low: '低', medium: '中', high: '高' }
 
-// 各分类专属字段：key -> [中文名, 输入类型]
-export const CATEGORY_FIELDS = {
-  work: { minutes: ['耗时（分钟）', 'number'] },
-  routine: { sleep_hours: ['睡眠（小时）', 'number'] },
-  diet: { meal: ['餐次', 'text'], health: ['健康度（1-5）', 'number'] },
-  study: { minutes: ['学习（分钟）', 'number'], subject: ['主题', 'text'] },
-  exercise: { type: ['运动类型', 'text'], minutes: ['时长（分钟）', 'number'], intensity: ['强度', 'text'] },
-  social: { occasion: ['场合', 'text'] },
-}
-
 export const MINUTES_OPTIONS = [15, 30, 45, 60]
 
 // 日期写法分三级：日期 YYYY-MM-DD；时间戳「YYYY-MM-DD HH:mm」；同一行里的简短时间「MM/DD HH:mm」。
@@ -53,18 +43,29 @@ const WEEKDAY_CN = '日一二三四五六'
 // 「12 月 12 日 周六」：页面标题和周期标题用这种写法。
 export function formatDateCN(value) {
   if (!value) return ''
-  const [y, m, d] = String(value).slice(0, 10).split('-').map(Number)
-  const date = new Date(y, m - 1, d)
+  const date = new Date(formatDate(value) + 'T00:00:00Z')
   if (Number.isNaN(date.getTime())) return String(value)
-  return `${m} 月 ${d} 日 周${WEEKDAY_CN[date.getDay()]}`
+  return `${date.getUTCMonth() + 1} 月 ${date.getUTCDate()} 日 周${WEEKDAY_CN[date.getUTCDay()]}`
 }
 
 // 后端的周期是「左闭右开」[start, end)：转成可读的闭区间，单日只显示一个日期。
 export function formatRange(start, end) {
   if (!start || !end) return formatDate(start)
-  const [y, m, d] = formatDate(end).split('-').map(Number)
-  const last = new Date(Date.UTC(y, m - 1, d) - 86_400_000).toISOString().slice(0, 10)
+  const stop = Date.parse(formatDate(end) + 'T00:00:00Z')
+  if (!Number.isFinite(stop)) return formatDate(start)
+  const last = new Date(stop - 86_400_000).toISOString().slice(0, 10)
   return last === formatDate(start) ? formatDate(start) : `${formatDate(start)} ~ ${last}`
+}
+
+export function gapText(gap) {
+  if (gap == null) return '未设期限'
+  if (gap === 0) return '符合进度'
+  return `${gap < 0 ? '落后' : '领先'} ${Math.abs(gap)} 个百分点`
+}
+
+export function summarySchedule(schedule) {
+  if (!schedule) return '有活动时自动生成小结，保留已有内容。'
+  return '有活动时，每天 ' + schedule.generate + ' 生成小结，次日 ' + schedule.recheck + ' 补查。已有小结会保留。'
 }
 
 // 小结和周期报告的正文自带「今日小结 / 周报 …」标题，和卡片标题重复，展示时去掉。

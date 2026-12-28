@@ -1,0 +1,17 @@
+.record-original { max-width: 1080px; }
+.record-original .entry-item { flex-direction: column-reverse; gap: 12px; padding-top: 0; }
+.record-original .entry-copy { width: 100%; gap: var(--space-3); }
+.record-original .entry-copy .head b {
+  flex-basis: 100%; font-size: var(--text-xl); font-weight: 700; line-height: 1.4;
+}
+.record-original .entry-copy .content { max-width: 72ch; font-size: var(--text-lg); line-height: 1.8; }
+.record-original .entry-side { display: flex; width: 100%; align-items: center; justify-content: space-between; flex-wrap: wrap; }
+.record-original .entry-side time { font-size: var(--text-sm); }
+.record-original .ops button { min-height: 40px; min-width: 40px; }
+.record-details {
+  display: flex; flex-wrap: wrap; gap: 12px 28px; padding: 12px 16px; margin: 0;
+  font-size: var(--text-sm); border-radius: var(--radius-sm); background: var(--card-soft);
+}
+.record-details dt { color: var(--muted); }
+.record-details dd { margin: 2px 0 0; font-weight: 600; }
+.record-details > div { min-width: 0; overflow-wrap: anywhere; }

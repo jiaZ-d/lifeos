@@ -194,8 +194,7 @@ function Adjustment({ data, close, applied, edit }) {
   </Overlay>
 }
 
-export default function TimeAdjustment({ data, reload, setNotice, busy, edit }) {
-  const [view, setView] = useState(null)
+export default function TimeAdjustment({ data, reload, setNotice, view, setView, edit }) {
   const history = () => setView('history')
   const close = () => setView(null)
   function applied(receipt) {
@@ -207,10 +206,6 @@ export default function TimeAdjustment({ data, reload, setNotice, busy, edit }) 
     reload()
   }
   return <>
-    <button type="button" disabled={busy} className="ghost" onClick={() => setView('add')}>添加未排任务</button>
-    <button type="button" disabled={busy || !data.actions.some(a => a.status === 'open')}
-      className="ghost" onClick={() => setView('preview')}>重新安排</button>
-    <button type="button" className="text-button" onClick={history}>调整记录</button>
     {view === 'add' && <DailyProposal close={close} applied={applied} />}
     {view === 'preview' && <Adjustment data={data} close={close} applied={applied} edit={edit} />}
     {view === 'history' && <PlanHistory adjustments close={close} refresh={() => { setNotice(null); reload() }} />}

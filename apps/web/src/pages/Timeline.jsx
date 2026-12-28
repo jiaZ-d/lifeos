@@ -1,9 +1,11 @@
-import React, { useEffect, useRef, useState } from 'react'
+import React, { memo, useContext, useLayoutEffect, useRef, useState } from 'react'
 import MoreRows from '../components/MoreRows.jsx'
 import PeriodReport from '../components/PeriodReport.jsx'
 import DateInput from '../components/DateInput.jsx'
 import { Link, useSearchParams } from 'react-router-dom'
-import { api } from '../api.js'
+import { PageHistory, useViewChoice } from '../lib/usePagePosition.js'
+import { useTimeline, rowId } from '../lib/useTimeline.js'
+import './Timeline.css'
 import { Page } from '../components/Page.jsx'
 import { Icon } from '../components/Icon.jsx'
 import { Markdown } from '../components/Markdown.jsx'
@@ -11,113 +13,91 @@ import { Stat } from '../components/Stat.jsx'
 import { Segmented } from '../components/Segmented.jsx'
 import { Disclosure } from '../components/Disclosure.jsx'
 import { EmptyState, Loading, Notice } from '../components/Feedback.jsx'
-import { CATEGORY_CN, formatDateCN, formatDayTime, formatRange, localDate, summaryBody } from '../lib/format.js'
+import { CATEGORY_CN, formatDateCN, formatRange, localDate, summaryBody, summarySchedule } from '../lib/format.js'
 
 const VIEWS = [['day', '日'], ['week', '周'], ['month', '月'], ['year', '年']]
-
-function isoWeekDate(year, week) {
-  const jan4 = new Date(Date.UTC(year, 0, 4))
-  const day = jan4.getUTCDay() || 7
-  const monday = new Date(jan4)
-  monday.setUTCDate(jan4.getUTCDate() - day + 1 + (week - 1) * 7)
-  return monday.toISOString().slice(0, 10)
-}
-
-function jumpAnchor(key, view) {
-  if (view === 'day') return key
-  if (view === 'week') return isoWeekDate(+key.slice(0, 4), +key.split('W')[1])
-  if (view === 'month') return `${key}-01`
-  return `${key}-06-01`
-}
 
 function AiFlag({ source }) {
   const label = { ai: 'AI 生成', local: '本地生成', edited: '已编辑' }[source] || '历史版本'
   return <span className={`ai-flag ${source === 'ai' ? 'ai' : 'edited'}`}>{label}</span>
 }
 
-function EntryItem({ entry, showCats }) {
+const EntryItem = memo(function EntryItem({ entry }) {
+  const info = entry.is_private ? null : [
+    (entry.categories || []).map(c => CATEGORY_CN[c] || c).join('、'),
+    entry.mood != null && `心情 ${entry.mood}/5`,
+  ].filter(Boolean).join(' · ')
   return (
-    <div className={`tl-item cat-${entry.primary_category}`} key={entry.id}>
-      <div className="tl-dot"><Icon name={entry.is_private ? 'lock' : 'records'} size={11} /></div>
-      <div className="tl-time">
-        {formatDayTime(entry.created_at)}
-        {entry.mood != null && !entry.is_private && <span className="muted">心情 {entry.mood}/5</span>}
-      </div>
+    <Link className={`tl-item tl-original cat-${entry.primary_category}`}
+      id={rowId(entry)} data-return-anchor
+      to={`/records?entry=${entry.id}&at=${entry.created_at}`} state={{ from: 'timeline' }}>
+      <time dateTime={entry.created_at}>{entry.created_at.slice(11, 16)}</time>
       {entry.is_private
-        ? <div className="tl-title tl-lock"><Icon name="lock" size={13} />私密记录 · 解锁后可见</div>
-        : <>
-            <div className="tl-title">{entry.title}</div>
-            {showCats && (entry.categories || []).length > 1 && (
-              <div className="tl-cats">
-                {entry.categories.map((c) => <span key={c} className={`badge cat cat-${c}`}>{CATEGORY_CN[c] || c}</span>)}
-              </div>
-            )}
-          </>}
-    </div>
+        ? <span className="tl-title tl-lock"><Icon name="lock" size={13} />私密记录 · 解锁后可见</span>
+        : <span className="tl-title">{entry.title || '（无标题）'}</span>}
+      {info && <span className="tl-meta">{info}</span>}
+    </Link>
   )
+})
+
+function savedPosition(history) {
+  const match = /^tl-entry-(\d+)@(.+)$/.exec(history?.focusId)
+  return match ? { id: Number(match[1]), at: match[2] } : null
 }
 
 export default function Timeline() {
   const [params] = useSearchParams()
   const week = params.get('week')
-  const start = /^\d{4}-\d{2}-\d{2}$/.test(week) && !isNaN(Date.parse(week)) ? week : null
-  const [view, setView] = useState(start ? 'week' : 'day')
-  const [anchor, setAnchor] = useState(start || localDate)
-  const [data, setData] = useState(null)
-  const [loadingMore, setLoadingMore] = useState(false)
-  const loadingPage = useRef(null)
+  const start = /^\d{4}-\d{2}-\d{2}$/.test(week) && week >= '0001-01-01' && week <= '9998-12-31'
+    && Number.isFinite(Date.parse(week)) && new Date(week).toISOString().startsWith(week) ? week : null
+  const [view, setView] = useViewChoice('view', start ? 'week' : 'day')
+  const [anchor, setAnchor] = useViewChoice('date', start || localDate)
+  const history = useContext(PageHistory)
+  const [position, setPosition] = useState(() => savedPosition(history))
+  const { data, failure, retry, pending, error, read, cancelPage } = useTimeline(view, anchor, position)
   const overview = useRef(null)
+  const dates = useRef(null)
   const report = useRef(null)
-  const [moreError, setMoreError] = useState(null)
-  const url = '/api/timeline?view=' + view + '&date=' + anchor + '&limit=50'
   const canLeave = useRef(null)
-  const [notice, setNotice] = useState(null) // { text, error? }
-  const [collapsed, setCollapsed] = useState({ todos: false, entries: false })
+  const today = localDate()
+  const [collapsed, setCollapsed] = useViewChoice('collapsed', { todos: false, entries: false })
   const toggleSection = (k) => setCollapsed((c) => ({ ...c, [k]: !c[k] }))
 
-  useEffect(() => {
-    const request = new AbortController()
-    const { signal } = request
-    setNotice(null)
-    setData(null)
-    setLoadingMore(false)
-    setMoreError(null)
-    api.get(url, { signal }).then(next => {
-      if (!signal.aborted) setData(next)
-    }).catch(error => {
-      if (!signal.aborted) setNotice({ text: error.message, error: true })
-    })
-    return () => { request.abort(); loadingPage.current?.abort() }
-  }, [url])
-
-  const more = async () => {
-    if (!data?.next_cursor || loadingMore) return
-    const request = new AbortController()
-    loadingPage.current = request
-    const { signal } = request
-    setLoadingMore(true)
-    setMoreError(null)
-    try {
-      const next = await api.get(url + '&after_at=' + encodeURIComponent(data.next_cursor.at)
-        + '&after_id=' + data.next_cursor.id, { signal })
-      if (!signal.aborted) setData(previous => previous === data
-        ? { ...previous, next_cursor: next.next_cursor, entries: [...previous.entries, ...next.entries] } : previous)
-    } catch (error) {
-      if (!signal.aborted) setMoreError(error.message)
-    } finally {
-      if (!signal.aborted) setLoadingMore(false)
+  // Do not scroll the whole page or reset a manual swipe when more rows load.
+  useLayoutEffect(() => {
+    const strip = dates.current
+    const current = strip?.querySelector('[aria-pressed="true"]')
+    if (!current) return
+    const center = () => {
+      if (strip.scrollWidth <= strip.clientWidth) return
+      const item = current.getBoundingClientRect()
+      strip.scrollLeft += item.left - strip.getBoundingClientRect().left - (strip.clientWidth - item.width) / 2
     }
-  }
-  const canContinue = () => !report.current || report.current.getBoundingClientRect().top >= window.innerHeight
+    center()
+    const resize = new ResizeObserver(center)
+    resize.observe(strip)
+    return () => resize.disconnect()
+  }, [data?.periods])
+
+  // A resize or text zoom can move the pager into view while the reader
+  // is checking the sample or editing a report. Do not shift that report.
+  const canContinue = () => !report.current || (
+    !report.current.dataset.reviewing && !report.current.contains(document.activeElement) &&
+    report.current.getBoundingClientRect().top >= window.innerHeight
+  )
   const moreButton = data?.next_cursor && <MoreRows cursor={data.next_cursor.id}
-    pending={loadingMore} error={moreError} onLoad={more} canAdvance={canContinue}>
-    加载更多记录（{data.entries.length} / {data.overview.entries}）
-  </MoreRows>
+    pending={!!pending} error={error?.kind === 'after' ? error.message : null} onLoad={() => read('after')}
+    canAdvance={canContinue}>加载更多记录（{data.entries.length} / {data.overview.entries}）</MoreRows>
+  const earlier = data?.previous_cursor && <div className="more-rows">
+    {error?.kind === 'before' && <span role="alert">{error.message}</span>}
+    <button type="button" className="ghost" disabled={!!pending} onClick={() => read('before')}>
+      {pending === 'before' ? '正在加载…' : error?.kind === 'before' ? '重试' : '加载更早记录'}
+    </button>
+  </div>
   const canJump = view !== 'day' && data?.overview.entries > 10
   const jump = section => {
     if (!section.current) return
-    loadingPage.current?.abort()
-    setLoadingMore(false)
+    cancelPage()
     section.current.focus({ preventScroll: true })
     section.current.scrollIntoView({ block: 'start' })
   }
@@ -125,54 +105,88 @@ export default function Timeline() {
   const go = (nextView, nextAnchor) => {
     if (!nextAnchor || (nextView === view && nextAnchor === anchor)) return
     if (canLeave.current && !canLeave.current()) return
-    setData(null)
+    setPosition(null)
     setView(nextView)
     setAnchor(nextAnchor)
   }
-  const shift = dir => go(view, dir < 0 ? data.prev : data.next)
+  const edges = data?.overview.entries > 50 && (
+    <div className="tl-edges" role="group" aria-label="快速定位记录">
+      <button type="button" className="text-button" disabled={!!pending} onClick={() => read('first')}>跳到最早</button>
+      <button type="button" className="text-button" disabled={!!pending} onClick={() => read('last')}>跳到最新</button>
+      {(error?.kind === 'first' || error?.kind === 'last') && <span role="alert">{error.message}</span>}
+    </div>
+  )
+  const list = data && (
+    <>
+      {data.missing && <div className="notice" role="status" tabIndex={-1} id={rowId(data.missing)}>
+        原记录已不在本期，已重新读取附近的记录。
+      </div>}
+      {earlier}
+      <div className="tl-list">
+        {view === 'day'
+          ? data.entries.map(entry => <EntryItem key={entry.id} entry={entry} />)
+          : groupEntries(data.entries).map(group => (
+            <div key={group.day} className="tl-group">
+              <h3 className="tl-group-day">{formatDateCN(group.day)}</h3>
+              {group.items.map(entry => <EntryItem key={entry.id} entry={entry} />)}
+            </div>
+          ))}
+        {moreButton}
+      </div>
+      {!data.entries.length && <EmptyState title={view === 'day' ? '当天没有记录' : '这段时期还没有记录'}>
+        <Link to="/records">去「记录」写下第一条 →</Link>
+      </EmptyState>}
+    </>
+  )
 
   return (
-    <Page title="时间轴" desc="按日、周、月、年回看记录，并生成可编辑的周期报告。">
-      <div className="toolbar">
-        <Segmented label="时间粒度" options={VIEWS} value={view}
-          onChange={next => go(next, localDate())} />
-        <DateInput aria-label="跳转到日期" value={anchor} onChange={e => go(view, e.target.value)} />
+    <Page title="时间轴" desc="回看原始记录，整理周报、月报和年报。">
+      <div className="toolbar tl-toolbar">
+        <div className="tl-scale">
+          <Segmented label="时间粒度" options={VIEWS} value={view} onChange={next => go(next, anchor)} />
+          <button type="button" className="text-button" disabled={anchor === today} onClick={() => go(view, today)}>
+            {anchor === today ? '今天' : '回到今天'}
+          </button>
+        </div>
         <div className="pager">
-          <button type="button" className="icon-button" aria-label="上一期" disabled={!data} onClick={() => shift(-1)}>
+          <button type="button" className="icon-button" aria-label="上一期" disabled={!data?.prev} onClick={() => go(view, data.prev)}>
             <Icon name="chevronLeft" />
           </button>
-          <span className="pager-range">{data ? formatRange(data.range[0], data.range[1]) : ''}</span>
-          <button type="button" className="icon-button" aria-label="下一期" disabled={!data} onClick={() => shift(1)}>
+          <DateInput aria-label="跳转到日期" value={anchor} min="0001-01-01" max="9998-12-31"
+            onChange={e => { if (e.target.validity.valid) go(view, e.target.value) }} />
+          <button type="button" className="icon-button" aria-label="下一期" disabled={!data?.next} onClick={() => go(view, data.next)}>
             <Icon name="chevronRight" />
           </button>
         </div>
       </div>
 
-      <Notice notice={notice} />
+      {failure && <Notice notice={{ text: failure, error: true }}>
+        <button className="ghost" type="button" onClick={retry}>重试</button>
+      </Notice>}
 
-      {!data ? (!notice && <Loading label="正在加载时间轴…" />) : (<>
-        <section ref={overview} tabIndex={-1} className="card summary" aria-label="本期概览">
+      {!data ? (!failure && <Loading label="正在加载时间轴…" />) : (<>
+        <section ref={overview} tabIndex={-1} className="card summary tl-summary" aria-label="本期概览">
           <div className="summary-main">
             <h2 className="summary-title">{data.period_label}</h2>
+            <p className="muted">{view === 'day' ? '这一天' : '本' + VIEWS.find(([k]) => k === view)[1]}共留下 {data.overview.entries} 条记录</p>
             {data.can_review_week && <Link className="inline-link" to={'/stats?view=week&week=' + data.range[0]}>核对这周的成果和投入 →</Link>}
-            <p className="muted">这一{VIEWS.find(([k]) => k === view)[1]}你共留下 {data.overview.entries} 条记录</p>
-            {canJump && <button type="button" className="text-button" onClick={() => jump(report)}>
-              跳到{view === 'week' ? '周报' : view === 'month' ? '月报' : '年报'} ↓
-            </button>}
           </div>
           <div className="stat-grid">
-            <Stat label="记录" value={data.overview.entries} />
+            {view === 'day' ? <Stat label="待办" value={data.todos.length} /> : <Stat label="可用于摘要" value={data.usable_entries} />}
             <Stat label="覆盖分类" value={data.overview.categories} />
             <Stat label="平均心情" value={data.overview.mood?.toFixed(1) ?? '—'} />
           </div>
+          {canJump && <button type="button" className="ghost" onClick={() => jump(report)}>
+            跳到{view === 'week' ? '周报' : view === 'month' ? '月报' : '年报'} ↓
+          </button>}
         </section>
 
-        <div className="tl-strip" role="group" aria-label="切换周期">
+        <div className={view === 'year' ? 'tl-strip tl-strip-years' : 'tl-strip'} role="group" aria-label="切换周期" ref={dates}>
           {data.periods.map((p) => (
             <button type="button" key={p.key}
               className={`tl-chip ${p.current ? 'current' : ''} ${p.count === 0 ? 'has-none' : ''}`}
               aria-pressed={p.current} title={p.count > 0 ? `${p.count} 条记录` : '无记录'}
-              onClick={() => go(view, jumpAnchor(p.key, view))}>
+              onClick={() => go(view, p.anchor || p.key)}>
               <span className="tl-chip-count">{p.count}</span>
               {p.label}
             </button>
@@ -188,7 +202,7 @@ export default function Timeline() {
             <div className="report-body">
               {data.summary
                 ? <Markdown content={summaryBody(data.summary.content_md)} />
-                : <p className="muted">这一天没有小结。每天 01:00 会自动生成前一日的小结，也可以在「今日」页手动生成。</p>}
+                : <p className="muted">这一天没有小结。{summarySchedule(data.summary_schedule)}</p>}
             </div>
           </div>
         )}
@@ -223,30 +237,17 @@ export default function Timeline() {
               <Disclosure className="card-head" open={!collapsed.entries} onToggle={() => toggleSection('entries')} icon="records">
                 <b>记录（{data.overview.entries}）</b>
               </Disclosure>
-              {!collapsed.entries && (
-                <div className="tl-list">
-                  {data.entries.map((e) => <EntryItem key={e.id} entry={e} showCats={false} />)}
-                  {moreButton}
-                  {data.entries.length === 0 && <p className="muted">当天没有记录</p>}
-                </div>
-              )}
+              {!collapsed.entries && <>{edges}{list}</>}
             </div>
           </>
         ) : (
-          <div className="card">
-            <div className="tl-list">
-              {groupEntries(data.entries).map((group) => (
-                <div key={group.day} className="tl-group">
-                  <div className="tl-group-day">{formatDateCN(group.day)}</div>
-                  {group.items.map((e) => <EntryItem key={e.id} entry={e} showCats />)}
-                </div>
-              ))}
-              {moreButton}
-              {data.entries.length === 0 && (
-                <EmptyState title="这段时期还没有记录"><Link to="/records">去「记录」写下第一条 →</Link></EmptyState>
-              )}
+          <section className="card tl-card" aria-label="本期记录">
+            <div className="section-heading">
+              <h2>{formatRange(...data.range)}</h2>
+              {edges}
             </div>
-          </div>
+            {list}
+          </section>
         )}
 
         {view !== 'day' && <PeriodReport key={view + data.period_key} data={data} canLeave={canLeave}

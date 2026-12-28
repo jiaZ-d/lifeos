@@ -11,13 +11,17 @@ import { GoalField } from './GoalLinks.jsx'
 import DraftShelf from './DraftShelf.jsx'
 import DateInput from './DateInput.jsx'
 
+const quickPreview = data => typeof data?.text === 'string' && data.text.trim()
 const empty = { text: '', goal_id: null, date: '', repeat: '', minutes: '', category: '', literal: false }
 
-export default function QuickCapture({ today, goals, busy, run, reload }) {
+export default function QuickCapture({ today, goals, busy, run, reload, tools }) {
   const account = useOutletContext()
   const key = draftKey(account, 'quick')
   const [inboxError, setInboxError] = useState('')
-  const [draft, setDraft] = useState(() => readDraft(key, null) || { ...empty, requestId: newId(), mode: 'action' })
+  const [draft, setDraft] = useState(() => {
+    const saved = readDraft(key, null)
+    return quickPreview(saved) ? saved : { ...empty, requestId: newId(), mode: 'action' }
+  })
   const [saved, setSaved] = useState(true)
   const change = patch => setDraft(current => ({ ...current, ...patch, requestId: newId() }))
   useLayoutEffect(() => {
@@ -72,9 +76,12 @@ export default function QuickCapture({ today, goals, busy, run, reload }) {
   }
 
   return <><form className="quick-capture" onSubmit={submit}>
-    {!busy && !draft.text.trim() && <DraftShelf storageKey={key} />}
-    <Segmented label="快速添加" options={[['action', '待办'], ['entry', '随手记'], ['inbox', '收件箱']]} value={draft.mode}
-      onChange={mode => change({ mode })} disabled={busy} />
+    {!busy && !draft.text.trim() && <DraftShelf storageKey={key} preview={quickPreview} />}
+    <div className="capture-heading">
+      <Segmented label="快速添加" options={[['action', '待办'], ['entry', '随手记'], ['inbox', '收件箱']]} value={draft.mode}
+        onChange={mode => change({ mode })} disabled={busy} />
+      {tools}
+    </div>
     <fieldset disabled={busy}>
       {inbox ? <>
         <div className="capture-line">

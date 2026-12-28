@@ -515,7 +515,7 @@ class KnowledgeDomain(Base):
     id: Mapped[int] = mapped_column(primary_key=True)
     user_id: Mapped[int] = mapped_column(ForeignKey("users.id"), index=True)
     name: Mapped[str] = mapped_column(String(128))
-    created_at: Mapped[dt.datetime] = mapped_column(DateTime(timezone=True), default=utcnow)
+    created_at: Mapped[dt.datetime] = mapped_column(DateTime(timezone=True), default=version_timestamp)
 
 
 class KnowledgeFolder(Base):
@@ -527,7 +527,7 @@ class KnowledgeFolder(Base):
     user_id: Mapped[int] = mapped_column(ForeignKey("users.id"), index=True)
     domain_id: Mapped[int] = mapped_column(ForeignKey("knowledge_domains.id"))
     name: Mapped[str] = mapped_column(String(128))
-    created_at: Mapped[dt.datetime] = mapped_column(DateTime(timezone=True), default=utcnow)
+    created_at: Mapped[dt.datetime] = mapped_column(DateTime(timezone=True), default=version_timestamp)
 
 
 class KnowledgeNote(Base):

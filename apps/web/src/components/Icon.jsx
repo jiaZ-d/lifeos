@@ -7,6 +7,7 @@ const PATHS = {
   board: <><rect x="3.5" y="4" width="17" height="16" rx="2.5" /><path d="M9.2 4v16M14.8 4v16" /></>,
   records: <><path d="M4.5 19.5 5.6 15 16.4 4.2a1.8 1.8 0 0 1 2.6 0l.8.8a1.8 1.8 0 0 1 0 2.6L9 18.4l-4.5 1.1Z" /><path d="m14.8 5.8 3.4 3.4" /></>,
   knowledge: <><path d="M4.5 5.5A2 2 0 0 1 6.5 3.5H19v15H6.5a2 2 0 0 0-2 2v-15Z" /><path d="M4.5 20.5a2 2 0 0 0 2 2H19v-4" /><path d="M8.5 8h7" /></>,
+  history: <path d="M3.5 5v5h5M3.6 10A8.6 8.6 0 1 1 5 17.5M12 7.5v5l3.3 2" />,
   timeline: <><circle cx="12" cy="12" r="8.5" /><path d="M12 7v5l3.2 2.2" /></>,
   stats: <><path d="M4 20h16" /><rect x="6" y="11" width="3.4" height="6" rx="1" /><rect x="11" y="7" width="3.4" height="10" rx="1" /><rect x="16" y="13" width="3.4" height="4" rx="1" /></>,
   projections: <><circle cx="12" cy="12" r="8.5" /><path d="m15.5 8.5-2.2 5.3-5.3 2.2 2.2-5.3 5.3-2.2Z" /></>,

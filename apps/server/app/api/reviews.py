@@ -178,7 +178,9 @@ async def review(goal_id: int, ai: bool = False, body: ReviewScope | None = None
             pass
         # Include cache hits and local fallbacks in the final visibility check.
         await verify_scope()
-    return {"goal": goal, "day": day, "follow_up": reviews.follow_up(rows, day), "history": history, "stagnant": stagnant,
+    # The join is already scoped to this account. A deleted action has no status.
+    action_id = rows[-1][0].action_id if decision == "accepted" and rows[-1][1] is not None else None
+    return {"goal": goal, "day": day, "action_id": action_id, "follow_up": reviews.follow_up(rows, day), "history": history, "stagnant": stagnant,
             "suggestion": suggestion, "source": source, "decision": decision, "evidence": proof,
             "cached": cached, "selected_ids": [e["id"] for e in selected], "cited_ids": cited}
 

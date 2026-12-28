@@ -14,11 +14,16 @@ export default defineConfig({
     copyPublicDir: false, // staticAssets copies public files and only the editor runtime
     rollupOptions: {
       output: {
-        manualChunks: {
-          react: ['react', 'react-dom', 'react-router-dom'],
-          markdown: ['marked', 'dompurify'],
-          vditor: ['vditor'],
-          zrender: ['zrender'],
+        // Keep lazy controls together without dragging the shared JSX runtime
+        // or site icons into their chunk and preloading them on the home page.
+        onlyExplicitManualChunks: true,
+        manualChunks(id) {
+          if (/\/components\/(MoreRows|VersionDiff)\.jsx$/.test(id)) return 'page-controls'
+          if (id.includes('commonjsHelpers.js')) return 'react'
+          const pkg = id.split('/node_modules/').at(-1).split('/')[0]
+          if (['react', 'react-dom', 'react-router-dom', 'react-router', '@remix-run', 'scheduler'].includes(pkg)) return 'react'
+          if (['marked', 'dompurify'].includes(pkg)) return 'markdown'
+          if (['vditor', 'zrender'].includes(pkg)) return pkg
         },
       },
     },

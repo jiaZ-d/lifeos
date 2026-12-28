@@ -10,8 +10,9 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from ..route_group import RouteGroup
 from ..auth import get_current_user
 from ..db import get_db
-from ..models import Action, CaptureReceipt, Entry, EntryCategory, Goal, KnowledgeFolder, KnowledgeNote, User
+from ..models import Action, CaptureReceipt, Entry, EntryCategory, Goal, KnowledgeNote, User
 from ..services import entry_index
+from .knowledge import require_folder
 from .plan_writes import lock_account
 
 router = RouteGroup(prefix="/api/inbox", tags=["inbox"])
@@ -26,6 +27,7 @@ class FileCapture(BaseModel):
     kind: Literal["action", "entry", "note"]
     goal_id: int | None = Field(default=None, gt=0, strict=True)
     folder_id: int | None = Field(default=None, gt=0, strict=True)
+    expected_folder_created_at: dt.datetime | None = None
     category: EntryCategory = EntryCategory.routine
     date: dt.date | None = None
     minutes: int = Field(default=15, ge=0, le=240, strict=True)
@@ -44,8 +46,8 @@ async def confirm(body: FileCapture, user: User = Depends(get_current_user), db:
     receipt = await db.scalar(select(CaptureReceipt).where(
         CaptureReceipt.user_id == user.id, CaptureReceipt.request_id == body.request_id))
     if receipt:
-        if receipt.kind == "todo":
-            raise HTTPException(409, "此提交编号已用于待办，请核对原始内容。")
+        if receipt.kind not in {"action", "entry", "note"}:
+            raise HTTPException(409, "此提交编号已用于其他内容，请核对原始内容。")
         return result(receipt, True)
     if body.goal_id and not await db.scalar(select(Goal.id).where(
             Goal.user_id == user.id, Goal.id == body.goal_id)):
@@ -55,9 +57,7 @@ async def confirm(body: FileCapture, user: User = Depends(get_current_user), db:
         row = Entry(**common, content=body.text, categories=[body.category.value],
                     primary_category=body.category, ai_allowed=False, is_private=False, attachments=[])
     elif body.kind == "note":
-        if not await db.scalar(select(KnowledgeFolder.id).where(
-                KnowledgeFolder.user_id == user.id, KnowledgeFolder.id == body.folder_id)):
-            raise HTTPException(404, "请选择本账户的笔记文件夹。")
+        await require_folder(db, user.id, body.folder_id, body.expected_folder_created_at)
         row = KnowledgeNote(**common, folder_id=body.folder_id, title=body.text[:80], content_md=body.text)
     else:
         if not body.date or body.date < dt.date.today():

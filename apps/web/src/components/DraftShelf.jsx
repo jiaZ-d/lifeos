@@ -1,42 +1,48 @@
 import React, { useEffect, useState } from 'react'
-import { newId, otherDrafts, readDraft, writeDraft } from '../lib/drafts.js'
+import { isOtherDraft, otherDrafts, readDraft, writeDraft } from '../lib/drafts.js'
 
-export default function DraftShelf({ storageKey }) {
-  const [items, setItems] = useState(() => otherDrafts(storageKey))
+export default function DraftShelf({ storageKey, preview }) {
+  const [items, setItems] = useState([])
   const [error, setError] = useState('')
   useEffect(() => {
-    const refresh = () => setItems(otherDrafts(storageKey))
+    const refresh = (event) => {
+      if (event.key == null || isOtherDraft(storageKey, event.key)) setItems(otherDrafts(storageKey, preview))
+    }
+    setItems(otherDrafts(storageKey, preview))
+    setError('')
     window.addEventListener('storage', refresh)
     return () => window.removeEventListener('storage', refresh)
-  }, [storageKey])
+  }, [storageKey, preview])
 
-  const transfer = (key, remove) => {
-    const data = readDraft(key, null)
-    if (!data) return setItems(otherDrafts(storageKey))
+  const transfer = (key, data, remove) => {
+    if (remove && !window.confirm('删除这份本机草稿？已保存的内容不会受影响。')) return
+    const unchanged = () => JSON.stringify(readDraft(key, null)) === JSON.stringify(data)
+    if (!unchanged()) {
+      setItems(otherDrafts(storageKey, preview))
+      return setError('其他窗口已更新这份草稿，请核对最新内容。')
+    }
     if (remove) {
-      if (!window.confirm('删除这份本机草稿？已保存的内容不会受影响。')) return
-      if (!writeDraft(key, null)) setError('无法删除本机草稿')
-      setItems(otherDrafts(storageKey))
+      setError(writeDraft(key, null) ? '' : '无法删除本机草稿。')
+      setItems(otherDrafts(storageKey, preview))
       return
     }
-    if (data.form && !data.pendingId) data.requestId = newId()
-    if (!writeDraft(storageKey, data)) return setError('本机空间不足，无法恢复草稿。')
-    // Move the saved version. An open source tab still owns its own in-memory editor.
-    writeDraft(key, null)
+    if (readDraft(storageKey, null)) return setError('本窗口已有草稿，请先处理后再恢复。')
+    // Keep submission ids across windows. The original save may have reached
+    // the local server even when the editor never received its response.
+    if (!writeDraft(storageKey, data)) return setError('无法写入本机存储，原草稿已保留。')
+    if (unchanged()) writeDraft(key, null)
     window.location.reload()
   }
 
-  if (!items.length) return null
+  if (!items.length) return error ? <p role="alert">{error}</p> : null
   return <details className="card draft-shelf">
     <summary>恢复其他窗口的本机草稿（{items.length}）</summary>
     {error && <p role="alert">{error}</p>}
-    {items.map(({ key, data }) => <div className="row" key={key}>
-      <span className="grow">{data.tabs
-        ? data.tabs.map(tab => tab.draft?.title || '无标题笔记').join('、').slice(0, 48)
-        : (data.text || data.form?.title || data.form?.content || '无标题记录').slice(0, 48)}</span>
-      {data.savedAt && <small>{new Date(data.savedAt).toLocaleString('zh-CN')}</small>}
-      <button type="button" className="ghost" onClick={() => transfer(key, false)}>在此恢复</button>
-      <button type="button" className="text-button destructive" onClick={() => transfer(key, true)}>删除草稿</button>
+    {items.map(({ key, data, label }) => <div className="row" key={key}>
+      <span className="grow">{label}</span>
+      {Number.isFinite(data.savedAt) && <small>{new Date(data.savedAt).toLocaleString('zh-CN')}</small>}
+      <button type="button" className="ghost" onClick={() => transfer(key, data, false)}>在此恢复</button>
+      <button type="button" className="text-button destructive" onClick={() => transfer(key, data, true)}>删除草稿</button>
     </div>)}
   </details>
 }

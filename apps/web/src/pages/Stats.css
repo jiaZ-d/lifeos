@@ -1,0 +1,71 @@
+/* 执行分析 */
+.execution { overflow-wrap: anywhere; }
+.execution-summary > * + * { margin-top: var(--space-3); }
+.execution-pair > .execution-block { margin-top: var(--space-3); }
+@media (min-width: 1120px) {
+  .execution-pair:has(.execution-block) { display: grid; grid-template-columns: minmax(0, 4fr) minmax(0, 5fr); gap: var(--space-5); }
+  .execution-pair > .execution-block {
+    border-top: 0; border-left: 1px solid var(--border); padding: 0 0 0 var(--space-5); margin: 0;
+  }
+  .execution-pair:has(.execution-block) .stat-grid { display: grid; grid-template-columns: 1fr 1fr; }
+}
+.execution .execution-range { margin-top: 4px; }
+.execution-range, .execution-method, .execution-block > p { color: var(--muted); font-size: var(--text-sm); }
+.execution-note { background: var(--primary-weak); }
+.execution-note strong { font-size: var(--text-lg); }
+.execution-note p { line-height: 1.65; }
+.execution-note .inline-link { margin-left: 4px; white-space: nowrap; }
+.execution-method summary { cursor: pointer; }
+.execution-method p { max-width: 70ch; margin-top: 6px; }
+.execution-log { scroll-margin-top: 80px; }
+.execution-log > summary { cursor: pointer; color: var(--primary); font-weight: 600; }
+.execution-log .row { padding: 9px 0; border-bottom: 1px solid var(--border); }
+.execution-block { border-top: 1px solid var(--border); padding-top: var(--space-3); }
+.execution-block h3 { font-size: var(--text-md); margin-bottom: 4px; }
+.allocation-line { margin-top: var(--space-3); container-type: inline-size; }
+.allocation-line progress { display: block; width: 100%; height: 6px; margin: 6px 0; }
+.habit-weeks { display: grid; grid-template-columns: repeat(8, minmax(0, 1fr)); gap: 5px; margin-top: 6px; }
+.habit-weeks span { padding: 6px 0; text-align: center; border-radius: var(--radius-sm);
+  background: linear-gradient(to top, var(--primary-weak) var(--days), var(--card-soft) var(--days));
+  border: 1px solid var(--border); font-variant-numeric: tabular-nums; }
+.habit-weeks span:nth-child(5) { margin-left: 4px; }
+@container (width < 11rem) {
+  .habit-weeks { grid-template-columns: repeat(4, minmax(0, 1fr)); }
+  .habit-weeks span:nth-child(5) { margin-left: 0; }
+}
+@media (max-width: 600px) {
+  .execution .segmented button { padding-inline: 8px; }
+  .execution .section-heading { gap: 4px 6px; }
+  .execution .stat-grid { display: grid; grid-template-columns: 1fr 1fr; gap: 12px 8px; }
+  .execution .stat-value { font-size: var(--text-xl); }
+  .execution .execution-note { padding: 12px; }
+  .execution-method summary, .execution-log > summary { padding: 8px 0; }
+  .execution .execution-log { margin-top: 0; }
+}
+
+/* 月度与季度回顾 */
+.decision-card { overflow-wrap: anywhere; font-variant-numeric: tabular-nums; }
+.decision-card .panel-soft { display: grid; gap: 10px; }
+.period-axis, button.period-select {
+  display: grid; grid-template-columns: 126px minmax(0, 1fr) 110px 90px; gap: 12px; align-items: center;
+  padding: 8px 12px; width: 100%; text-align: left;
+}
+.period-axis { overflow-wrap: anywhere; color: var(--muted); font-size: var(--text-sm); }
+.period-axis > :nth-last-child(-n+2), .period-select > :nth-last-child(-n+2) { text-align: right; }
+button.period-select { white-space: normal; overflow-wrap: anywhere; background: transparent; color: var(--text); border: 1px solid transparent; }
+button.period-select[aria-pressed="true"], button.period-select:hover { background: var(--primary-weak); color: var(--primary); }
+button.period-select[aria-pressed="true"] { border-color: var(--primary); }
+.period-track, .period-track span { display: block; background: var(--border); height: 9px; border-radius: 6px; }
+.period-track span { background: var(--primary); }
+.period-track:empty { height: 0; background: transparent; border-top: 2px dashed var(--border); }
+.period-goal, .advice-row { display: grid; gap: 6px; border-top: 1px solid var(--border); padding-top: 12px; }
+.period-goal p { color: var(--warn); font-size: var(--text-sm); }
+.advice-row { grid-template-columns: minmax(0, 1fr) auto; }
+.advice-row small { grid-column: 1 / -1; }
+@media (max-width: 600px) {
+  .period-axis, button.period-select { grid-template-columns: min(7.25rem, 40%) minmax(0, 1fr) min(5rem, 28%) min(4rem, 24%); font-size: var(--text-sm); padding: 9px 4px; gap: 4px; }
+  .period-axis { font-size: 0.75rem; }
+  .period-axis > :nth-child(2) { display: none; }
+  .period-axis > :nth-child(3) { grid-column: 3; }
+  .decision-card .stat-grid { grid-template-columns: repeat(auto-fit, minmax(115px, 1fr)); }
+}

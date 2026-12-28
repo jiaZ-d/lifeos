@@ -13,7 +13,7 @@ import { RECURRENCE_CN } from '../lib/parse.js'
 import { formatDateCN } from '../lib/format.js'
 
 const statusLabels = { waiting: '等待中', open: '待完成', debt: '待重新安排', done: '已完成', given_up: '已放弃' }
-const scopes = [['upcoming', '未来 7 天'], ['open', '未完成'], ['waiting', '等待中'], ['all', '全部']]
+const scopes = [['upcoming', '明起 7 天'], ['open', '未完成'], ['waiting', '等待中'], ['all', '全部']]
 const limit = 20
 
 export default function Agenda() {
@@ -99,11 +99,11 @@ export default function Agenda() {
       </>}
       {error ? <div role="alert" className="notice error">{error} <button className="text-button" onClick={reload}>重试</button></div>
         : !result ? <Loading label="正在读取安排…" /> : !result.items.length ?
-          <EmptyState title={target ? '没有找到这条待办。' : scope === 'upcoming' && !query ? '未来 7 天还没有安排。' : '没有符合条件的待办。'}
+          <EmptyState title={target ? '没有找到这条待办。' : scope === 'upcoming' && !query ? '明起 7 天还没有安排。' : '没有符合条件的待办。'}
             action={!target && (scope !== 'all' || query || date) &&
               <button className="text-button" onClick={() => { reset('all'); setQuery('') }}>查看全部待办</button>} />
           : <>
-            {!target && <p className="muted" role="status">共 {result.total} 条{scope === 'upcoming' ? ' · 从明天起算' : ''}</p>}
+            {!target && <p className="muted" role="status">共 {result.total} 条{scope === 'upcoming' ? ' · 不含今天' : ''}</p>}
             {result.items.map(item => <article className="agenda-item" key={item.id}>
               <div>
                 <div className="row">

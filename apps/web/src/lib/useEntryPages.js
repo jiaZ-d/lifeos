@@ -5,8 +5,8 @@ const SIZE = 50
 
 // The server orders by time and id. Keep the cursor separate from the rows
 // so that deleting the last visible item doesn't move the next page.
-export function useEntryPages(category, linkedId) {
-  const url = linkedId ? '/api/entries?entry_id=' + linkedId
+export function useEntryPages(category, linkedId, linkedAt) {
+  const url = linkedId ? '/api/entries?entry_id=' + linkedId + (linkedAt ? '&entry_at=' + encodeURIComponent(linkedAt) : '')
     : `/api/entries?category=${category}&limit=${SIZE}`
   const [page, setPage] = useState(null)
   const request = useRef(null)

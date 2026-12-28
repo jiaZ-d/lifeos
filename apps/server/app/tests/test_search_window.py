@@ -5,7 +5,7 @@ from sqlalchemy import update
 
 from app import db
 from app.models import Entry, KnowledgeNote
-from .acceptance import acceptance_client, post, register
+from .acceptance import acceptance_client, get, post, register
 
 
 async def add(c, headers, title):
@@ -152,3 +152,93 @@ async def test_palette_uses_lightweight_results_and_no_other_account(acceptance_
     assert set(found["todos"][0]) == {"id", "title", "status", "date"}
     assert "不带回" not in str(found)
     assert not (await post(c, owner, "/api/search/quick", json={"q": "x" * 121}))["failed"]
+
+
+async def test_notebook_search_uses_one_scope_and_metadata_only_title_mode(acceptance_client):
+    from sqlalchemy import event
+
+    c = acceptance_client
+    owner = await register(c, "search-within")
+    guest = await register(c, "search-within-guest")
+    kb = "/api/knowledge"
+    area = await post(c, owner, kb + "/domains", json={"name": "记录"})
+    books = [await post(c, owner, f"{kb}/domains/{area['id']}/folders", json={"name": name})
+             for name in ["观察", "研究"]]
+    target = books[0]["id"]
+    ids = []
+    for i in range(12):
+        note = await post(c, owner, kb + "/notes", json={
+            "folder_id": books[i % 2]["id"],
+            "title": ("50%_Story" if i % 4 == 0 or i % 2 else "手记") + str(i),
+            "content_md": "正文带有 50%_STORY 只在这里展示。" * 500,
+        })
+        ids.append(note["id"])
+    async with db.SessionLocal() as session:
+        await session.execute(update(KnowledgeNote).values(updated_at=dt.datetime(2025, 1, 1)))
+        await session.commit()
+    folder = (await get(c, owner, kb + "/folders"))[0]
+    scoped = {"q": "50%_story", "folder_id": target, "folder_created_at": folder["created_at"], "limit": 2}
+    url = kb + "/search"
+
+    async def collect(options):
+        hits = []
+        page = options
+        for _ in range(10):
+            found = await post(c, owner, url, json=page)
+            hits.extend(found["notes"])
+            if not found["next_cursor"]:
+                return hits
+            page = {**options, **found["next_cursor"]}
+        assert False, "cursor did not terminate"
+
+    full = await collect(scoped)
+    assert [row["id"] for row in full] == [ids[i] for i in (8, 4, 0, 10, 6, 2)]
+    assert all(row["folder_id"] == target and "正文" in row["snippet"] for row in full)
+    all_notes = await collect({"q": "50%_story", "limit": 4})
+    assert len(all_notes) == 12
+    assert all_notes == (await c.get(url, headers=owner, params={"q": "50%_story"})).json()
+    assert (await post(c, guest, url, json=scoped)) == {"notes": [], "next_cursor": None}
+    assert await collect({**scoped, "folder_created_at": "2000-01-01T00:00:00"}) == []
+    assert await collect({**scoped, "q": "50%XStory"}) == []
+
+    statements = []
+
+    def capture(conn, cur, sql, params, ctx, many):
+        if "knowledge_notes" in sql:
+            statements.append(sql)
+
+    event.listen(db.engine.sync_engine, "before_cursor_execute", capture)
+    try:
+        titles = await collect({**scoped, "title_only": True})
+    finally:
+        event.remove(db.engine.sync_engine, "before_cursor_execute", capture)
+    assert [row["id"] for row in titles] == [ids[i] for i in (8, 4, 0)]
+    assert all(row["snippet"] == "" for row in titles)
+    assert len(statements) == 2 and all("content_md" not in sql for sql in statements)
+    for invalid in [{"folder_id": True}, {"folder_id": -1}, {"limit": 0}, {"title_only": 1}, {"before_id": 1},
+                    {"title_only": True, "before_title": False, "before": "2026-02-10", "before_id": 1},
+                    {"folder_created_at": "2026-02-10"}, {"q": "字" * 121}]:
+        assert (await c.post(url, headers=owner, json={"q": "xx", **invalid})).status_code == 422
+
+
+async def test_snippet_keeps_the_whole_keyword_and_unicode_offsets(acceptance_client):
+    c = acceptance_client
+    owner = await register(c, "long-snippet")
+    kb = "/api/knowledge"
+    area = await post(c, owner, kb + "/domains", json={"name": "摘录"})
+    book = await post(c, owner, f"{kb}/domains/{area['id']}/folders", json={"name": "阅读"})
+    keyword = "甲乙" * 57 + "Ab%_🪶Z"
+    assert len(keyword) == 120
+    text = "İ📝" * 50000 + keyword + "段落末尾" * 1000
+    await post(c, owner, kb + "/notes", json={"title": "直接命中", "content_md": text, "folder_id": book["id"]})
+
+    async def excerpt(q):
+        data = await post(c, owner, kb + "/search", json={"q": q})
+        assert len(data["notes"]) == 1 and data["next_cursor"] is None
+        return data["notes"][0]["snippet"]
+
+    assert await excerpt(keyword.lower()) == "…" + keyword + "…"
+    assert "Ab%_🪶Z" in await excerpt("aB%_🪶z")
+    assert await excerpt("直接命中") == text[:120] + "…"
+    assert await excerpt("İ📝") == text[:120] + "…"
+    assert "段落末尾" in await excerpt("段落末尾")

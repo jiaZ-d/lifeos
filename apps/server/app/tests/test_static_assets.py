@@ -7,7 +7,7 @@ import pytest
 from starlette.applications import Starlette
 from starlette.routing import Mount
 
-from app.static_assets import PublicAssets
+from app.static_assets import PublicAssets, mount_frontend
 
 
 @pytest.mark.parametrize(("name", "mime"), [("app.js", "text/javascript"), ("theme.css", "text/css")])
@@ -55,3 +55,31 @@ async def test_missing_stale_or_unrelated_variants_are_never_served(tmp_path):
         (tmp_path / "file.json").write_bytes(b"{}")
         (tmp_path / "file.json.gz").write_bytes(gzip.compress(b"unused"))
         assert (await client.get("/file.json")).content == b"{}"
+
+
+async def test_page_fallback_never_claims_api_paths(tmp_path):
+    from fastapi import FastAPI
+
+    app = FastAPI()
+
+    @app.post("/api/example")
+    async def known():
+        return {"ok": True}
+
+    (tmp_path / "assets").mkdir()
+    (tmp_path / "index.html").write_text("<main>LifeOS</main>")
+    (tmp_path / "sw.js").write_text("// worker")
+    mount_frontend(app, tmp_path)
+    async with AsyncClient(transport=ASGITransport(app=app), base_url="http://local") as client:
+        for path in ("/api", "/api/stats/backup-sync", "/api/missing"):
+            for method in ("GET", "POST", "DELETE"):
+                result = await client.request(method, path)
+                assert result.status_code == 404 and result.json() == {"detail": "Not Found"}
+        rejected = await client.get("/api/example")
+        assert rejected.status_code == 405 and rejected.headers["allow"] == "POST"
+        assert (await client.post("/api/example")).json() == {"ok": True}
+        for path in ("/", "/index.html", "/timeline", "/apiary", "/sw.js"):
+            response = await client.get(path)
+            assert response.text == ("// worker" if path == "/sw.js" else "<main>LifeOS</main>")
+            assert response.headers["cache-control"] == "no-cache"
+        assert (await client.head("/timeline")).content == b""

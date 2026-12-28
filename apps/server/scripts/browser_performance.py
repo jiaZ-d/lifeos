@@ -41,6 +41,7 @@ def paint(page, event, trigger, ready):
     """Start inside the DOM event, excluding driver IPC and locator wait time."""
     page.evaluate("""([event, ready]) => {
       window.paintResult = null
+      if (ready === 'year') performance.clearResourceTimings()
       document.addEventListener(event, () => {
         const start = performance.now()
         const observer = new MutationObserver(() => {
@@ -57,10 +58,32 @@ def paint(page, event, trigger, ready):
           if (!complete) return
           const readyMs = performance.now() - start
           observer.disconnect()
-          requestAnimationFrame(() => requestAnimationFrame(() => {
-            window.paintResult = {ms: performance.now() - start, ready_ms: readyMs, elements: document.getElementsByTagName('*').length,
-              js_heap_bytes: performance.memory?.usedJSHeapSize}
-          }))
+          requestAnimationFrame(() => {
+            const firstFrame = performance.now() - start
+            requestAnimationFrame(() => {
+              const elapsed = performance.now() - start
+              const result = {ms: elapsed, ready_ms: readyMs, elements: document.getElementsByTagName('*').length,
+                js_heap_bytes: performance.memory?.usedJSHeapSize}
+              if (ready === 'year') {
+                // No API instrumentation in production. End at the same two frame
+                // callbacks as other pages, including after the cross-page workflow.
+                const requests = performance.getEntriesByType('resource').filter(r => {
+                  const url = new URL(r.name)
+                  return r.startTime >= start && url.pathname === '/api/timeline'
+                    && url.searchParams.get('view') === 'year' && !url.searchParams.has('after_id')
+                })
+                const entry = requests[0]
+                result.requests = requests.length
+                if (entry) Object.assign(result, {
+                  dispatch_ms: entry.startTime - start, http_ms: entry.duration,
+                  ttfb_ms: entry.responseStart - entry.startTime, encoded_bytes: entry.encodedBodySize,
+                  dom_ms: start + readyMs - entry.responseEnd, frames_ms: elapsed - readyMs,
+                  frame1_ms: firstFrame - readyMs, frame2_ms: elapsed - firstFrame,
+                })
+              }
+              window.paintResult = result
+            })
+          })
         })
         observer.observe(document.body, {childList: true, subtree: true, characterData: true})
       }, {capture: true, once: true})
@@ -129,6 +152,7 @@ def run(browser, base, root, args):
         page.goto(base + "/timeline")
         page.locator(".summary-title").wait_for()
         readings["year"].append(paint(page, "click", button("年").click, "year"))
+        assert readings["year"][-1]["requests"] == 1, readings["year"][-1]
         expect(page.locator(".summary-main")).to_contain_text(f"共留下 {args.rows} 条记录")
         if not args.legacy and not args.first_only:
             expect(page.locator(".tl-item")).to_have_count(50)

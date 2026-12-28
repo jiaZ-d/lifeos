@@ -52,6 +52,7 @@ async function request(method, url, body, isForm = false, binary = false, { sign
     } catch {}
     const error = new Error(msg === 'Wrong PIN' ? 'PIN 不正确，请重试。' : msg)
     error.status = res.status
+    error.headers = res.headers
     throw error
   }
   return binary ? res.blob() : res.json()
@@ -71,6 +72,6 @@ export const api = {
   post: (url, body, options) => request('POST', url, body, false, false, options),
   putFile: (url, file, preview) => request('PUT', url, file, true, false, { preview }),
   put: (url, body) => request('PUT', url, body),
-  del: (url) => request('DELETE', url),
+  del: (url, options) => request('DELETE', url, null, false, false, options),
   postForm: (url, formData) => request('POST', url, formData, true),
 }

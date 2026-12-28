@@ -1,6 +1,7 @@
 import React, { useEffect, useState } from 'react'
 import { Link, useBlocker, useOutletContext } from 'react-router-dom'
 import { api } from '../api.js'
+import { CATEGORY_CN } from '../lib/format.js'
 import { draftKey, readDraft, writeDraft } from '../lib/drafts.js'
 import DraftShelf from './DraftShelf.jsx'
 import { Icon } from './Icon.jsx'
@@ -8,6 +9,7 @@ import { Markdown } from './Markdown.jsx'
 import { Notice } from './Feedback.jsx'
 import { ConfirmModal } from './Modal.jsx'
 
+const reportPreview = data => data?.form?.content
 const labels = { week: '周报', month: '月报', year: '年报' }
 const sourceNames = { ai: 'AI 生成', local: '本地生成', edited: '已编辑' }
 
@@ -24,6 +26,8 @@ export default function PeriodReport({ data, canLeave, sectionRef, back }) {
   const [kept, setKept] = useState(true)
   const [busy, setBusy] = useState(false)
   const [candidate, setCandidate] = useState(null)
+  const [sample, setSample] = useState(null)
+  const sampleOpen = !!sample?.samples
   const [confirm, setConfirm] = useState('')
   const [notice, setNotice] = useState(null)
   const [retry, setRetry] = useState(0)
@@ -32,10 +36,11 @@ export default function PeriodReport({ data, canLeave, sectionRef, back }) {
   const stale = draft && report && draft.version !== report.version
 
   useEffect(() => {
-    let active = true
-    api.get(path).then(saved => { if (active) setReport(saved) })
-      .catch(e => { if (active) setNotice({ text: e.message, error: true }) })
-    return () => { active = false }
+    const request = new AbortController()
+    const { signal } = request
+    api.get(path, { signal }).then(saved => { if (!signal.aborted) setReport(saved) })
+      .catch(e => { if (!signal.aborted) setNotice({ text: e.message, error: true }) })
+    return () => request.abort()
   }, [path, retry])
 
   useEffect(() => {
@@ -68,6 +73,9 @@ export default function PeriodReport({ data, canLeave, sectionRef, back }) {
     try {
       await operation()
     } catch (e) {
+      if (e.status === 412) {
+        setSample({ stale: true })
+      }
       if (e.status === 409) {
         setCandidate(null)
         setRetry(n => n + 1)
@@ -78,15 +86,31 @@ export default function PeriodReport({ data, canLeave, sectionRef, back }) {
     }
   }
 
-  function generate() {
+  // Retain the reviewed revision for the next AI request, but release
+  // the excerpts as soon as the reader closes the preview.
+  function closeSample() {
+    if (sampleOpen) setSample({ revision: sample.revision })
+  }
+
+  function inspect() {
+    if (busy) return
+    if (sampleOpen) return closeSample()
+    run(async () => setSample(await api.get(path + '/sample')))
+  }
+
+  function generate(localOnly) {
     run(async () => {
-      const result = await api.post('/api/timeline/reports/generate', { period_type: view, period_key: period })
+      const result = await api.post('/api/timeline/reports/' + (localOnly ? 'local' : 'generate'), {
+        period_type: view, period_key: period, compact: true,
+        expected_sample: localOnly ? undefined : sample?.revision,
+      })
+      closeSample()
       if (result.preview) {
         if (result.version !== report.version) setReport(await api.get(path))
         setCandidate(result)
       } else {
         setReport(result)
-        setNotice({ text: result.degraded ? '已在本机生成摘要。' : '已生成报告，可继续编辑。' })
+        setNotice({ text: result.source === 'local' ? '已在本机生成摘要。' : '已生成报告，可继续编辑。' })
       }
     })
   }
@@ -113,33 +137,59 @@ export default function PeriodReport({ data, canLeave, sectionRef, back }) {
     })
   }
 
-  return <section ref={sectionRef} tabIndex={-1} className="card report" aria-label={labels[view]}>
+  return <section ref={sectionRef} tabIndex={-1} className="card report" aria-label={labels[view]}
+    data-reviewing={busy || sampleOpen || editing || Boolean(candidate) || undefined}>
     <div className="report-head">
       <div className="t"><Icon name="timeline" size={15} />{labels[view]} · {label}
         {report?.exists && <span className="badge">{sourceNames[report.source] || '历史版本'}</span>}
       </div>
       {back && <button type="button" className="text-button" onClick={back}>回到本期概览 ↑</button>}
-      {!report && notice && <button className="ghost" onClick={() => setRetry(n => n + 1)}>重试</button>}
+      {!report && notice && <button className="ghost" onClick={() => { setNotice(null); setRetry(n => n + 1) }}>重试</button>}
       {report && !editing && !candidate && <div className="row">
-        {!draft && <button className="ghost" disabled={busy} onClick={generate}>
-          <Icon name="sparkle" />{busy ? '处理中…' : report.exists ? '重新生成' : 'AI 生成'}
-        </button>}
-        {(report.exists || draft) && <button className="ghost" disabled={busy} onClick={() => setEditing(true)}>
+        {!draft && <>
+          <button type="button" className="ghost" disabled={busy} onClick={() => generate(true)}>仅本机生成</button>
+          <button type="button" disabled={busy || sample?.stale} onClick={() => generate(false)}>
+            <Icon name="sparkle" />{report.exists ? 'AI 重新生成' : 'AI 生成'}
+          </button>
+        </>}
+        {(report.exists || draft) && <button className="ghost" disabled={busy} onClick={() => { closeSample(); setEditing(true) }}>
           <Icon name="edit" />{draft ? '继续编辑草稿' : '编辑'}
         </button>}
         {!draft && report.can_restore && <button className="text-button" disabled={busy} onClick={() => setConfirm('restore')}>恢复上一版</button>}
       </div>}
     </div>
-    <p className="muted">本期共 {data.overview.entries} 条记录，当前可用于摘要的有 {data.usable_entries} 条。私密与未授权记录不参与。
-      {data.usable_entries > 0 && '生成时会向配置的模型发送获准的记录摘录和分类统计。'}</p>
-    {view === 'week' && <Link to="/goals">查看最近 7 天目标变化与采纳结果 →</Link>}
+    <div className="report-scope">
+      <p className="muted">本期共 {data.overview.entries} 条记录，当前可用于摘要的有 {data.usable_entries} 条。私密与未授权记录不参与。</p>
+      {report && !editing && !candidate && !draft && <>
+        <p className="muted">仅本机生成不调用模型。使用 AI 时只发送周期、授权数量、分类统计和最多 40 条摘录。</p>
+        <button type="button" className="text-button" aria-expanded={sampleOpen} aria-disabled={busy}
+          onClick={inspect}>{sampleOpen ? '收起 AI 摘录' : sample?.stale ? '重新核对摘录' : '查看 AI 摘录'}</button>
+        {sampleOpen && <div className="report-sample panel-soft" role="region" aria-label="本次 AI 摘录">
+          <strong>获准 {sample.total_entries} 条 · 选取 {sample.samples.length} 条</strong>
+          <div className="report-totals">
+            {Object.entries(sample.category_counts).map(([key, n]) =>
+              <span key={key}>{CATEGORY_CN[key] || key} {n}</span>)}
+          </div>
+          {sample.samples.length ? <>
+            <p className="muted">按分类和时间选取，保留每类的首尾。核对后若发送内容变化，会暂停生成。</p>
+            <ol tabIndex={0} aria-label="按时间排列的摘录">
+              {sample.samples.map(([key, text], i) => <li key={i}>
+                <span className={'badge cat cat-' + key}>{CATEGORY_CN[key] || key}</span> {text || '（无文字）'}
+              </li>)}
+            </ol>
+          </> : <p>当前没有可用摘录，生成时不会调用模型。</p>}
+        </div>}
+      </>}
+      {view === 'week' && <Link to="/goals">查看最近 7 天目标变化与采纳结果 →</Link>}
+      {busy && <p className="muted" role="status">处理中…</p>}
+    </div>
     <Notice notice={notice} />
-    {!draft && !editing && !candidate && <DraftShelf storageKey={storageKey} />}
+    {!draft && !editing && !candidate && <DraftShelf storageKey={storageKey} preview={reportPreview} />}
     {report && editing && <div className="report-body">
       {stale && <div className="notice" role="alert">已保存的版本有变化。请核对下方最新版，草稿仍在。
         <button type="button" className="text-button" onClick={() => changeDraft(draft.content, report.version)}>已核对，沿用草稿</button>
       </div>}
-      <textarea className="report-editor" aria-label="报告正文" disabled={busy} maxLength={1000000}
+      <textarea className="report-editor" aria-label="报告正文" autoFocus disabled={busy} maxLength={1000000}
         value={draft?.content ?? report.content_md} onChange={e => changeDraft(e.target.value)} />
       <div className="edit-bar">
         <span role="status" className="muted">{unsafe ? '本机草稿写入失败，请先保存或复制。'
