@@ -42,7 +42,11 @@ export default function Goals() {
   }, [loading, materialsId])
   const scrollToGoal = id => document.getElementById('goal-' + id)?.scrollIntoView({ block: 'center' })
   useEffect(() => {
-    if (!loading && reviewId) scrollToGoal(reviewId)
+    if (!loading && reviewId) {
+      const review = document.getElementById('goal-review-' + reviewId)
+      review?.focus({ preventScroll: true })
+      review?.scrollIntoView({ block: 'start' })
+    }
   }, [loading, reviewId])
   const [open, setOpen] = useState({})
   useEffect(() => {
@@ -250,7 +254,7 @@ export default function Goals() {
 
       {goals.length > 0 && <WeeklyReview initialOpen={params.get('week') === 'next'} reload={load} goals={goals} week={week} onSelect={id => {
         setReviewId(id)
-        scrollToGoal(id)
+        if (reviewId === id) document.getElementById('goal-review-' + id)?.scrollIntoView({ block: 'start' })
       }} />}
       {goals.length > 0 && <div className="card goal-board">
       {goals.map((g) => {
@@ -285,6 +289,7 @@ export default function Goals() {
               <div className="goal-actions">
                 {!compact && materials}
                 <button type="button" className="text-button" aria-expanded={reviewId === g.id}
+                  aria-controls={reviewId === g.id ? 'goal-review-' + g.id : undefined}
                   onClick={() => setReviewId(reviewId === g.id ? null : g.id)}>
                   {reviewId === g.id ? '收起复盘' : '进度复盘'}
                 </button>
@@ -309,7 +314,7 @@ export default function Goals() {
                 </MoreMenu>
               </div>
             </div>
-            <div className="goal-sub">
+            {reviewId !== g.id && <div className="goal-sub">
               {g.status === 'active' && g.gap != null && <span className={g.gap < 0 ? 'badge warn' : 'muted'}>
                 {gapText(g.gap)}
               </span>}
@@ -320,7 +325,7 @@ export default function Goals() {
                 <div className="progress" role="img" aria-label={`进度 ${percent}%`}><div style={{ width: `${percent}%` }} /></div>
                 <span className="muted goal-percent">{percent}%</span>
               </div>
-            </div>
+            </div>}
             {g.tracking === 'plan' && g.task_count > 0 && g.direct_total > 0 &&
               <small className="muted">直接安排的步骤已完成 {g.direct_done} / {g.direct_total}。上方进度按任务树计算。</small>}
             {g.tracking === 'plan' && g.status === 'active' && g.progress === 1 &&

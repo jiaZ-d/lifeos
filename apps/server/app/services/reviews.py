@@ -19,6 +19,11 @@ def plan_fields(goal, *, for_model=False):
     return fields
 
 
+def matches(row, goal):
+    return (row is not None and row.actual == round(goal["progress"] * 100, 1)
+            and row.expected == goal["expected"] and row.plan == plan_fields(goal))
+
+
 async def capture(db, user_id, goals, day, *, scheduled=False):
     if day != dt.date.today():
         return
@@ -46,13 +51,13 @@ async def past_goals(db, user_id, day):
 
 def local_step(goal):
     if goal["next_task"]:
-        return f"用 15 分钟推进：{goal['next_task']}"[:256]
+        return f"推进：{goal['next_task']}"[:256]
     if goal["tracking"] == "numeric":
         remaining = max(0, goal["target"] - goal["current_value"])
         return f"{goal['title']}：完成下一步并更新进度（还差 {remaining:g}{goal['unit'] or ''}）"[:256]
     if goal["tracking"] == "habit":
         return f"完成一次「{goal['title']}」打卡"[:256]
-    return f"为「{goal['title']}」列出下一步并执行 15 分钟"[:256]
+    return f"为「{goal['title']}」列出并执行下一步"[:256]
 
 
 def decision_context(goal, source):
@@ -109,12 +114,16 @@ def outcome(row, status, done_at, after):
         result = "done" if row.day <= done_at.date() < end else "late"
     else:
         result = "unknown" if status == "done" else "unfinished"
-    start = row.decision_context or {}
+    context = row.decision_context or {}
+    # A new checklist item changes the denominator. Compare the resulting
+    # plan to D+7, keeping the actual pre-decision observation for the record.
+    start = context.get("after_add", context)
     plan = start.get("plan", row.plan)
     actual = start.get("actual", row.actual)
     expected = start.get("expected", row.expected)
     item = {"day": row.day, "end": end, "title": row.suggestion,
-            "source": start.get("source", "unknown"), "baseline": "decision" if start else "snapshot",
+            "source": context.get("source", "unknown"),
+            "baseline": "after_add" if "after_add" in context else "decision" if start else "snapshot",
             "result": result, "change": None, "gap_change": None, "reason": None}
     if not after:
         item["reason"] = "missing"

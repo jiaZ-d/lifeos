@@ -4,7 +4,7 @@ import { api } from '../api.js'
 import { Loading } from './Feedback.jsx'
 import { Stat } from './Stat.jsx'
 
-const names = { plan: '计划', numeric: '数值', habit: '习惯', local: '本地建议', ai: 'AI 建议', unknown: '未标记' }
+const names = { plan: '计划', numeric: '数值', habit: '习惯', local: '本地建议', ai: 'AI 建议', existing: '沿用待办', unknown: '未标记' }
 
 function Breakdown({ groups, title }) {
   return <div className="impact-group">
@@ -53,7 +53,7 @@ export default function ReviewImpact({ revision }) {
               total={t.comparable || undefined} unit="项" />
           </div>
           {t.gap_samples > 0 && <p>有 {t.gap_samples} 项能比较计划进度，其中 {t.gap_improved} 项的实际进度增幅超过预期。</p>}
-          <p className="muted">采纳当天算第 1 天。按期完成的建议中，用采纳时和 7 天后同一星期几的目标进度比较。
+          <p className="muted">采纳当天算第 1 天。按期完成的建议中，比较采纳时与满 7 天的进度。新增计划步骤时，用新增后的进度作基准。
             {t.comparable > 0 && '其中 ' + t.unchanged + ' 项持平，' + t.declined + ' 项下降。'}
             {t.missing > 0 && t.missing + ' 项缺少快照。'}{t.changed > 0 && t.changed + ' 项目标口径已变。'}
             {t.legacy > 0 && t.legacy + ' 项旧记录以采纳日快照为基准。'}

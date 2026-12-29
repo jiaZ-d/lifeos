@@ -146,6 +146,9 @@ def exercise(page: Page, base: str, live: bool):
 
     nav("目标")
     button("进度复盘").click()
+    expect(page.locator(".review-action")).to_be_visible()
+    if page.get_by_role("button", name="沿用待办", exact=True).count():
+        button("新增一步").click()
     page.locator(".review-scope summary").click()
     page.get_by_label(ALLOWED).check()
     review = submit("AI 调整建议", "/review?ai=true")

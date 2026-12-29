@@ -1,0 +1,1411 @@
+{
+  "project": "LifeOS",
+  "version": "2.12.0",
+  "date": "2026-12-29",
+  "baseline": "9fa4391 (2.11.0)",
+  "environment": {
+    "system": "Windows",
+    "python": "3.12.15",
+    "node": "24.14.0",
+    "chrome": "159.0.8154.113",
+    "playwright": "1.65.3",
+    "database": "temporary SQLite (synthetic accounts only)",
+    "real_provider": false
+  },
+  "checks": {
+    "pytest": {
+      "full-final": "272 passed, 7 deselected in 180.48s (0:03:00)",
+      "standalone": "272 passed, 7 deselected in 149.44s (0:02:29)"
+    },
+    "frontend": {
+      "Asia/Shanghai": [
+        "recovery is limited to another window of this account, creation time and area",
+        "record recovery skips private and malformed neighbors while keeping old and new shapes",
+        "a failed storage write preserves the existing copy and reports failure",
+        "notebook deletion compares links only, ignoring text changes, foreign accounts and broken tabs",
+        "relative days and next calendar week cross a year",
+        "recurring weekday is kept together",
+        "Chinese durations, decimal hours and overlong estimates stay visible",
+        "quick record preserves the original wording",
+        "calendar labels use civil dates even across timezones, leap years and early years",
+        "decision dates stay on local calendar labels across leap day, DST and year end",
+        "numeric pace includes today, has no fictional deadline and handles small remainders",
+        "habit guidance counts remaining distinct days, including unfilled Sunday only once",
+        "missing comparisons stay distinct from flat progress and widening gaps"
+      ],
+      "America/Los_Angeles": [
+        "recovery is limited to another window of this account, creation time and area",
+        "record recovery skips private and malformed neighbors while keeping old and new shapes",
+        "a failed storage write preserves the existing copy and reports failure",
+        "notebook deletion compares links only, ignoring text changes, foreign accounts and broken tabs",
+        "relative days and next calendar week cross a year",
+        "recurring weekday is kept together",
+        "Chinese durations, decimal hours and overlong estimates stay visible",
+        "quick record preserves the original wording",
+        "calendar labels use civil dates even across timezones, leap years and early years",
+        "decision dates stay on local calendar labels across leap day, DST and year end",
+        "numeric pace includes today, has no fictional deadline and handles small remainders",
+        "habit guidance counts remaining distinct days, including unfilled Sunday only once",
+        "missing comparisons stay distinct from flat progress and widening gaps"
+      ],
+      "Pacific/Kiritimati": [
+        "recovery is limited to another window of this account, creation time and area",
+        "record recovery skips private and malformed neighbors while keeping old and new shapes",
+        "a failed storage write preserves the existing copy and reports failure",
+        "notebook deletion compares links only, ignoring text changes, foreign accounts and broken tabs",
+        "relative days and next calendar week cross a year",
+        "recurring weekday is kept together",
+        "Chinese durations, decimal hours and overlong estimates stay visible",
+        "quick record preserves the original wording",
+        "calendar labels use civil dates even across timezones, leap years and early years",
+        "decision dates stay on local calendar labels across leap day, DST and year end",
+        "numeric pace includes today, has no fictional deadline and handles small remainders",
+        "habit guidance counts remaining distinct days, including unfilled Sunday only once",
+        "missing comparisons stay distinct from flat progress and widening gaps"
+      ]
+    },
+    "strict_audit": {
+      "checks": {
+        "progress": true,
+        "month_strip": true,
+        "offline_report": true,
+        "scheduled_review": true,
+        "monthly_scope": true,
+        "thinking_off": true,
+        "growth_restore": true,
+        "local_backup": true,
+        "dated_effort": true,
+        "large_restore": true,
+        "nightly": true
+      },
+      "browser": {
+        "window_draft": true,
+        "attachment_retry": true
+      }
+    },
+    "browser": {
+      "ai_e2e": [
+        "lost response, edited retry and cache, 3 unique annual tasks",
+        "monthly, weekly, board, 3 unique actions and retry feedback",
+        "complete, actual time, summary, source and persisted reload",
+        "review, consent, one accepted action and reload",
+        "authorized scope, offline templates adapter calls: 9"
+      ],
+      "collections": [
+        "folder move after opening, stale confirmation refused, retry only previews and Escape returns focus",
+        "same-count Markdown update protected, changed title marked, refreshed scope deletes once",
+        "unavailable preview, three pages, membership changes invalidate all pages before deletion",
+        "lost delete response then same-name same-ID replacement never replays delete",
+        "dirty background editor blocks single and domain removal, view restores active input",
+        "a note moved into the target folder in another window still protects the local draft",
+        "new draft blocks empty book removal and survives ID reuse, reload and explicit reselection",
+        "old unversioned browser draft requires an explicit notebook and keeps its original content",
+        "inbox reads folders only, retries unavailable picker and never files to a replacement silently",
+        "rapid text entry, repeated Enter and a whole phrase each issue just one matching search",
+        "IME commits one query, title and scope filters issue one request each, widen scope without retyping",
+        "scoped search pagination, second-page focus and retained results without an extra request",
+        "scoped search retry, outdated responses ignored and terms absent from request URLs",
+        "responsive search filters, 320–1366 CSS pixels, enlarged text and return to notebook",
+        "literal title and snippet highlights preserve punctuation, original case and markup as text",
+        "immediate current-book titles, failed refresh, retry from top, no duplicate or missing IDs and no late overwrite",
+        "latest keystrokes survive immediate reload, route navigation, history back/forward and inline search",
+        "quota failure blocks immediate navigation, preserves previous draft, recovers after retry and explicit discard",
+        "complete notebook list includes empty books, duplicate titles have paths, a new book invalidates both pages",
+        "two independent windows, late unsaved draft cancels delete, scoped IDs only, explicit removal and save as copy",
+        "delayed and unavailable delete panel, cancel, focus, reload and zero unintended deletes",
+        "offline inbox staging, filing panel unavailable, reload and recovery without replay",
+        "full 50-row notebook prefix reuses the existing library page without a second fetch",
+        "reused note id never opens replacement content and directory refresh requires explicit selection",
+        "stale continuation stops, no mixed pages, restored access after reselecting the book",
+        "fresh result replaces the old reader in place and leaves an active draft intact",
+        "no full-tree request, external connection or page error, Chrome 159.0.8154.113"
+      ],
+      "continuity": [
+        "first account setup styled before visiting settings, no unrelated route imports",
+        "new and edited note survive lost acknowledgement and reload without duplicate or extra update",
+        "changed retry, explicit comparison, renewed conflict and lost save-as-copy acknowledgement",
+        "body-only note edits survive version comparison and two reloads",
+        "closed-window note replay and failed, delayed or obsolete library responses",
+        "cross-window stale draft, quota failure, original request id and single record after retry",
+        "changed category and deleted submission can only create a new record by explicit choice",
+        "stale file refused after row number reuse, original text and file recovered as a separate record",
+        "stale entry and note delete blocked, draft retained, refreshed version explicitly deleted",
+        "replacement note after reload and replacement entry during compare cannot be overwritten",
+        "search focus trap, IME, limited preview, failed page retry, keyboard pagination and deep link",
+        "stale responses ignored, scoped goals, cleared cursor, input limits and empty records",
+        "simulated keyboard viewport, 100–200% text, field visibility and focus restoration",
+        "195 page, width and text size combinations with no document or control overflow",
+        "no external browser request or page error, Chrome 159.0.8154.113"
+      ],
+      "decisions": [
+        "390px no-model setup, chosen action, independent weekly delivery and reload",
+        "preview cancel, mobile selection and edits, retained started task, receipt after reload",
+        "selected sources, verified citation, open original, responsive widths 320/390/1280",
+        "90 to 45, insufficient capacity, priority, commit, history and undo after reload",
+        "timer pause, reload, resume, cancel finish, edit actual time, discard and persist",
+        "first offline reload, write-only inbox, reconnect without automatic writes",
+        "response lost after commit, same confirmation saved one ordinary record with AI off",
+        "file to note and action, browser export and unzip, no API payload in caches",
+        "tab logout clears session, account-scoped staged item, return and discard"
+      ],
+      "e2e": [
+        "goal, action, board and timeline",
+        "mobile weekly review, numeric goal, fallback, edited action and decision persistence",
+        "private entry, wrong PIN retry, edit, relock, search",
+        "execution review, actual time, reload, range, mobile edit and clear",
+        "charts, 390px mobile heatmap, projection",
+        "knowledge drafts and save cleanup",
+        "stale note protection and save as copy",
+        "MCP token create, call, revoke and audit",
+        "isolated backup replay and manual recheck",
+        "personal recovery check and download",
+        "backup preview, restore, PIN, file and completed action",
+        "PWA navigation, retry, expired session and login",
+        "automatic planning, goal label, reload, selective undo and no duplicate",
+        "mobile budget, plan preview and time limit",
+        "explicit completion after scheduled work before choosing the next task",
+        "mobile next week preview, budget refusal, edited confirmation and persistence",
+        "resize repeatedly postponed action",
+        "mobile review outcomes, persistent effort and adaptive scheduling switch",
+        "mobile workspace, Chinese date, quick record, closed window draft and local defaults",
+        "goal, note and entry links, deep navigation and detach",
+        "weekly plan review, time correction and next plan link",
+        "monthly and quarterly review, mobile period selection and decision link"
+      ],
+      "goal_review": [
+        "quantitative gap, editable minutes, budget cap, duplicate and switching without writes",
+        "cross-window budget conflict and lost acknowledgement recover the recorded choice",
+        "action round trip, completion, explicit progress update and next check-in",
+        "exact D+7 comparison and attribution to reused work",
+        "reuse at 16 widths x 3 font sizes",
+        "new at 16 widths x 3 font sizes",
+        "monitoring at 16 widths x 3 font sizes",
+        "custom estimate and observe after reload",
+        "habit preparation, anchored source link, dark mode and rotation keep the draft"
+      ],
+      "reading": [
+        "records scroll, no retry loop, keyboard retry, no missing row or duplicate request",
+        "report and overview shortcuts, scrolling a full year, switching periods resets the cursor",
+        "late category response ignored, deletion keeps place, all remaining rows reachable exactly once",
+        "opening a note on the second page restores the same row, keyboard focus and viewport",
+        "mobile search, keyboard open, return to query and recover the original list",
+        "ranked search reaches every result, no duplicate request on return, keeps listing intact",
+        "delayed editor keeps edits, split view and reopening use a single script and visible icon sprite",
+        "missing typesetter falls back to Markdown, saves, and reopens in the full editor without reload",
+        "early typesetter failure before editor mount, one request per edit, input retained and retry works",
+        "settings wait for real values, recover from errors and keep custom unsaved models"
+      ],
+      "reliability": [
+        "isolated summary failure and lost response after real write, retry adds nothing",
+        "read-only keyboard search, future action edit and history, cancel before creation",
+        "goal search, leaf task, edit, pause excludes schedule and resume preserves bookings",
+        "board goal filter and create under an existing monthly plan",
+        "daily proposal, selection survives reload and ambiguous retry, undo and changed capacity",
+        "focus start on first screen at 360 x 740, y = 230",
+        "direct timer, adjustment from 60 to 15, cancel does not change estimate",
+        "opt-in only, period counts, report draft, compare, keep, adopt and restore",
+        "partial effort, lost response, interrupt with another timer, wait, reminder and resume",
+        "continued effort, segment correction, reopen preserves effort, two-step weekly outcome",
+        "week links preserve dates and new next step is idempotent on lost response",
+        "move the original unfinished step, recheck capacity and correct estimate",
+        "two-day split, undo, timer defaults, same pending action and 12 minutes logged today"
+      ],
+      "timeline": [
+        "manual retry, day through year preserve the date, current chip is stable, leap day clamps",
+        "long title, full stats row, touch targets and no viewport overflow at 16 widths",
+        "read-only sample, authorization, stale send prevention, review and explicit local report",
+        "one-request last page, failed jump preserves rows, an active report edit stays open",
+        "report sample and record reader at 16 widths x 3 text sizes x 2 pages",
+        "keyboard, browser Back and touch restore the exact row and pixel offset with only one request",
+        "original first, edit on demand, save and return to fresh content",
+        "chronological forward paging after return, report draft retained, shortcut back to first",
+        "locked link, PIN only on original, no decrypted text in history, timeline or draft storage",
+        "deletion updates totals and restores to the neighboring entries without recycling the old link",
+        "late response ignored, return to today preserves the active period",
+        "valid leap-day deep link and invalid calendar date fallback"
+      ],
+      "ui": [
+        "six categories, reload, v2.7 migration, contrast {'input': 13.89, 'select': 13.89, 'textarea': 13.89, 'placeholder': 5.66, 'save': 6.49, 'selected': 6.49} {'input': 14.54, 'select': 14.54, 'textarea': 14.54, 'placeholder': 8.13, 'save': 7.13, 'selected': 7.13}",
+        "lost acknowledgement, visible retry and exactly one record, only active fields submitted",
+        "attachment failure, reload, reselect, retry or keep body without duplicate submission",
+        "private text, category fields, file and PIN stay out of browser storage",
+        "six category badge contrasts dark {'工作': 7.9, '生活作息': 7.77, '饮食': 7.86, '学习': 7.31, '锻炼': 7.4, '社交': 7.56}",
+        "six category badge contrasts light {'工作': 4.71, '生活作息': 4.97, '饮食': 5.18, '学习': 5.36, '锻炼': 4.98, '社交': 5.33}",
+        "conflicting retry, compare read failure, second writer, review again and save one original row",
+        "retain file during comparison, lost response, reload, reject wrong file, no extra edit or upload",
+        "on-demand planning, missing asset recovery, draft and focus retained",
+        "208 layouts, 390px first goal/action, visible actions, guidance and week 206 413 6 270 1001",
+        "desktop and mobile navigation, scroll restoration, Escape, four date strip levels and date jump",
+        "previous week, current week and month/quarter destinations across navigation modes",
+        "collapsing mobile create form retains input, new action targeted and focused",
+        "row actions, timer constraints, recurrence, confirmation, cancel and next-row focus",
+        "long board column shortcuts, progress update and filter restoration",
+        "no external browser request or page error, Chrome 159.0.8154.113"
+      ],
+      "workspaces": [
+        "four tabs, separate dates, on-demand four weeks, no overview/chart traffic, 320/360/390/1280",
+        "local AI settings without provider request until manual refresh",
+        "switch back, per-account choice, rapid search replacement and deep links",
+        "short preview, late 507, retained file, retry, one restored account, no upload residue",
+        "loaded older notebook, recovered second page, changed folder and edited deep link without copying",
+        "previous and next period navigation on paged timeline with no more rows",
+        "lazy editor and Markdown, escaped plain-text fallback and save with missing chunks"
+      ]
+    },
+    "same_origin_upgrade": {
+      "old_entry": "/assets/index-Bj8P3WTk.js",
+      "new_entry": "/assets/index-EQGKEdu_.js",
+      "checks": [
+        "v2.11 worker controls the tab, caches the shell and retains an active local draft",
+        "same database, goal, original report, eligibility, PIN and session after server restart",
+        "v2.12 refresh uses the new bundle without relogin, cache clearing or copying browser storage",
+        "new edits saved, only authorized excerpt visible, local preview leaves saved report intact",
+        "Cache Storage has only the public shell and assets, with no API responses or query keys",
+        "offline reload uses the current public shell, write-only capture and no report text",
+        "reconnected, one item pending, no automatic writes or lost edits",
+        "v2.11 single open action linked in v2.12 and persisted after reload without duplication"
+      ],
+      "sqlite": "ok"
+    },
+    "review_layout": {
+      "viewports": [
+        [
+          320,
+          740
+        ],
+        [
+          360,
+          800
+        ],
+        [
+          390,
+          844
+        ],
+        [
+          430,
+          932
+        ],
+        [
+          550,
+          850
+        ],
+        [
+          551,
+          850
+        ],
+        [
+          600,
+          800
+        ],
+        [
+          620,
+          800
+        ],
+        [
+          621,
+          800
+        ],
+        [
+          768,
+          1024
+        ],
+        [
+          844,
+          390
+        ],
+        [
+          900,
+          600
+        ],
+        [
+          901,
+          600
+        ],
+        [
+          1024,
+          768
+        ],
+        [
+          1366,
+          768
+        ],
+        [
+          1920,
+          1080
+        ]
+      ],
+      "base_font_px": [
+        16,
+        20,
+        24
+      ],
+      "states": [
+        "reuse",
+        "new",
+        "monitoring"
+      ]
+    },
+    "offline_gallery": {
+      "widths": [
+        320,
+        390,
+        768,
+        1050,
+        1366
+      ],
+      "screens": 7,
+      "indicators": [
+        "p50",
+        "p90",
+        "first"
+      ],
+      "external_requests": 0
+    }
+  },
+  "measurement": {
+    "route": "POST /api/goals/{id}/review",
+    "script": "apps/server/scripts/review_performance.py",
+    "unit": "ms except python (bytes, tracemalloc) and bytes (response content)",
+    "method": "Local HTTP and JSON parse with assertions after setup. Two fresh databases per version and size in each round. 50% actual vs 70% expected. Each run times one first observation, 12 repeat reads and separately measures peak Python allocations for 3 additional reads. No entry excerpts, AI calls, browser rendering or live user data.",
+    "statistics": "Medians by size and version. p90 is nearest rank (22/24). CPU is the median of two batch averages for server and client in one process. python is the median of six peak measurements, not RSS.",
+    "first_round": {
+      "note": "New version first. Before adding created_at to nonempty local record links. The benchmark has zero records.",
+      "summary": {
+        "1": {
+          "2.11.0": {
+            "first": 27.632,
+            "p50": 14.7685,
+            "p90": 22.954,
+            "cpu": 16.276,
+            "python": 342165.5,
+            "bytes": 1564
+          },
+          "2.12.0": {
+            "first": 30.66,
+            "p50": 12.064,
+            "p90": 16.404,
+            "cpu": 12.37,
+            "python": 351907.0,
+            "bytes": 1839
+          }
+        },
+        "100": {
+          "2.11.0": {
+            "first": 453.3355,
+            "p50": 385.76,
+            "p90": 457.745,
+            "cpu": 383.4635,
+            "python": 23254555.5,
+            "bytes": 1568
+          },
+          "2.12.0": {
+            "first": 71.6985,
+            "p50": 43.518,
+            "p90": 54.013,
+            "cpu": 40.3645,
+            "python": 359078.0,
+            "bytes": 2037
+          }
+        }
+      },
+      "raw": [
+        {
+          "version": "2.12.0",
+          "goals": 1,
+          "steps_per_goal": 20,
+          "first_review_ms": 29.717,
+          "samples_ms": [
+            10.978,
+            11.441,
+            10.745,
+            27.827,
+            11.442,
+            11.737,
+            11.088,
+            11.341,
+            11.139,
+            12.888,
+            16.064,
+            16.404
+          ],
+          "process_cpu_ms_per_review": 14.323,
+          "response_bytes": 1839,
+          "peak_python_bytes": [
+            275816,
+            351363,
+            291714
+          ]
+        },
+        {
+          "version": "2.11.0",
+          "goals": 1,
+          "steps_per_goal": 20,
+          "first_review_ms": 24.546,
+          "samples_ms": [
+            12.867,
+            13.451,
+            28.141,
+            14.128,
+            17.64,
+            20.436,
+            19.575,
+            18.777,
+            15.942,
+            22.954,
+            18.78,
+            18.269
+          ],
+          "process_cpu_ms_per_review": 16.927,
+          "response_bytes": 1564,
+          "peak_python_bytes": [
+            351652,
+            286954,
+            270736
+          ]
+        },
+        {
+          "version": "2.11.0",
+          "goals": 1,
+          "steps_per_goal": 20,
+          "first_review_ms": 30.718,
+          "samples_ms": [
+            28.504,
+            15.175,
+            13.67,
+            12.8,
+            13.371,
+            14.54,
+            14.997,
+            13.022,
+            13.352,
+            12.255,
+            14.493,
+            14.017
+          ],
+          "process_cpu_ms_per_review": 15.625,
+          "response_bytes": 1564,
+          "peak_python_bytes": [
+            353220,
+            343490,
+            340841
+          ]
+        },
+        {
+          "version": "2.12.0",
+          "goals": 1,
+          "steps_per_goal": 20,
+          "first_review_ms": 31.603,
+          "samples_ms": [
+            23.717,
+            11.94,
+            11.131,
+            12.359,
+            12.2,
+            12.386,
+            12.068,
+            11.602,
+            12.95,
+            12.66,
+            12.06,
+            12.386
+          ],
+          "process_cpu_ms_per_review": 10.417,
+          "response_bytes": 1839,
+          "peak_python_bytes": [
+            352451,
+            362483,
+            357227
+          ]
+        },
+        {
+          "version": "2.12.0",
+          "goals": 100,
+          "steps_per_goal": 100,
+          "first_review_ms": 82.129,
+          "samples_ms": [
+            73.841,
+            54.013,
+            43.109,
+            46.701,
+            46.497,
+            48.027,
+            48.019,
+            45.734,
+            46.495,
+            41.602,
+            39.712,
+            43.927
+          ],
+          "process_cpu_ms_per_review": 46.875,
+          "response_bytes": 2037,
+          "peak_python_bytes": [
+            359565,
+            358901,
+            358376
+          ]
+        },
+        {
+          "version": "2.11.0",
+          "goals": 100,
+          "steps_per_goal": 100,
+          "first_review_ms": 466.674,
+          "samples_ms": [
+            366.636,
+            385.597,
+            363.115,
+            428.447,
+            371.793,
+            456.688,
+            400.299,
+            361.776,
+            540.035,
+            367.99,
+            457.745,
+            385.923
+          ],
+          "process_cpu_ms_per_review": 386.719,
+          "response_bytes": 1568,
+          "peak_python_bytes": [
+            23254862,
+            23254421,
+            23253683
+          ]
+        },
+        {
+          "version": "2.11.0",
+          "goals": 100,
+          "steps_per_goal": 100,
+          "first_review_ms": 439.997,
+          "samples_ms": [
+            390.294,
+            448.616,
+            377.094,
+            379.48,
+            387.288,
+            373.2,
+            506.858,
+            352.51,
+            389.542,
+            332.296,
+            400.237,
+            381.175
+          ],
+          "process_cpu_ms_per_review": 380.208,
+          "response_bytes": 1568,
+          "peak_python_bytes": [
+            23255100,
+            23254690,
+            23253367
+          ]
+        },
+        {
+          "version": "2.12.0",
+          "goals": 100,
+          "steps_per_goal": 100,
+          "first_review_ms": 61.268,
+          "samples_ms": [
+            49.706,
+            34.696,
+            33.466,
+            37.275,
+            34.851,
+            35.058,
+            34.579,
+            33.4,
+            33.739,
+            38.673,
+            45.68,
+            55.709
+          ],
+          "process_cpu_ms_per_review": 33.854,
+          "response_bytes": 2037,
+          "peak_python_bytes": [
+            359452,
+            359255,
+            357125
+          ]
+        }
+      ]
+    },
+    "final_round": {
+      "note": "Old version first. Measured against final application sources.",
+      "summary": {
+        "1": {
+          "2.11.0": {
+            "first": 26.563,
+            "p50": 11.1195,
+            "p90": 12.951,
+            "cpu": 11.719,
+            "python": 314061.5,
+            "bytes": 1564
+          },
+          "2.12.0": {
+            "first": 29.412,
+            "p50": 10.638,
+            "p90": 12.751,
+            "cpu": 10.417,
+            "python": 316206.0,
+            "bytes": 1839
+          }
+        },
+        "100": {
+          "2.11.0": {
+            "first": 459.767,
+            "p50": 358.2045,
+            "p90": 447.884,
+            "cpu": 356.771,
+            "python": 23254358.5,
+            "bytes": 1568
+          },
+          "2.12.0": {
+            "first": 54.928,
+            "p50": 31.741,
+            "p90": 38.305,
+            "cpu": 31.25,
+            "python": 357965.0,
+            "bytes": 2037
+          }
+        }
+      },
+      "raw": [
+        {
+          "version": "2.11.0",
+          "goals": 1,
+          "steps_per_goal": 20,
+          "first_review_ms": 25.136,
+          "samples_ms": [
+            11.85,
+            23.056,
+            10.226,
+            10.008,
+            10.285,
+            11.112,
+            9.391,
+            10.535,
+            9.18,
+            9.696,
+            11.124,
+            9.793
+          ],
+          "process_cpu_ms_per_review": 10.417,
+          "response_bytes": 1564,
+          "peak_python_bytes": [
+            362852,
+            286826,
+            340841
+          ]
+        },
+        {
+          "version": "2.12.0",
+          "goals": 1,
+          "steps_per_goal": 20,
+          "first_review_ms": 33.692,
+          "samples_ms": [
+            25.18,
+            11.987,
+            12.099,
+            12.391,
+            10.637,
+            10.018,
+            10.237,
+            11.229,
+            9.916,
+            9.538,
+            10.215,
+            11.274
+          ],
+          "process_cpu_ms_per_review": 10.417,
+          "response_bytes": 1839,
+          "peak_python_bytes": [
+            270664,
+            291690,
+            340722
+          ]
+        },
+        {
+          "version": "2.12.0",
+          "goals": 1,
+          "steps_per_goal": 20,
+          "first_review_ms": 25.132,
+          "samples_ms": [
+            20.349,
+            9.856,
+            9.632,
+            12.751,
+            10.319,
+            9.529,
+            9.603,
+            9.75,
+            10.994,
+            11.624,
+            10.639,
+            10.877
+          ],
+          "process_cpu_ms_per_review": 10.417,
+          "response_bytes": 1839,
+          "peak_python_bytes": [
+            270496,
+            362971,
+            352309
+          ]
+        },
+        {
+          "version": "2.11.0",
+          "goals": 1,
+          "steps_per_goal": 20,
+          "first_review_ms": 27.99,
+          "samples_ms": [
+            12.951,
+            11.042,
+            21.284,
+            11.553,
+            11.267,
+            12.111,
+            12.137,
+            11.25,
+            10.954,
+            11.721,
+            11.494,
+            11.115
+          ],
+          "process_cpu_ms_per_review": 13.021,
+          "response_bytes": 1564,
+          "peak_python_bytes": [
+            287282,
+            357052,
+            275497
+          ]
+        },
+        {
+          "version": "2.11.0",
+          "goals": 100,
+          "steps_per_goal": 100,
+          "first_review_ms": 384.734,
+          "samples_ms": [
+            324.545,
+            364.42,
+            429.634,
+            472.158,
+            502.339,
+            349.125,
+            379.891,
+            337.737,
+            371.021,
+            322.809,
+            379.007,
+            328.765
+          ],
+          "process_cpu_ms_per_review": 369.792,
+          "response_bytes": 1568,
+          "peak_python_bytes": [
+            23254853,
+            23254398,
+            23254399
+          ]
+        },
+        {
+          "version": "2.12.0",
+          "goals": 100,
+          "steps_per_goal": 100,
+          "first_review_ms": 55.506,
+          "samples_ms": [
+            44.283,
+            36.569,
+            29.986,
+            32.086,
+            29.91,
+            27.876,
+            27.442,
+            37.09,
+            29.72,
+            29.461,
+            30.206,
+            31.54
+          ],
+          "process_cpu_ms_per_review": 29.948,
+          "response_bytes": 2037,
+          "peak_python_bytes": [
+            360398,
+            357591,
+            357976
+          ]
+        },
+        {
+          "version": "2.12.0",
+          "goals": 100,
+          "steps_per_goal": 100,
+          "first_review_ms": 54.35,
+          "samples_ms": [
+            38.506,
+            27.017,
+            28.595,
+            32.11,
+            38.305,
+            38.216,
+            36.822,
+            31.746,
+            31.736,
+            35.334,
+            32.065,
+            31.662
+          ],
+          "process_cpu_ms_per_review": 32.552,
+          "response_bytes": 2037,
+          "peak_python_bytes": [
+            360158,
+            357954,
+            357740
+          ]
+        },
+        {
+          "version": "2.11.0",
+          "goals": 100,
+          "steps_per_goal": 100,
+          "first_review_ms": 534.8,
+          "samples_ms": [
+            333.353,
+            354.177,
+            310.253,
+            370.09,
+            447.884,
+            338.917,
+            379.44,
+            353.132,
+            363.763,
+            323.311,
+            362.232,
+            318.918
+          ],
+          "process_cpu_ms_per_review": 343.75,
+          "response_bytes": 1568,
+          "peak_python_bytes": [
+            23254319,
+            23253949,
+            23253738
+          ]
+        }
+      ]
+    }
+  },
+  "source_files": {
+    "v2.12": {
+      "apps/server/app/__init__.py": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+      "apps/server/app/api/__init__.py": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+      "apps/server/app/api/adjustments.py": "9c9e8187b5f05081d773f178efb2016c10808ec8a6c893d7b6f3a672eeaa1249",
+      "apps/server/app/api/auth.py": "f8204c4b0435cbaf3b88d49e22b68985e855a52969d14904a5c5ec74ce68bf42",
+      "apps/server/app/api/continuity.py": "7f7d3042e27c5e6cd67556601f1a16e9a570b3fb5589722fa4d885ab4c91eaa2",
+      "apps/server/app/api/daily_plan.py": "87e8b4f37b191068ddc633c353383379e1ed5038828dcd9d6d526f1972e95d0d",
+      "apps/server/app/api/entries.py": "8d612139add03fcc9e216465e13006c4ccebda659d318e91a2066dba4ea46ca2",
+      "apps/server/app/api/exports.py": "fe970f9ddc07cf94fa45b6061d904cde66bb20c68f45d35984cd36e77557398b",
+      "apps/server/app/api/focus.py": "20708112cc9a3f71832360f0a4597c0afae86f1cd824e1168b6e1878aa1e231d",
+      "apps/server/app/api/growth.py": "f1e8c3369223514f447757100ed0467f4244681a1dc4d4df610e324cc38ce13b",
+      "apps/server/app/api/inbox.py": "113e16f7f1855f6959ff99b353bd8dcaaf55b705ad4ce4bcae7ca8d79e0bcb7e",
+      "apps/server/app/api/knowledge.py": "8c59f6059cc85081f99d1d0a84d3968a6f38362ec554967105b85c2c7b21a404",
+      "apps/server/app/api/knowledge_delete.py": "5fee7bbda1cd1fc96113a5bd40de0869b632f0d3adff601b09677938d6c05e57",
+      "apps/server/app/api/llm.py": "5c10000b793dc0a73c3ff3df8104ddff32f5e3ba107c275c8744e94848f59ab8",
+      "apps/server/app/api/mcp_server.py": "e773f8125f1432e48fed9f035f7da62626081f27b0e6df81083909e8c52e4414",
+      "apps/server/app/api/period_reports.py": "f85c4459a8578e0a11e3f73d4d0febf9f10accd16d75c3233c8d9264cf691e79",
+      "apps/server/app/api/plan_writes.py": "1cd82f99d27fb3cbb06cd0b9b4c8f0613a403021dc857394405c533c2f629681",
+      "apps/server/app/api/plans.py": "d219bb11262b40d6ca0fad3a1d90013fd2f5cf4a60d4148ade0909408762b50a",
+      "apps/server/app/api/projections.py": "74d0bf6cdae4a3e345cbf1bab2d8d6b96343afa1d723ce5245b283da5ed41906",
+      "apps/server/app/api/reviews.py": "c57f9df3c941feaa7a15c979e87bbbf6c4d9abca13aae7102f54fa8c593ae140",
+      "apps/server/app/api/search.py": "e0e778a4b711cfac7bf0b49d36c427b177397c1ae0902f79b1eda0c8cd588cf9",
+      "apps/server/app/api/stats.py": "fa241a3aa01f88d0565ce32bd159fe34a58940c1ab87033f6b5d4e4373a303b7",
+      "apps/server/app/api/tasks.py": "6b0207d3123f6e05077c137f399848940955230ed9f44a964a26eba3d6306870",
+      "apps/server/app/api/timeline.py": "7d079ff4d60d492e638bbb31413d3d554558759a12467dfc17d474935df26445",
+      "apps/server/app/api/timers.py": "b51cadebc91b2a09e5be7157828259ef2b35f0ae630a47ee0d6bf310d8458030",
+      "apps/server/app/api/tokens.py": "7f30bc457e5c2630a3ee0fb14f8a98fd16421386925b9cd4e35679b03b8fea06",
+      "apps/server/app/auth.py": "56361d9be28c07be691e315981c7e71cb27ea71a8b1189206628155b0f334cab",
+      "apps/server/app/config.py": "33f530b132fd783f871dc7a10df63a2a2025e457c162c9dcd91ad82d1d1f4ba4",
+      "apps/server/app/db.py": "cb3c449ec7578b903c7f9fc79d832f56602e805d7d55c0d5718a8f379081f622",
+      "apps/server/app/main.py": "6cff10479819ffce5ec870c2f6f495bd0d39a736c06cbf9b575f3d2b4eebc6f0",
+      "apps/server/app/models.py": "8adcb70a771f2ea9f6630e5ec851778b82fc8cf1a1a05a19921f5d59ef76e23e",
+      "apps/server/app/route_group.py": "cab818c4292dae32abcff969b6a6d7c6566c5e082eac19d848fdcf34c6f0ac97",
+      "apps/server/app/schemas.py": "4965d6bb7c94c0652590445f5b2de509a0a96b813694f640ed00c5c1b0093f2d",
+      "apps/server/app/services/__init__.py": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+      "apps/server/app/services/adaptive.py": "60a0bf9d7a40acbf442c16ea919da063ed6a4f137f03784fc73276ab377e5d39",
+      "apps/server/app/services/adjustments.py": "781805ffb7c2a2491d8d25c8b724d3e91054fd89f1c35c5673940823c615cd61",
+      "apps/server/app/services/backup.py": "c3b6de3904902df07e0b3e8c96b1d5e2da37c97be376a106f067565cf3e93fb9",
+      "apps/server/app/services/backup_auto.py": "a09609014e46c65533f4843bbd4269d07c129419a6cd315a1d139d149d280f80",
+      "apps/server/app/services/crypto.py": "20a7204e5ceeb758438acae05c93ab0657f4bf84fc2eecf99c819df7bf75c594",
+      "apps/server/app/services/decomposition.py": "07b21423bacdcef2168fc7bf2cd92df1c7808f6057c09a08aeab502575adecd3",
+      "apps/server/app/services/drill.py": "78bf23d572cfb5b1fb6558da6cae1f74a996cab5603d1b077e726e88f640ad2f",
+      "apps/server/app/services/effort.py": "4b9040bacecfa0d623b7546b270afe6f62ad993a1e848d879ca63f3d9868b16e",
+      "apps/server/app/services/entry_index.py": "b075db33fc0176c25d36fb59bbfe9d1dd28e4c0a0880ddf5dcffc05c442bacaa",
+      "apps/server/app/services/execution.py": "0b97a19540d4fe66007b3532b666b7eb7a4cfe3d23e0c3f8a9c662778b9fcc9f",
+      "apps/server/app/services/growth.py": "8c39580418aa70adb9c058d2cca0aad027f8b4c2ba6aecce0d039ddd846348f6",
+      "apps/server/app/services/health.py": "49dfe59e1f6be20a7701a3e35c65c5ff7b3abc5dfe920733f566f5ec8f69e807",
+      "apps/server/app/services/insights.py": "75acc480b4cebde0725b81639b17c1d29fd0251aa41ecc1b92242f98e5fd781e",
+      "apps/server/app/services/llm.py": "65a3f182f3a9d5e59f06ae4d6e48f945d714e3d27883f9641ffbeb9c7d0d87f2",
+      "apps/server/app/services/long_term.py": "2d9de4d26aacd5db1f4987ced7bf4705b7d4d2e41c293902c95ce3e204992bb4",
+      "apps/server/app/services/periods.py": "774db406ba8fdf1251d7994ccf0f213913b13cb59e633bca61312009b48f44a2",
+      "apps/server/app/services/plan_receipts.py": "9e631711e9412951bb763b9f2c81c88fcb6030ddf5a068fcc169171d96307ae6",
+      "apps/server/app/services/planning.py": "0efe91bae9efe15b0e81b95104c74dbe4fb1bf4959e3ad30b621d91abafbd1e0",
+      "apps/server/app/services/progress.py": "a1f55e7fed0506c5228dd20fe23a69665dd2815e74a1c74147cfe393fc49dbff",
+      "apps/server/app/services/prompts.py": "434d9a7100ac4090972f5121d3b2186a3211392804e1812800ad4cbf68da1c64",
+      "apps/server/app/services/readable.py": "ef6f08f18947579fc0123903cf87d973c289ce3d8c7b58503c884b47e02e96a2",
+      "apps/server/app/services/report_samples.py": "5bffd4ea9ea8615ca61b0c764bcda45e7734bdd9145edea6cf6c88cabbffbfa7",
+      "apps/server/app/services/restore_files.py": "b5ea7f066acc117e5e106f82a0e303c7d454e1f7d9b66a0fc25e8ce42dcddd4f",
+      "apps/server/app/services/review_actions.py": "2ab42c46f3c021f55b17500102cce71a2d5965f161e80c8bec6e97b008cbc4bf",
+      "apps/server/app/services/review_evidence.py": "8d416a8f0afdb95213572157a04b03468ff6a71ad59da2a02826d374882c03a3",
+      "apps/server/app/services/reviews.py": "3f07d1d04fa113cd27f7af1d94f951be6a9fe48237602642600405690a9078e9",
+      "apps/server/app/services/scheduler.py": "106aedee9a801008b17916785499d0cd1beaae4b099a4a096ed99f25b0a8873e",
+      "apps/server/app/services/scope.py": "9916bada7043b9683c084c0c3e9da3f3ec1fb30b856e59d55d0db07a9543be05",
+      "apps/server/app/services/storage.py": "0786be3aa743d1bdbcd73d0df2849278c074574d325f2306644a5b0b10b8698a",
+      "apps/server/app/services/summaries.py": "1de4d4e4a0f3c7be8953655e7028a5855aa98bd64a335dc06a5781e7533d7b0f",
+      "apps/server/app/services/timers.py": "a083b369820e4cdbb4e183bc7ebe16167ea0fdda136a471cb3d0005194498cfd",
+      "apps/server/app/services/weekly.py": "63bbb142f579c87ce22f816dd54c4495d9215faea02df865b51fc7a5093a89f4",
+      "apps/server/app/services/workspace.py": "07a653ef4f7f93a2bf99e76d5346c436121ede8a0d04c402f76a7723a5dbd264",
+      "apps/server/app/static_assets.py": "f9ded749552ec8ff283c262294e875f29675ac2b43f39b8e9aa0799e76901075",
+      "apps/server/app/tests/__init__.py": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+      "apps/server/app/tests/acceptance.py": "e0348768bba6f2c9013c57b7d5373f938b9b7081883a943195802f3977e5cc78",
+      "apps/server/app/tests/conftest.py": "df22502d9b3d10f2395f8b5b98edade6e112f640efcc5cf48025bd17fd333be5",
+      "apps/server/app/tests/test_acceptance_remediation.py": "a615e334019dd17dea8f27d3d10fca9d6f7cef6009fe38000d466cdffb4db94a",
+      "apps/server/app/tests/test_action_reliability.py": "55bb79bbffa20dc6303b67da0641f16f7e0e10abf802f8f418e83edde7892f74",
+      "apps/server/app/tests/test_adaptive.py": "2e01dafbb4ed3ce92cf9e1f6c092bffcc6698e16f21c88267051498d8e8c4f6f",
+      "apps/server/app/tests/test_adjustments.py": "860bdbb0dd401c9a70d720e60b72894bb54207fe6057bc7ad8d20a43bc953a2a",
+      "apps/server/app/tests/test_admin_users.py": "f0dde66af7e86218dc23b9a08fc8c62bdf1eaf96785a122bf68ef683d4fc5731",
+      "apps/server/app/tests/test_api.py": "194a0da4344dddc64a22d3d88c1835745b2af7681399f223824b2b985f8259c9",
+      "apps/server/app/tests/test_continuity.py": "0a84c03f755ad69bf14418e48d2300700106bc496a3bc05f25a32778d4da391d",
+      "apps/server/app/tests/test_crypto.py": "8ab3c671f197a641174153ee134136e80eb5bd7b2e75ffce8e85d24c90d2f94e",
+      "apps/server/app/tests/test_daily_proposals.py": "240e277cfcd9592d791f82fee99a909eb04f55d3af419457b12393f94228b0bd",
+      "apps/server/app/tests/test_features.py": "7b7a5fc409802cb5f05389978b865c6a320886a9484cf50746240f4eec6b5999",
+      "apps/server/app/tests/test_focus_evidence.py": "0d79b8cf7892692c60e501d7374024109ec9c9c743f0adec3f2f53b4f8971a40",
+      "apps/server/app/tests/test_focus_timer.py": "19b4d9f1c9ef9793ed83155bdd83eee916c0aa6fc8de888f3fc62dd0094e6fd3",
+      "apps/server/app/tests/test_generated_plan.py": "9db3f173b18b889ce13a9821fe199cf6c0a131f064eedb8c4e6b16499c498944",
+      "apps/server/app/tests/test_knowledge.py": "1885a587e6e7b066c1af67901924d3facc994c2b37bd784a978e433dacb31cba",
+      "apps/server/app/tests/test_knowledge_delete.py": "67651b28c2d0cdbc435fa12de815e99b985ff707c2442aa20d2e937f4e1101d3",
+      "apps/server/app/tests/test_llm_real.py": "bbecbf8e8f8f70d2bf432950b0b540326ea056a2ee2e27082a001fb03d768dd5",
+      "apps/server/app/tests/test_long_term.py": "05107130fc10d7697a2d560d9a700a64c31fe5335fc7e48a57b21ffc342faf6f",
+      "apps/server/app/tests/test_m45.py": "37c8376ae85324cec340a39a8772975ded6a937b030d2eb9fcd6fb6de6322f77",
+      "apps/server/app/tests/test_next_step.py": "423cecdf3d6c6d1b1ad46a0017654f10dc0d38bc9b81a589bcfa77e63785730c",
+      "apps/server/app/tests/test_note_receipts.py": "b45f602c260ea855e6d3cac0d382f9a9b65ac98a416759233179d3c694c170f1",
+      "apps/server/app/tests/test_plan_receipts.py": "67721626ddda4e05c4a5c5cfc48375cbb49c8598975225a63d887d658bed17bd",
+      "apps/server/app/tests/test_projections_v2.py": "f36bcc044ea523500f446bf850441bde49d6b8ac257fa7ddc10225b02d32e01f",
+      "apps/server/app/tests/test_prompt_stability.py": "cc1f6e61a5cf3c3e2ef9f2ea7a728bc67f7f37fa390cb36a09e834f76e4de415",
+      "apps/server/app/tests/test_quick_search.py": "ed54d052600b1c28aa65f42d0bd8a00466cd3eb0b723fe53e512fb2cc2b295e9",
+      "apps/server/app/tests/test_read_efficiency.py": "23fe046fc8bfdfe708bb0f83716d70058abb0c9188dff03f9bb383df431271b3",
+      "apps/server/app/tests/test_readable_inbox.py": "2c9ba81ff832371b815cd697093f1729ff2e2af60f8c65d097f84bee1600b0a7",
+      "apps/server/app/tests/test_record_recovery.py": "c0d65865fe408e30613f479a1e4b4c430965b64d47b2c115dae26a3e62d0a4f6",
+      "apps/server/app/tests/test_reliability_restore.py": "f66fe0f418a5d76cea0a7c9c4217d0f0b946ce6af9cf14230f5d98b53d6edd3c",
+      "apps/server/app/tests/test_remediation.py": "8213cbb35564ea78f4a1a04931614f259e72a01046c93161087728203b7ab4e0",
+      "apps/server/app/tests/test_report_protection.py": "fdb444537fa2075f85fa38b05a2caa6cf87bdd4dd67ae10d0e2583f75aa40f64",
+      "apps/server/app/tests/test_report_samples.py": "5b3961c7215169c45dc170997b93afc82cc06e17b613d30b554d47b6c5954109",
+      "apps/server/app/tests/test_restore_capacity.py": "0b782cf6dab84477a0693edcc47b26e934f280bcf6e32bf2e3fc1a34c663c1ed",
+      "apps/server/app/tests/test_restore_files.py": "f137743f83b4d6a20eb9917b585270d3fd4ebb0770a36c5fa7ec4045bae04977",
+      "apps/server/app/tests/test_review_actions.py": "acc1ba467da7c0055e414199a82bece5f36be3f103df40651e0d15be666c4823",
+      "apps/server/app/tests/test_route_registration.py": "194c3f2840aede6b01dcecb7a2afb49859f9773ba0cc7594e14a1628a671da4a",
+      "apps/server/app/tests/test_search_window.py": "cfabbb655bc34e7be3e992237ac791b83af4d19c30a3476268d4d7664ac10ab9",
+      "apps/server/app/tests/test_split.py": "df8904a6ec49ecfd68964a8de35593fac090eb74541537bfffb908fb03cbe636",
+      "apps/server/app/tests/test_static_assets.py": "dedf75bfff8876178564989d0b1793911c5fd3d27cf90d9a799e1384725934ba",
+      "apps/server/app/tests/test_tasks.py": "30aab4989fd0c5eaa41408b51ed061dce2727fb3d12fd3d6421f144122f69cb3",
+      "apps/server/app/tests/test_timeline.py": "1eb1b97e55790b6173e2da2bcbe65108f0a84d341a6c29fd116f4e6192497081",
+      "apps/server/app/tests/test_timeline_return.py": "0699ac7aed4a1accc1c57a83fe3a415620b8b2fbf21f5a830a744bf31644b5e5",
+      "apps/server/app/tests/test_timeline_window.py": "c14baeae6c3a6459342357e9f81b9c3c5de8e7919a253df3a95819e9ffa63602",
+      "apps/server/app/tests/test_today_plan.py": "4b34ecb04fb6d5c97535726e6e4d1301629b0038ffc8101868cd50de5623cdf8",
+      "apps/server/app/tests/test_week_patterns.py": "2cbd2adfc11854e688a2094c0c7ba3eea634385a5a9dca77ecca2b7a79913d13",
+      "apps/server/app/tests/test_workspace.py": "c337f4dfb76c03a30afd3d10128a3f2cf6f2e82b9039b1a15e8872e00ff28ada",
+      "apps/server/pyproject.toml": "3678fc430240538dcee2ef18558c9c47c3d970e4feda66702904019d9d8c337c",
+      "apps/server/scripts/browser_ai_e2e.py": "737bb0aa9ca59bc694e0b98df3ddd1d27ff0df0e5eae9931ffb48d74275707ed",
+      "apps/server/scripts/browser_collections.py": "1f19e6ce3715c4b9041921270e86093bdee5b56a5160b9793007692e155ceed8",
+      "apps/server/scripts/browser_continuity.py": "90244d44aa968974ca7fad0a9006a883b14333934f9f4b0da3fc369456da7c5d",
+      "apps/server/scripts/browser_decisions.py": "104451a07153b7b393b97c9cbc864fefafcf2dabe3cc7caa4cabd45bd541ded3",
+      "apps/server/scripts/browser_e2e.py": "29c8b4307da1079282d33ed37648d1bee2ad544b40cff6c7dbc55a3433ada471",
+      "apps/server/scripts/browser_editor_paint.py": "14fe5b991b8d71afc276837f4d60b733a588fa76056b2b522839261ea436a23f",
+      "apps/server/scripts/browser_goal_review.py": "8e0928d82613fa2e4ffc5b93f63a1bc123761d8c34dabcb55d5864ab2659679a",
+      "apps/server/scripts/browser_knowledge_performance.py": "f1c3803c397a70e49b2cfc4a2da1e1896bc08a4d207dac2cef9a3a81503f08bc",
+      "apps/server/scripts/browser_latest.py": "8263376bafa858a0db221fd18af42060f3c028fcb1cda8ec224bee7a73f9577c",
+      "apps/server/scripts/browser_performance.py": "5665dcc39278debcb048b92510fc7b05e5e9e2b32e9e0e8dffe9606b970b087d",
+      "apps/server/scripts/browser_reading.py": "c9840918bb1157f97c15c926f6d9c38c21cd75957a3456b76c9d24821611641e",
+      "apps/server/scripts/browser_reliability.py": "e6af88e4bb49a3c27ee0fe35be85e24dbd09f79253faa467a428ea671c33763b",
+      "apps/server/scripts/browser_retention.py": "a88128d172216a520c31bd2ec3b58e5211e9bbee02abf0b78bc46f218e34970d",
+      "apps/server/scripts/browser_search.py": "b8e6713230f40d86ed941c3f110a9e29415c876b049da03fe5976fbcab2071db",
+      "apps/server/scripts/browser_timeline.py": "2c8ac2ffa519ad9795fb994bdb0e9fb4ab08578be9c7b4a9f5c1129e334cd437",
+      "apps/server/scripts/browser_typing.py": "1bac0e27aa74b82154ba474c362690bc970a39a563fc9c10a46224267fd57676",
+      "apps/server/scripts/browser_ui.py": "ce6b005ce2ae3f0bde56aa833b6434fd3222bc2a3aa78c1025dce47c89794f35",
+      "apps/server/scripts/browser_workspaces.py": "df9c5314f907867583730b09bfd6fc01433a8065a8f901c60790a8a8e9813cc3",
+      "apps/server/scripts/capability_audit.py": "e07634eda8f812cee7272b53e9acce2815909a84b3ca300bdcaca8edadf503b6",
+      "apps/server/scripts/check_fts5.py": "a8fa5325923f5264215fbda383c4de38f7154b131accbb9e06aab33f7b14ef60",
+      "apps/server/scripts/debug_board.py": "7b1add6d6a100a20d0332a7c25114af97c17b5a11ba0d0da8f884d71c582da90",
+      "apps/server/scripts/debug_dt.py": "f35dcfbf9365af3146d65c91bed77aa8609a4ccb8b46c1ccedbf15570510ab23",
+      "apps/server/scripts/debug_heatmap.py": "32b857ebdbfad2cc0e80f2bd1ce73bd807463227140c52871e880057056cf59b",
+      "apps/server/scripts/debug_progress.py": "3b12c1cc8ee95f6e36ff040be94b602aa3d910dae909b5a3e9141a9bd4a5901a",
+      "apps/server/scripts/knowledge_performance.py": "ff8234f9c2e28c6809a10e739bf94c965a99aa2887b1547c66df05f8b9b25b2e",
+      "apps/server/scripts/knowledge_upgrade.py": "f45d671936fd4462a296ca79a2e2251c9b6ac90cd7b599bb1e62ea7946474187",
+      "apps/server/scripts/migrate_action_dates.py": "10cb8c2cac5c7d2177364bfc3047b92f8d788c08f4a9a63147d1b8d25f3f031d",
+      "apps/server/scripts/performance_audit.py": "fd3f4ece51a839ed38e23b231ed78d73f0272cfe11c5f2ce6229915e1d2ac354",
+      "apps/server/scripts/promote_and_delete_demo.py": "00ca100ab814a31638e14e29da10de8969774f34490a22b52bb381476875a368",
+      "apps/server/scripts/repro_delete_user.py": "a101e189cb7b1a7151a771eb97038d6254fd5964f304b4f2346d52b63ce08916",
+      "apps/server/scripts/restart_smoke.py": "3b4073ac7690d383134fb436e7d22360d0fb903bdbe0ef7d8ae74cdc16ba7f8c",
+      "apps/server/scripts/restore_scale.py": "4e1bdada6449f5c3e190a9876f6335edaabe97fba861f24aebaf8bfaaf201649",
+      "apps/server/scripts/review_performance.py": "ff6661cbde5a71129e0b9c8e0a62b9d26d3126fdae2f7eba30e67edb838bb3aa",
+      "apps/server/scripts/smoke_projection.py": "6cc70f61a40fb6d7a39fc6b3758adb351af2a0851c25ea2354189bb632af2cb9",
+      "apps/server/scripts/timeline_performance.py": "2c13c5719d18c46f8af3d10cc0a35e08cd944a5e9232db32828c09e28cf0342d",
+      "apps/server/scripts/timeline_upgrade.py": "b6aa727510bcbdc311bb180aa197d283b016b66fe2497955ad7b15bced86ffa2",
+      "apps/server/scripts/upgrade_browser.py": "4b6e322468fe78a2f6ed76d6c11738daec4ef14192fc50d0c686915af106d163",
+      "apps/server/scripts/upgrade_smoke.py": "3eb25cf378c3aecfd359c8741cb308f5e1a5ee7b9c26841263304787f08801c3",
+      "apps/web/index.html": "d2fbeb64a072ac3433d25de9b5c7f14acdb689da3533db8ddb883b2310180cfd",
+      "apps/web/package-lock.json": "e5d8ed5a77d95fadce26783b42aba7e1ff0c72224f500d9b8006e01d255088a8",
+      "apps/web/package.json": "667d942195241acf2b9a68ec3e4badd554d4d3b82164af31dd2007ef63defdf2",
+      "apps/web/scripts/copy-vditor.mjs": "cd534626ec159bfece5e6bb42183e04522c840e5eebcf0dc8621c2d748558229",
+      "apps/web/scripts/drafts.test.mjs": "e9b72f7bf15b1544622adf7a31ef234874c57ce4f710ceb4fc67658a15981dda",
+      "apps/web/scripts/parse.test.mjs": "b458ffed97792d77e39dd80c51da9c9457d878c3592a649b445409701e717325",
+      "apps/web/scripts/review.test.mjs": "8db6ef8d1180e5d8ea4b39294f8bb7531016c5479f8b2ff557f33b6e4cab31c6",
+      "apps/web/scripts/static-assets.mjs": "a6d9eb4c90e90e9345ea042c60ca4ec49833ed5857183da5c142f09e8a18a0e7",
+      "apps/web/src/App.jsx": "2064124bf83f1032a931c7a30cb80fc6c634eff82a11822dfc670d8cbdbafb8e",
+      "apps/web/src/api.js": "2190cb506fd40cef2c1fa895e21da151877da7cb2bd753678a6a0a4354e6c6bb",
+      "apps/web/src/components/ActionEditor.jsx": "7ba44e4d2dcd550ccab4a30ef15b519df796db5927ce69f4bd78adb365cdb129",
+      "apps/web/src/components/ActualTime.jsx": "84591b42f65d29375f846befe8be00f253b75f690ba0e99e3f0160edeff09406",
+      "apps/web/src/components/CollectionDelete.css": "6a679c8f5bd0ce14d1cccf30b59515bb3c1884a048f40ec3ac68ab2838f6ee39",
+      "apps/web/src/components/CollectionDelete.jsx": "e1a13574ea74653f6f3a23f4477917292a5d9a26b9f30cafe6a806a42af27fb7",
+      "apps/web/src/components/CommandPalette.jsx": "7af0a91fe5011c3182e054312e4a1dc4b165bed778db301733da3dde9a3e9288",
+      "apps/web/src/components/DailyProposal.jsx": "8ab27e80c91ab95bbd0927dbf07e49342d69860e890908ec54df27f9241c844e",
+      "apps/web/src/components/DateInput.jsx": "71b8a59878087f751bd41ec3c099fbc69d84f1b2dd965d4dad062c8511b884d4",
+      "apps/web/src/components/Disclosure.jsx": "736d8b85d73523dcfc7c2be7d1c40c37615d62cf58c1d17c6fe527bd93613a40",
+      "apps/web/src/components/DraftShelf.jsx": "2b674e44796351e90908ad49be2bf9e37cbc822d53ac3ff15fe5f19838e94391",
+      "apps/web/src/components/EstimateErrors.jsx": "e845446c452ba4678a0541983efb3afcdbfabf64b8f378ac3f035e386bcdfc7b",
+      "apps/web/src/components/ExecutionReview.jsx": "456260abab444337231970fc5e553bd5abec88bc03c118c950a1d6d015d2b73b",
+      "apps/web/src/components/Feedback.jsx": "3aaa1b219e3e731e41289cba49039a15ca8436e8c9672c718b5222f9cd4432e3",
+      "apps/web/src/components/Field.jsx": "3e28c6fbcf64a317c0763cfb4f8d51fda56d5f21c34af3107f36d83c074c4c70",
+      "apps/web/src/components/FocusTimer.jsx": "2d7fde9ba05514a7bccc7cb2b632f64ec395e6ced5f5b5ee486e6420a9d59060",
+      "apps/web/src/components/FourWeeks.jsx": "29077061860c464a0afd41ad00e02eec5d2c83f3d915ffd9d7e895dc13174434",
+      "apps/web/src/components/GoalLinks.jsx": "bf46de686512235138cd8a9718e4a3e93dfbdb997f0ae1cbf0c7333477ad3426",
+      "apps/web/src/components/GoalReview.jsx": "f3a3a36f7a2283fb2f38da5c572bd9b9881a18ffd1ff2b82130d7e89adee048c",
+      "apps/web/src/components/GrowthPicker.jsx": "03baf45030a1d481bc56007676ba9cdff9bdde54af4db2a2d7fefad37ed0663e",
+      "apps/web/src/components/Icon.jsx": "5341aa0198d06e11d6277c5c80affa3b1240115373880aadd73d5d91fa47e2fb",
+      "apps/web/src/components/InboxFiling.jsx": "cb50ab751df393a11030ec3396a43e9ac18bc14844d8b332117f59e343f9f6d8",
+      "apps/web/src/components/KnowledgeEditor.jsx": "e2520139114951f9b7f4c68a701afba2ee6e461b85baf23918493ada2ca02124",
+      "apps/web/src/components/LocalInbox.jsx": "80d27aaeec9b639ca3c1bbf82eca2af21b71577c132c1b785c029699d2ccf630",
+      "apps/web/src/components/LongTermReview.jsx": "4cc39df90241c80adc17879a7ab88b3006605705594d1c2c846f487eda5bd1bf",
+      "apps/web/src/components/Markdown.jsx": "7394f02ece1d409e4b4fcdb647fdc0b708c776bec9bdc22f2f354bc079606e10",
+      "apps/web/src/components/Modal.jsx": "f28c7705e497576bf45f8fd090a316db2877d5c6421fc77c27dfcab9ef426926",
+      "apps/web/src/components/MoreRows.jsx": "3afa6a0bb9e7f40f4b4ce3761e588664163bc5e17defaf41fac69d245e72d662",
+      "apps/web/src/components/NoteConflict.jsx": "dcdef3ae7322fb6e1e51d9f20dfa94c20ec125447496d091b89d47467f828253",
+      "apps/web/src/components/Page.jsx": "4b49b8d536f19c2aab4c5c693befd885bb0a793f4146aed5d1566070c4432072",
+      "apps/web/src/components/PeriodReport.jsx": "5c3d20fe8ccb289ab2412cbb94ea4f05f3a1a7728ac6cf5ea76dbec397550425",
+      "apps/web/src/components/PlanBudget.jsx": "c6ea31618e3d3b47164c1f34c7a7355c9042aaf78e328d4db9ccbd8b88d88015",
+      "apps/web/src/components/PlanDialog.jsx": "ba670a93291d354a95900e16a9970947165d12a7512b941629ab0d0abd5e3bd6",
+      "apps/web/src/components/QuickCapture.jsx": "894e610f8f45be80e467eff26cb1ad54c8256369ad47339d882af66ea04062b6",
+      "apps/web/src/components/RecordConflict.jsx": "44e3dd3cbbe0cf99b47ecb675e3672ae7863a283d1142ef48a5dc6f56c91c2ea",
+      "apps/web/src/components/RecoveryCheck.jsx": "0ec16a49ec41918aba24a92ff9f2355e9db987653eb45d3b100b9dac1856e824",
+      "apps/web/src/components/RenderedMarkdown.jsx": "12eaa3639a29c0fd8a47954438f51c8be6433f657ea370ae6d9b10a6e436212b",
+      "apps/web/src/components/ReservedStep.jsx": "93638461f5a2f6d9815027f5f38edc63ef500b11b33b6120d71bedcdebe35d7c",
+      "apps/web/src/components/RestoreProgress.jsx": "8cc00d1c62e560cd19d0203b17a6f0d7fcf113320d24714e12570da62ee58290",
+      "apps/web/src/components/ReviewAction.css": "2cf8ac76be7d051766dd9b3ed7f8f47f8fadee774b0cfa90b1b39c23afccda5d",
+      "apps/web/src/components/ReviewAction.jsx": "bff2b349e8a3a3260d6f23332e5344d8de2d71ef950d01595e1b0486c50f8f22",
+      "apps/web/src/components/ReviewEvidence.jsx": "2e81b4412fc01965908639f7f8ba85a14cfbdf771b503ee852bd8666e4fa9f58",
+      "apps/web/src/components/ReviewImpact.jsx": "e6f3c4169e59770ac99657c90bf2265d91253a6e18ed0dc01ac9ef6d53881144",
+      "apps/web/src/components/Segmented.jsx": "6f0b9766e0dd38203661b5b401481136f16edb10c61c533c6d51c3cb8ea8d510",
+      "apps/web/src/components/Stat.jsx": "eb26c49008ec70e4b0f11eb0a5a788d4dc0a6e75ca201fa2207f757e8676f635",
+      "apps/web/src/components/TimeAdjustment.jsx": "d844af3900c9ab09ce21d1bf671310a22a0ace22efe1e180dc8dd3b942625642",
+      "apps/web/src/components/TodayFocus.jsx": "f45b221101908de5742fcad5dfbb4498e094cfbc005f2ff55cdae74fc72b6a3f",
+      "apps/web/src/components/VersionDiff.jsx": "e2e387acc0835860c332a9a736828b7b94d474c69755962a1917854ed4c473ba",
+      "apps/web/src/components/WaitingAction.jsx": "e615b44f4d78f7192b7b668fb7bc3a8ffebe064cf7f05fc43ba792564c34722c",
+      "apps/web/src/components/WeekFocus.jsx": "d6b6f2eb54d8ae01b91bd57250385afb9b0eede18e285da78a0115c573d3b9fa",
+      "apps/web/src/components/WeekResults.jsx": "91f61231f03250f79c2c17e496be46ee75122e60b0c7c43565b49ba4d5a1b2e6",
+      "apps/web/src/components/WeeklyPlan.jsx": "381dad9d5356adc8277d7845e233afc0f1de82dd3e6ceb108f7140636d52e456",
+      "apps/web/src/components/WorkHistory.jsx": "c3e7fabb66c30f63973288bfd8835e664cec866e94ce0295c96fef18233d8b1a",
+      "apps/web/src/lib/chart.js": "b4cc704bd5c9761f50c82de148317068badcc34f9ad79f61e406fbd6da7159bc",
+      "apps/web/src/lib/drafts.js": "9a945c4c65880511230f979a15f661e47da6ae005955a36f4a6482d569a3a0f0",
+      "apps/web/src/lib/echarts.js": "d47122e247b8bbb724a560cae149fbe94fd1102e1f2bed1d3e793a913c1b2c82",
+      "apps/web/src/lib/editorRuntime.js": "adcd8aeb1354b4e28e2ddeae1a54401e6882feba1c92f829fdb9de36a0019ffd",
+      "apps/web/src/lib/format.js": "3d38efa724b2b58f535d294823062244a4c0b0d264f78058b41cdf957b90fe72",
+      "apps/web/src/lib/inbox.js": "5eb535b3d7fffafab1dda2db3f8fd6d9de41ae39d6224913e48754ba0ac410db",
+      "apps/web/src/lib/navigation.js": "ad582d9e8e63924a07e8e5d9319492be4ea557a05405a92bfb64c5cb3aa70b3d",
+      "apps/web/src/lib/noteDraft.js": "c0e7ecffcce582ccee2bfc54394de3aca12d28ec8224ee2663f89f98a715da5d",
+      "apps/web/src/lib/parse.js": "63898a59edab385642f734116cc04faa0fc117fcc1ed77b8d164e039fa3337f9",
+      "apps/web/src/lib/recordDraft.js": "0cd8bdce5a13181eeab099e7ed486caa82a6d588aeac3ea1b24c6e0c7f690f40",
+      "apps/web/src/lib/reviewGuide.js": "eb2952f6862701c1315bafe6bc89ad2f2287c40e6889c22eb07aeab7147183b3",
+      "apps/web/src/lib/useCompact.js": "c69ddea5385414c09c2b2870bac115ca10ea58b13c2f6487ac61318bbb328267",
+      "apps/web/src/lib/useEntryPages.js": "7ab47fef634482f53cfd992131d8496e9f06c3223002782b4eb3f61db18851d7",
+      "apps/web/src/lib/useNotePages.js": "90835f8c6146971916cd65977652a6f1cb599cb9d1122a69431724cd5d96fda0",
+      "apps/web/src/lib/useNoteSearch.js": "83bfafb77fb9eadd2431710a8f83405e15b52bf823d907a6fc0af83ff97ceba2",
+      "apps/web/src/lib/usePagePosition.js": "707e88b9df1f70877dbb13dfa299b7ac72891520ed284b6b72af358720e00c4a",
+      "apps/web/src/lib/useTimeline.js": "4c4e00aec2b946499ad04351a8ea6c0ea834c3c5211b3907dbea3f8d68c2678b",
+      "apps/web/src/main.jsx": "68e7dcab7d5b50dff5fdaa72bd678e04b9223338b6c294177779a02780feff47",
+      "apps/web/src/pages/Agenda.jsx": "a25e97094e9b0ef6451b7a5acbc624ad9d3b98581cd698349e9f3b6a60f66de5",
+      "apps/web/src/pages/Board.jsx": "f734acf8ad0c597586e16d2009d4670046746a27f47631f35ae2b36936752ea4",
+      "apps/web/src/pages/Goals.jsx": "428ba0df7c2fb1940e8df2458064e7e322ba2b9dcfd3287fc0fd64e612c3f167",
+      "apps/web/src/pages/Knowledge.css": "cb00b29cb97d7284353355914fa9c79a4f2ac6fd2ea0909283d5b0db91c8e452",
+      "apps/web/src/pages/Knowledge.jsx": "45b0b6cc9769d8d84af6cb180248c5851cdb903126536dacc8d7acd52b508c92",
+      "apps/web/src/pages/Login.jsx": "0a8341e372f42248a8d2f190d9dfddd222550873bbf5a772f4ccf0008c79a63b",
+      "apps/web/src/pages/Projections.jsx": "4ef5866bea4d11d08fa35a7b13467ca78f7b0a34d37ea0e752229c8d4c4659a0",
+      "apps/web/src/pages/RecordDetail.css": "52f3b3ee051ee04a2f91a0f4ec4a1949ffef812c95a801113973e8250466d7f1",
+      "apps/web/src/pages/Records.jsx": "3d52804637f150870886bd8eb699538d006a0f05e863529a9c10d789d4ab8b98",
+      "apps/web/src/pages/Settings.css": "2fcb487477994889085521fdfb065f6e7c8842bc7caa602bc8ca70bff7dc49a3",
+      "apps/web/src/pages/Settings.jsx": "b6708c2d6774805ef888e6ad5785d22614b58620af2e0ad15ba0b39de70a6b6b",
+      "apps/web/src/pages/Stats.css": "bc24e84230ace0a114e0bb1626ed9eba88af361cd78d485f21faa4e46f960af6",
+      "apps/web/src/pages/Stats.jsx": "c5b5da6f90682967f00daee8b579e23188d80c796bde3ebd0847317abdaa13d2",
+      "apps/web/src/pages/Timeline.css": "45e0c81ca8c880644faeceeada034c44088a64a50d5b29ca1eae7f9587fc69b2",
+      "apps/web/src/pages/Timeline.jsx": "949e44e8be4aae7dcac4436ad73e32be3463709616c120f911504b0e421b2764",
+      "apps/web/src/pages/Today.jsx": "209298a7b3cc5ea2965899b1c6fcf7aed2176f69a8bc3c6085afb57cf153d6e1",
+      "apps/web/src/pages/Users.jsx": "5228596c845e2fffac53480f25bbeef82d9e66461b6c5499c21072a565873036",
+      "apps/web/src/styles.css": "c8c2a8f4ab2630d09dc18a23f4d7ff9350787513f4119954869dbd5083ad6504",
+      "apps/web/vite.config.js": "d9cbd99350ce4b5e6d2f8ed60d4ddc5e14183b01a1f50ec1e722889f91436557"
+    }
+  },
+  "changed_sources": [
+    "apps/server/app/api/reviews.py",
+    "apps/server/app/main.py",
+    "apps/server/app/services/progress.py",
+    "apps/server/app/services/prompts.py",
+    "apps/server/app/services/review_actions.py",
+    "apps/server/app/services/review_evidence.py",
+    "apps/server/app/services/reviews.py",
+    "apps/server/app/tests/test_review_actions.py",
+    "apps/server/pyproject.toml",
+    "apps/server/scripts/browser_ai_e2e.py",
+    "apps/server/scripts/browser_goal_review.py",
+    "apps/server/scripts/review_performance.py",
+    "apps/web/package-lock.json",
+    "apps/web/package.json",
+    "apps/web/scripts/review.test.mjs",
+    "apps/web/src/components/GoalReview.jsx",
+    "apps/web/src/components/ReviewAction.css",
+    "apps/web/src/components/ReviewAction.jsx",
+    "apps/web/src/components/ReviewEvidence.jsx",
+    "apps/web/src/components/ReviewImpact.jsx",
+    "apps/web/src/lib/reviewGuide.js",
+    "apps/web/src/pages/Goals.jsx"
+  ],
+  "assets": {
+    "index.html": {
+      "size": 712,
+      "sha256": "d9210525cebe13196ef50d27a54b2d430cbedafe47b87db31f48bd90cb7553bc"
+    },
+    "assets/Agenda-CdScR43X.js": {
+      "size": 5397,
+      "sha256": "6b1a3b0814788c5afb8d26c9dd76d9de7ee366d390cc220fc130f8d190704cfb"
+    },
+    "assets/Board-CyciV8DM.js": {
+      "size": 8570,
+      "sha256": "10362594e99564729cf764527ce0f4056ad3e444123fdad4806827b0be2b50be"
+    },
+    "assets/chart-B0UE1PPQ.js": {
+      "size": 1237,
+      "sha256": "ec9373693dc36701db9cde24b9dfd8816b2bfafcf166d6a09fedbc4283eed093"
+    },
+    "assets/CollectionDelete-C_yey5Kk.css": {
+      "size": 1819,
+      "sha256": "1118dac746e420875f9f28ce30e5c3794d6364e598f065461bb22f6b4caaaed7"
+    },
+    "assets/CollectionDelete-CfRlA-aj.js": {
+      "size": 7300,
+      "sha256": "ce51670c8b1b637bedd7ecaeb8fe55da615ce9a7efb00e82a915d9525b086f48"
+    },
+    "assets/Disclosure-mtNpfRQM.js": {
+      "size": 396,
+      "sha256": "c5604e1c073cc4efc540e090226212244069a5b9c89b31abf173f00b684942ca"
+    },
+    "assets/echarts-B8VSNuA-.js": {
+      "size": 391466,
+      "sha256": "a17f3b1ba8ac67dec268318f4dd6ee51158183ebacb6da907eaa5bc281ec27e8"
+    },
+    "assets/echarts-B8VSNuA-.js.gz": {
+      "size": 130985,
+      "sha256": "9591fc080e7dd864702250c15a47cf65e6320fc013970bcd99f9c9f3ac5ca027"
+    },
+    "assets/Goals-BFPlPoIw.js": {
+      "size": 41232,
+      "sha256": "da8d544a7822d3153b102f93fee0f0d04596c20b0b64205b96b8cd75a06a0a45"
+    },
+    "assets/Goals-BFPlPoIw.js.gz": {
+      "size": 14473,
+      "sha256": "472e1325cb0f6911944197df65eeb6b4bdca8b8580c436cdaa60a6631250efe4"
+    },
+    "assets/Goals-hqqtenxv.css": {
+      "size": 2760,
+      "sha256": "d75b473db43678088e14befaee29e14c46546a74867e99165a4b7266824f977a"
+    },
+    "assets/Goals-hqqtenxv.css.gz": {
+      "size": 961,
+      "sha256": "6b92b670b3a321753448a6f324cc9680ff3aa8edfb72f0892a9c00d28d8a0287"
+    },
+    "assets/InboxFiling-DLuufNtb.js": {
+      "size": 3730,
+      "sha256": "bedbafb80324558a93a4291204d19f29359e967c52f4ee88f6969c8dd6ec2274"
+    },
+    "assets/index-EQGKEdu_.js": {
+      "size": 112043,
+      "sha256": "48d7aa0249f3f1743a839858c569b71a41fcd73a749900db0d0c6677b0f89eb9"
+    },
+    "assets/index-EQGKEdu_.js.gz": {
+      "size": 37169,
+      "sha256": "70b84e37a2113b233b793934606b0c85d4fd8a01b6b1e85da11a3dea0f9abce1"
+    },
+    "assets/index-qvfeZleO.css": {
+      "size": 58159,
+      "sha256": "e730db2ad5c1dcb2f724e38689ee1147cf72ed612f1b24d89cd1bcb819c0033a"
+    },
+    "assets/index-qvfeZleO.css.gz": {
+      "size": 12098,
+      "sha256": "b83a94aef657bd1e86faececbeb3c88e6d6f4f73e8715cff2b84bf7c453bf89d"
+    },
+    "assets/Knowledge-KWt7LmL0.css": {
+      "size": 8060,
+      "sha256": "c41a1574626554b0c795f08c95c2df11f12f0e4ecdf94ca3cd72fcfe0914bfb6"
+    },
+    "assets/Knowledge-KWt7LmL0.css.gz": {
+      "size": 2071,
+      "sha256": "e390afe27ba2bf366f4a2f700f36311a60e912e5d528a2c65d394403fc24434e"
+    },
+    "assets/Knowledge-vboN8q7k.js": {
+      "size": 36531,
+      "sha256": "1edcadc8cc4f7da7e173e6f03565ec8bfe5de241e1f274d4d8a3244b701adcbf"
+    },
+    "assets/Knowledge-vboN8q7k.js.gz": {
+      "size": 13164,
+      "sha256": "7ad36b5e620bbbc0bab012cfbce063c6a605f1b7479ff37443bc67ef7c136e6e"
+    },
+    "assets/KnowledgeEditor-CNR8oupk.js": {
+      "size": 2035,
+      "sha256": "c2eddf0ed13698fd6929a691ae1c78cbf1b20ecaead120d18a922595856cbbd5"
+    },
+    "assets/markdown-C0G1mgOR.js": {
+      "size": 80002,
+      "sha256": "0a8a370b605271c92e293e2c5f018c983e446708ba38b78354d45213e85e6918"
+    },
+    "assets/markdown-C0G1mgOR.js.gz": {
+      "size": 26745,
+      "sha256": "11b41b3430230cca4df45b31c2d5164d8c718e447dd05ef97c39c7405e909c2d"
+    },
+    "assets/page-controls-CfjvBibN.js": {
+      "size": 1511,
+      "sha256": "38f6a4656023eacb4fec28d98c33ae030f54357fbdd54fb38405f21eff9d2165"
+    },
+    "assets/PlanDialog-D4RkLfQh.js": {
+      "size": 10442,
+      "sha256": "8825ba81a079a5916c3c1b523d351b05924a24821da2d3ab8d501ddcd392d8b0"
+    },
+    "assets/Projections-CEhv6jy4.js": {
+      "size": 10030,
+      "sha256": "44c46e1e1bed3e23f3982d3b4fb99a259f5a5f4e1c69329ca71c469c6d6cc1dc"
+    },
+    "assets/react-B7e3asYl.js": {
+      "size": 211031,
+      "sha256": "c2d701c43b6135f503acba5c9c125488ee2e178152f0fda136fcf2a11ab7b0fd"
+    },
+    "assets/react-B7e3asYl.js.gz": {
+      "size": 68658,
+      "sha256": "26d7cfbbfb601ced464cec85424e25e55739239c57d6fa2bad66d51b95bf2760"
+    },
+    "assets/Records-D2rdGrtt.css": {
+      "size": 928,
+      "sha256": "1b9a138ced3889507947349c8ae27284c2c99d9e388aaf079c9224fa098694a4"
+    },
+    "assets/Records-DYvlaRlg.js": {
+      "size": 24287,
+      "sha256": "09627a9f42d8bd2c079ac0dff7f8121e060575d14538e7351ad3e19f85af5372"
+    },
+    "assets/Records-DYvlaRlg.js.gz": {
+      "size": 9513,
+      "sha256": "5ec475e0f0abddfc37dbe2ec55997fdfe6356fb2ff1e7e1511878c7ea4d2f41a"
+    },
+    "assets/RenderedMarkdown-BdIBqESL.js": {
+      "size": 283,
+      "sha256": "5dcafddbf164fe9f158db30442b85e1162409cc94fcc9e7e0ccf1177f7745de3"
+    },
+    "assets/Settings-B8DyUdax.js": {
+      "size": 30558,
+      "sha256": "55218912b1aac76ac0dc564ce0dfa03e72b05d2b134da9ac67f52bea8034b77e"
+    },
+    "assets/Settings-B8DyUdax.js.gz": {
+      "size": 10778,
+      "sha256": "415c727cbdaf21fe426db35c9bc9de55cd4a8e6ac9efa55982e14f1839bbfc5d"
+    },
+    "assets/Settings-BItowXCc.css": {
+      "size": 3918,
+      "sha256": "45be05646d3312f1ee7728fa747f3d5baf0a4bd66d8fddc5068fc56aa15983ec"
+    },
+    "assets/Settings-BItowXCc.css.gz": {
+      "size": 1145,
+      "sha256": "f296bbebcec87901bb030cc075aed777761abcc6c91626d9683b6d334d2188b7"
+    },
+    "assets/Stats--_rr5DoX.css": {
+      "size": 3947,
+      "sha256": "9b48d8298e89de0bf07ae599b987593ae537983cc099978484f89a1c8504d0c3"
+    },
+    "assets/Stats--_rr5DoX.css.gz": {
+      "size": 1191,
+      "sha256": "f41e2977bc8e0387e2dd54d98e09a408e151935d3db041b55f52e39efe37e204"
+    },
+    "assets/Stats-jiWsgwMR.js": {
+      "size": 32947,
+      "sha256": "2029d90bdd7afbf2903b072405d45b05cbb5a8ba98a3d8e787ab53212816b843"
+    },
+    "assets/Stats-jiWsgwMR.js.gz": {
+      "size": 11108,
+      "sha256": "78270560cedab172b5844dc0a1f49329413c8be2a95b0b2b800d482f7950ab2a"
+    },
+    "assets/TimeAdjustment-BIjRtpH3.js": {
+      "size": 14897,
+      "sha256": "bb884d7dc5528541e128c188448e5fe41094ac538f663f9b37fb8f1e66bbce86"
+    },
+    "assets/TimeAdjustment-BIjRtpH3.js.gz": {
+      "size": 5926,
+      "sha256": "5f7a9a158cbb857336d97d22461854a265c1a25a053e46c94e6ec93695a3680c"
+    },
+    "assets/Timeline-b5OVGCnC.css": {
+      "size": 5409,
+      "sha256": "dd19a78142615883f337ccb1b97c6e90eaf6fdf497b75dbc348595a4eade0d43"
+    },
+    "assets/Timeline-b5OVGCnC.css.gz": {
+      "size": 1640,
+      "sha256": "efa6936e730365c49ee5cb193dea2619baa1e4d807349ade038c08b1049ce380"
+    },
+    "assets/Timeline-BOu8fglm.js": {
+      "size": 18695,
+      "sha256": "5d579cf2c7dce3c3b5a0b389e2f4ef9efe9bf828d6a7d6cb24c514ddfb7aa2e4"
+    },
+    "assets/Timeline-BOu8fglm.js.gz": {
+      "size": 7262,
+      "sha256": "9bc5605684f16bc07595f12faff2018d1fd204886cf4eb5c41bc05df3975af55"
+    },
+    "assets/tslib.es6-BDyQ-Jie.js": {
+      "size": 1275,
+      "sha256": "9a7f324800ec02912d175936ee3e324f74ae905cb9831b871141e7820f8003be"
+    },
+    "assets/Users-B2qO7iy0.js": {
+      "size": 2243,
+      "sha256": "e229f70bb2994266b79313a332e6b3a161495e47219b2230488ecd6120b9e6ab"
+    },
+    "assets/vditor-5IpMn7oJ.css": {
+      "size": 39908,
+      "sha256": "b394b2be5ca9b93cfd69322abec32a3f99056ee38d9f291474a4bf88e27cca29"
+    },
+    "assets/vditor-5IpMn7oJ.css.gz": {
+      "size": 8362,
+      "sha256": "2ce0841b835a4ac9e485854ed496e54bb0d68ec2008dae2a76d4510799e5e005"
+    },
+    "assets/vditor-Cb_JH7iT.js": {
+      "size": 298728,
+      "sha256": "0ca5308f4fff3383ae15d27ae6fce126545b8d4a449812fbb674f02a3eadd322"
+    },
+    "assets/vditor-Cb_JH7iT.js.gz": {
+      "size": 74653,
+      "sha256": "8e6ae6c1c057cc30edde34942aec7363fa220642c2a28a45c40d633df9b13b2c"
+    },
+    "assets/zrender-Bo-FvQk4.js": {
+      "size": 170198,
+      "sha256": "9af22cdfa119fea30d11b129b3574bb1b98ecf55c907b72bcbda9662e7ffbd9e"
+    },
+    "assets/zrender-Bo-FvQk4.js.gz": {
+      "size": 56209,
+      "sha256": "0ad96ab09dd09b5b91f0224d0e17a1ce4551d86b95cdc97ad33fde6ab19dbe4a"
+    }
+  },
+  "evidence": {
+    "offline_html_sha256": "f774943a822f478697fd75db6bb86e428238e46eef9049348389069af80662f3",
+    "screenshots": {
+      "after-390.png": "f0f01306ba8482fbd434c5952317ba4dd7ddae2500eb05a2b3392258fa585071",
+      "habit-390.png": "ff7a2d878bd3d5ff571ea1aec4b73ef13fa707861f3121aa37f210205f83e449",
+      "new-390.png": "e001e79242a52769e655d6ff71a43ec23065b8a8c627e7eeda245ab524663478",
+      "observed-390.png": "0884426f49dbd6582b7cdce1a21f26f584b298ed9408256ac328b3fe55237d55",
+      "over-390.png": "b44dfe388607dd201ded1899b69558e12e88f7cf7935675226b2ad44a4e79f0b",
+      "reuse-390.png": "28a3e04dec753d3bf2f8ad6920b21be72c7ae43e7da32a901455a666dbb0ea62",
+      "reuse-desktop.png": "a1899397902e5f145eaf880711a7e8244e55b6d7d36f77d273f9c7a65d01f79f"
+    },
+    "upgrade_harness_base": "test-reports/v2.11/same_origin.py",
+    "upgrade_harness_diff": "--- a/same_origin.py\n+++ b/same_origin.py\n@@ -1,7 +1,7 @@\n \"\"\"Exercise an actual same-origin upgrade with an active service worker.\n \n-Usage: python same_origin.py <built v2.10 root> <built v2.11 root>\n-Use v2.11's Python environment, Playwright and Chrome. Read only trusted builds.\n+Usage: python same_origin.py <built v2.11 root> <built v2.12 root>\n+Use v2.12's Python environment, Playwright and Chrome. Read only trusted builds.\n The test keeps a single temporary database, origin, browser, tab and login.\n \"\"\"\n import asyncio\n@@ -24,7 +24,7 @@\n \n def host(build):\n     scratch = build.parent.parent\n-    if (build.name not in (\"v210\", \"v211\") or build.parent.name != \"seed\"\n+    if (build.name not in (\"v211\", \"v212\") or build.parent.name != \"seed\"\n             or not scratch.name.startswith(\"lifeos-reload-\")\n             or scratch.parent != Path(tempfile.gettempdir()).resolve()):\n         raise RuntimeError(\"Expected a temporary upgrade build\")\n@@ -88,7 +88,7 @@\n     with browser_scratch(prefix=\"lifeos-reload-\") as temp, socket.socket() as listener:\n         folder = Path(temp).resolve()\n         directory = folder / \"seed\"\n-        for name, origin in ((\"v210\", previous), (\"v211\", current)):\n+        for name, origin in ((\"v211\", previous), (\"v212\", current)):\n             build = directory / name\n             shutil.copytree(origin / \"apps/server/app\", build / \"server/app\",\n                             ignore=shutil.ignore_patterns(\"__pycache__\"))\n@@ -134,19 +134,25 @@\n                 assert \"/\" in paths and all(p == \"/\" or p.startswith((\"/assets/\", \"/vditor/\")) for p in paths)\n                 assert not any(\"?\" in p for p in paths)\n \n-            with start(directory / \"v210\", listener, \"2.10.0\"):\n+            with start(directory / \"v211\", listener, \"2.11.0\"):\n                 headers.update(register(page, address, ACCOUNT))\n                 page.wait_for_function(\"!!navigator.serviceWorker.controller\")\n                 seed(page, address, call, folder)\n                 data = json.loads((folder / \"draft.json\").read_text(encoding=\"utf8\"))\n+                (goal,) = call(\"/api/goals\")\n+                gid = goal[\"id\"]\n+                action = call(\"/api/actions\", {\"title\": \"复核年报引用\", \"goal_id\": gid, \"minutes\": 20})\n+                review = f\"/api/goals/{gid}/review\"\n+                original_review = call(review, {})\n+                assert original_review[\"decision\"] is None and \"choices\" not in original_review\n                 old = entry()\n                 cache_state(old)\n                 expect(page.get_by_label(\"报告正文\")).to_have_value(DRAFT)\n-                outcomes.append(\"v2.10 worker controls the tab, caches the shell and retains an active local draft\")\n-            with start(directory / \"v211\", listener, \"2.11.0\"):\n-                assert call(\"/api/health\")[\"version\"] == \"2.11.0\"\n+                outcomes.append(\"v2.11 worker controls the tab, caches the shell and retains an active local draft\")\n+            with start(directory / \"v212\", listener, \"2.12.0\"):\n+                assert call(\"/api/health\")[\"version\"] == \"2.12.0\"\n                 check_original(call, data[\"year\"], data[\"content\"])\n-                # Existing v2.10 tab is still using the same credential and database.\n+                # Existing v2.11 tab is still using the same credential and database.\n                 expect(page.get_by_label(\"报告正文\")).to_have_value(DRAFT)\n                 outcomes.append(\"same database, goal, original report, eligibility, PIN and session after server restart\")\n                 page.reload()\n@@ -163,7 +169,7 @@\n                 expect(editor).to_be_focused()\n                 expect(editor).to_be_in_viewport()\n                 expect(editor).to_have_value(DRAFT)\n-                outcomes.append(\"v2.11 refresh uses the new bundle without relogin, cache clearing or copying browser storage\")\n+                outcomes.append(\"v2.12 refresh uses the new bundle without relogin, cache clearing or copying browser storage\")\n                 changed = DRAFT + \" 已完成核对。\"\n                 editor.fill(changed)\n                 path = REPORTS + \"/year/\" + data[\"year\"]\n@@ -203,11 +209,24 @@\n                 context.set_offline(False)\n                 button(page, \"重试\").click()\n                 expect(page.locator(\".inbox-items summary\")).to_contain_text(\"1 条待整理\")\n-                assert len(call(\"/api/entries\")) == 3 and not call(\"/api/actions\")\n+                assert len(call(\"/api/entries\")) == 3 and len(call(\"/api/actions\")) == 1\n                 assert call(path)[\"content_md\"] == changed\n                 assert not faults and not logins\n                 cache_state(new)\n                 outcomes.append(\"reconnected, one item pending, no automatic writes or lost edits\")\n+                page.goto(f\"{address}/goals?review={gid}\")\n+                panel = page.locator(\".goal-review\")\n+                expect(panel).to_contain_text(\"复核年报引用\")\n+                button(panel, \"确认沿用\").click()\n+                expect(panel).to_contain_text(\"已沿用今日待办\")\n+                page.reload()\n+                expect(panel).to_contain_text(\"已沿用今日待办\")\n+                (single,) = call(\"/api/actions\")\n+                assert single[\"id\"] == action[\"id\"] and single[\"minutes\"] == 20 and single[\"status\"] == \"open\"\n+                assert call(review, {})[\"monitoring\"][0][\"today_id\"] == action[\"id\"]\n+                cache_state(new)\n+                assert not faults and not logins\n+                outcomes.append(\"v2.11 single open action linked in v2.12 and persisted after reload without duplication\")\n                 context.close()\n         with closing(sqlite3.connect(directory / \"data/lifeos.db\")) as db:\n             assert db.execute(\"PRAGMA integrity_check\").fetchone() == (\"ok\",)\n@@ -219,7 +238,7 @@\n     if any(key.upper().startswith(\"LIFEOS_\") for key in os.environ):\n         raise RuntimeError(\"Remove LIFEOS_* overrides before testing\")\n     if len(sys.argv) != 3:\n-        raise SystemExit(\"Usage: python same_origin.py <v2.10 repo> <v2.11 repo>\")\n+        raise SystemExit(\"Usage: python same_origin.py <v2.11 repo> <v2.12 repo>\")\n     if sys.argv[1] == \"--serve\":\n         host(Path(sys.argv[2]).resolve(strict=True))\n     else:\n"
+  }
+}

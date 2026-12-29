@@ -111,6 +111,33 @@ if ($LASTEXITCODE -ne 0) { throw '前端构建失败' }
 
 记录本轮的测试目录、测试端口、通过或跳过的用例及验收限制。完成后先停止本轮启动的服务、关闭测试浏览器会话，再核对测试目录的绝对路径。验收材料需要保留时，将其留在本轮目录并记录保留范围。无需保留时，仅清理该轮专用目录及本轮创建的其他临时路径，范围包括测试库、SQLite 的 WAL/SHM 文件、附件、备份样本和浏览器测试资料。项目根目录的 `data/`、`config/` 以及其他轮次的资料应排除在清理范围外。
 
+## v2.12 接口与验收
+
+前端和服务端一起升级，重启后刷新旧页面。下表中的请求均为 `POST`，路径前缀为 `/api/goals/{goal_id}/review`。本机日期以服务所在机器为准。
+
+| 操作 | 请求与返回 |
+|---|---|
+| 打开复盘 | 请求体 `{"entries":[]}`。响应带 `Cache-Control: no-store`。可决策时 `choices` 含 `revision`、当日 `budget`、候选总数 `eligible` 和最多 5 条 `existing`。尚未设置预算时 `limit` 和 `remaining` 为 `null`。`used` 统计全账户今日待办与已完成项的估时，拆分安排按各自日期计入。 |
+| 沿用已有待办 | `/link` 必传 `day`、`action_id` 与 `revision`。仅可关联候选中属于当前用户及目标、今天待完成且未被复盘关联的待办。优先顺延次数多的，再按编号升序。成功后返回 `decision` 与原 `action_id`。 |
+| 新增或忽略 | `/decision` 传 `day`、`decision`、`task_id`、`source` 与 `revision`。新增时同时传 `title`、`minutes`。页面允许 1 至 240 分钟。兼容旧请求的 0 分钟和省略版本，默认 15 分钟。即使未传版本也检查目标和下一任务，新增时再核对剩余时间和同目标当日全部未完成待办的重名情况。 |
+| 主动调整建议 | `?ai=true` 可传 `revision` 和至多 5 个 `{id,version}`。发送前检查候选记录版本与授权，新增的预算、候选清单和原文定位字段不进入模型输入。 |
+| 再次打开 | `evidence.recorded_minutes` 是按记录日统计的近 7 天用时。`monitoring` 给出 `check_on` 和可跳转的 `today_id`。`follow_up` 在采纳日满 7 天后分别返回完成情况和进度变化。`baseline=after_add` 表示按新增步骤后的计划比较。 |
+
+同日只能做一次决定。跨日、已处理、超预算或版本过期返回 409。若网络中断导致客户端无法确认结果，先重新读取，不自动重试新增。
+
+复跑时从受信任的项目根目录执行下列 PowerShell 命令。浏览器用例需要本机 Chrome、Playwright 和已安装的项目依赖。脚本创建独立的临时账户和数据库。正在使用单端口服务时，在独立源码副本里构建，避免替换正在使用的静态资源。
+
+```powershell
+$python = (Resolve-Path .\apps\server\.venv\Scripts\python.exe).Path
+npm.cmd --prefix apps/web test
+npm.cmd --prefix apps/web run build
+& $python -B apps/server/scripts/browser_goal_review.py
+& $python -B apps/server/scripts/review_performance.py --goals 1 --steps 20 --repeats 12
+& $python -B apps/server/scripts/review_performance.py --goals 100 --steps 100 --repeats 12
+```
+
+性能脚本可用 `--project` 指定另一份已构建的本地项目。比较的是单目标复盘接口，包含本地 HTTP 与 JSON 解析。测试不调用模型。[详细样本与升级演练](../../test-reports/LifeOS-v2.12-端到端验收.md)
+
 ## v2.11 接口与验收
 
 升级时同步更新浏览器资源和后端进程。没有新增表、索引、外部存储或后台任务。以下路径相对于 `/api`。

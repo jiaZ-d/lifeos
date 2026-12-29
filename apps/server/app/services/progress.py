@@ -37,7 +37,8 @@ def expected_percent(start, deadline, day, tracking):
 
 
 class Progress:
-    def __init__(self, tasks, counts):
+    def __init__(self, tasks, counts, goal_id=None):
+        self.goal_id = goal_id
         self.tasks = {t.id: t for t in tasks}
         self.children = defaultdict(list)
         self.roots = defaultdict(list)
@@ -60,16 +61,21 @@ class Progress:
                 self.direct[goal_id] = (done, total)
 
     @classmethod
-    async def load(cls, db, user_id):
-        tasks = (await db.scalars(select(Task).where(Task.user_id == user_id)
-                                  .order_by(Task.priority, Task.order, Task.id))).all()
+    async def load(cls, db, user_id, *, goal_id=None):
+        tree = select(Task).where(Task.user_id == user_id)
+        linked = or_(Action.task_id.is_not(None), Action.goal_id.is_not(None))
+        if goal_id is not None:
+            # A single review needs only this tree, including its contributing leaves.
+            tree = tree.where(Task.goal_id == goal_id)
+            linked = or_(Action.task_id.in_(tree.with_only_columns(Task.id)),
+                         (Action.task_id.is_(None) & (Action.goal_id == goal_id)))
+        tasks = (await db.scalars(tree.order_by(Task.priority, Task.order, Task.id))).all()
         counts = await db.execute(select(
             Action.task_id, Action.goal_id, Action.session_only,
             func.count().filter(Action.status == ActionStatus.done), func.count()
-        ).where(Action.user_id == user_id, Action.status != ActionStatus.given_up,
-                or_(Action.task_id.is_not(None), Action.goal_id.is_not(None)))
+        ).where(Action.user_id == user_id, Action.status != ActionStatus.given_up, linked)
           .group_by(Action.task_id, Action.goal_id, Action.session_only))
-        return cls(tasks, counts)
+        return cls(tasks, counts, goal_id)
 
     def task(self, t):
         if t.id not in self.rates:
@@ -141,13 +147,19 @@ class Progress:
         return {gid: digest(sorted(parts[gid])) for gid in goal_ids}
 
     async def goals(self, db, user_id, day, *, versions=True):
-        goals = (await db.scalars(select(Goal).where(Goal.user_id == user_id)
-                                  .order_by(Goal.created_at.desc()))).all()
+        query = select(Goal).where(Goal.user_id == user_id)
+        if self.goal_id is not None:
+            query = query.where(Goal.id == self.goal_id)
+        goals = (await db.scalars(query.order_by(Goal.created_at.desc()))).all()
         if any(g.tracking == "habit" for g in goals):
             monday = day - dt.timedelta(days=day.weekday())
-            dates = await db.execute(select(Action.task_id, Action.goal_id, func.substr(Action.done_at, 1, 10)).where(
+            daily = select(Action.task_id, Action.goal_id, func.substr(Action.done_at, 1, 10)).where(
                 Action.user_id == user_id, Action.status == ActionStatus.done,
-                Action.done_at >= monday, Action.done_at < day + dt.timedelta(days=1)))
+                Action.done_at >= monday, Action.done_at < day + dt.timedelta(days=1))
+            if self.goal_id is not None:
+                daily = daily.where(or_(Action.task_id.in_(self.tasks.keys()),
+                                        (Action.task_id.is_(None) & (Action.goal_id == self.goal_id))))
+            dates = await db.execute(daily)
             for task_id, goal_id, date in dates:
                 owner = self.tasks[task_id].goal_id if task_id in self.tasks else goal_id
                 self.days[owner].add(date)

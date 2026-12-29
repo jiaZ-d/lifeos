@@ -56,7 +56,7 @@ async def lifespan(app: FastAPI):
             await scheduler
 
 
-app = FastAPI(title="LifeOS", version="2.11.0", lifespan=lifespan)
+app = FastAPI(title="LifeOS", version="2.12.0", lifespan=lifespan)
 
 app.add_middleware(
     CORSMiddleware,

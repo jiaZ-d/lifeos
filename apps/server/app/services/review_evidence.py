@@ -17,8 +17,11 @@ async def sources(db, uid, goal_id):
         func.substr(Entry.content, 1, 240).label("excerpt"),
     ).where(Entry.user_id == uid, Entry.goal_id == goal_id, Entry.is_private.is_(False),
             Entry.ai_allowed.is_(True)).order_by(Entry.updated_at.desc(), Entry.id.desc()).limit(100))).all()
+    if not candidates:
+        return []
     allowed = await scope.filter_ai_entries(db, uid, candidates)
     return [{"id": row.id, "version": row.updated_at.isoformat(), "date": row.created_at.date().isoformat(),
+             "created_at": row.created_at.isoformat(),
              "title": row.title or "", "excerpt": row.excerpt or ""}
             for row in allowed if row.title or row.excerpt][:20]
 
@@ -112,16 +115,24 @@ async def week_work(db, uid, intention, start, today):
 async def collect(db, uid, goal, day, rows):
     start = day - dt.timedelta(days=6)
     done = completed_actions(uid, start, day, gid=goal["id"])
-    summary = done.subquery()
-    count, timed, actual = (await db.execute(select(
-        func.count(), func.count(summary.c.actual_minutes), func.sum(summary.c.actual_minutes)
+    # Count work performed within the window separately from the lifetime
+    # totals of items finished in it. Only the latter belong to model facts.
+    readings = effort.readings(uid, start, day)
+    logged = select(func.sum(readings.c.minutes)).select_from(readings).join(
+        Action, Action.id == readings.c.action_id
+    ).outerjoin(Task, (Task.id == Action.task_id) & (Task.user_id == uid)).where(
+        Action.user_id == uid, func.coalesce(Task.goal_id, Action.goal_id) == goal["id"])
+    summary = done.with_only_columns(Action.actual_minutes).subquery()
+    count, timed, actual, recorded = (await db.execute(select(
+        func.count(), func.count(summary.c.actual_minutes), func.sum(summary.c.actual_minutes),
+        logged.scalar_subquery()
     ).select_from(summary))).one()
-    examples = (await db.execute(done.order_by(Action.done_at.desc(), Action.id.desc()).limit(5))).all()
+    examples = (await db.execute(done.order_by(Action.done_at.desc(), Action.id.desc()).limit(5))).all() if count else []
     baseline = next((r for r, _, _ in rows if r.day == day - dt.timedelta(days=7)), None)
     comparison = compare(baseline, goal, round(goal["progress"] * 100, 1), goal["expected"])
     basis = {"from": start.isoformat(), "through": day.isoformat(), "completed": count, "timed": timed,
              "actual_minutes": actual, **comparison}
-    return {"facts": basis,
+    return {"facts": basis, "recorded_minutes": recorded,
             "examples": [{"title": e.title, "day": e.done_at.date().isoformat(),
                           "actual_minutes": e.actual_minutes, "planned_minutes": e.minutes} for e in examples],
             "entries": await sources(db, uid, goal["id"])}

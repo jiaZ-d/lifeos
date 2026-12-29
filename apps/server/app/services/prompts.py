@@ -62,6 +62,10 @@ GOAL_STEP_RECORDS = _GOAL_STEP_RULES + (
     "只能使用当前 records 中的 ref。未引用记录时返回空数组。不要在标题中标注编号。"
     '格式 {"action":"待办标题","references":["R1"]}'
 )
+HABIT_PREPARATION = (
+    "本次习惯今天已经打卡。只建议一个今天可完成的准备动作，为下次打卡做准备，"
+    "不要建议今天再次打卡或重复练习。"
+)
 GOAL_STEP = _GOAL_STEP_RULES + '格式 {"action":"待办标题"}'
 
 DAILY = (
