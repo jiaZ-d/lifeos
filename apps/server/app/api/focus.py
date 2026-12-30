@@ -1,4 +1,4 @@
-"""One weekly outcome, one chosen daily step. No provider or scheduling side effects."""
+"""One weekly outcome and an optional, explicitly chosen daily step."""
 import datetime as dt
 
 from fastapi import Depends, HTTPException
@@ -23,6 +23,7 @@ class Edit(BaseModel):
 
 
 class Step(Edit):
+    outcome_only: bool = Field(default=False, strict=True)
     keep_step_ids: list[int] | None = Field(default=None, max_length=1000)
     goal_id: int | None = Field(default=None, gt=0, strict=True)
     outcome: str = Field(min_length=1, max_length=256)
@@ -53,7 +54,10 @@ async def choose(body: Step, user: User = Depends(get_current_user), db: AsyncSe
     monday, row = await _current(db, user.id, body)
     if row and row.finished_at:
         raise HTTPException(409, "本周成果已确认，如需调整请先重新打开。")
-    if bool(body.action_id) == bool(body.title):
+    if body.outcome_only:
+        if body.action_id or body.title or "minutes" in body.model_fields_set:
+            raise HTTPException(422, "只保存本周成果时不能同时指定今日待办。")
+    elif bool(body.action_id) == bool(body.title):
         raise HTTPException(422, "请选择已有待办或新建一步。")
     if body.goal_id and not await db.scalar(select(Goal.id).where(
             Goal.user_id == user.id, Goal.id == body.goal_id, Goal.status == GoalStatus.active)):
@@ -63,6 +67,7 @@ async def choose(body: Step, user: User = Depends(get_current_user), db: AsyncSe
     keep = set(previous if same else ()) if body.keep_step_ids is None else set(body.keep_step_ids)
     if not keep.issubset(previous):
         raise HTTPException(409, "本周步骤已变化，请重新选择。")
+    action = None
     if body.action_id:
         pair = (await db.execute(select(Action, func.coalesce(Task.goal_id, Action.goal_id))
                                 .outerjoin(Task, (Action.task_id == Task.id) & (Task.user_id == user.id))
@@ -71,7 +76,7 @@ async def choose(body: Step, user: User = Depends(get_current_user), db: AsyncSe
         if not pair or pair[1] != body.goal_id:
             raise HTTPException(409, "待办或关联目标已变化，请重新选择。")
         action = pair[0]
-    else:
+    elif not body.outcome_only:
         action = await db.scalar(select(Action).where(
             Action.user_id == user.id, Action.goal_id == body.goal_id, Action.task_id.is_(None),
             Action.date == body.date, Action.status == ActionStatus.open, Action.title == body.title
@@ -80,20 +85,22 @@ async def choose(body: Step, user: User = Depends(get_current_user), db: AsyncSe
             action = Action(user_id=user.id, goal_id=body.goal_id, title=body.title,
                             date=body.date, minutes=body.minutes)
             db.add(action)
-    # Explicitly choosing an automatic suggestion removes it from automatic undo.
-    action.auto_planned_on = None
-    await db.flush()
+    if action is not None:
+        # Choosing a specific step protects it from automatic undo. Outcome-only edits never touch actions.
+        action.auto_planned_on = None
+        await db.flush()
+        keep.add(action.id)
+        previous.setdefault(action.id, body.date)
     if not row:
         row = WeekFocus(user_id=user.id, week_start=monday)
         db.add(row)
     else:
         await db.execute(delete(WeekStep).where(WeekStep.user_id == user.id, WeekStep.focus_id == row.id))
     row.outcome, row.goal_id = body.outcome, body.goal_id
-    row.focus_date, row.action_id = body.date, action.id
+    if action is not None or row.action_id not in keep:
+        row.focus_date, row.action_id = body.date, action.id if action is not None else None
     row.updated_at = version_timestamp(row.updated_at)
     await db.flush()
-    keep.add(action.id)
-    previous.setdefault(action.id, body.date)
     for aid, when in previous.items():
         if aid in keep:
             db.add(WeekStep(user_id=user.id, focus_id=row.id, action_id=aid, selected_on=when))

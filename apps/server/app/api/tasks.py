@@ -3,9 +3,9 @@ from __future__ import annotations
 
 import datetime as dt
 import hashlib
-import logging
 import uuid
-from typing import Literal
+from itertools import batched
+from typing import Annotated, Literal
 
 from fastapi import Depends, HTTPException, Query, status
 from pydantic import BaseModel, Field, field_validator
@@ -19,7 +19,7 @@ from ..config import settings
 from ..db import get_db
 from ..services import effort, plan_receipts, timers, workspace
 from ..services.progress import Progress, goal_list
-from ..services.planning import AUTO_PLAN_TIME, budget_summary, recommended_load, rollover, run_auto_plan, scheduled_ids
+from ..services.planning import budget_summary, recommended_load, rollover, run_auto_plan, scheduled_ids
 from ..models import (
     Action,
     ActionStatus,
@@ -27,6 +27,7 @@ from ..models import (
     Entry,
     KnowledgeNote,
     Goal,
+    GoalAutoPlan,
     GoalStatus,
     GoalSnapshot,
     Granularity,
@@ -35,6 +36,7 @@ from ..models import (
     User,
     WorkSession,
     utcnow,
+    version_timestamp,
 )
 
 from . import plan_writes
@@ -72,6 +74,11 @@ class GoalUpdateIn(TitleFields):
     deadline: dt.date | None = None
     status: GoalStatus | None = None
     current_value: float = Field(default=0, ge=0, le=1e12)
+
+
+class GoalAutoPlanIn(BaseModel, extra="forbid"):
+    enabled: bool = Field(strict=True)
+    version: str = Field(min_length=1, max_length=48)
 
 
 class TaskIn(TitleFields):
@@ -200,6 +207,31 @@ async def today_focus(user: User = Depends(get_current_user), db: AsyncSession =
     return await workspace.focus(db, user.id, dt.date.today())
 
 
+@router.put("/goals/{goal_id}/auto-plan")
+async def set_goal_auto_plan(
+    goal_id: int, body: GoalAutoPlanIn,
+    user: User = Depends(get_current_user), db: AsyncSession = Depends(get_db),
+):
+    """One goal's local permission. Changing it never schedules or removes an action."""
+    await plan_writes.lock_account(db, user.id)
+    goal = await _owned(db, Goal, goal_id, user)
+    if body.version != plan_receipts.version(goal):
+        raise HTTPException(409, "目标或授权已变化，请刷新后重新确认。")
+    if body.enabled and goal.status != GoalStatus.active:
+        raise HTTPException(409, "只有进行中的目标可以开启自动排程。")
+    grant = await db.get(GoalAutoPlan, (user.id, goal_id))
+    if body.enabled != (grant is not None):
+        if body.enabled:
+            grant = GoalAutoPlan(user_id=user.id, goal_id=goal_id, starts_on=dt.date.today() + dt.timedelta(days=1))
+            db.add(grant)
+        else:
+            await db.delete(grant)
+        goal.updated_at = version_timestamp(goal.updated_at)
+    await db.commit()
+    return {"enabled": body.enabled, "version": plan_receipts.version(goal),
+            "starts_on": grant.starts_on if body.enabled else None}
+
+
 @router.put("/goals/{goal_id}")
 async def update_goal(
     goal_id: int,
@@ -218,6 +250,10 @@ async def update_goal(
         raise HTTPException(422, "目标状态不能为空。")
     for k, v in changes.items():
         setattr(g, k, v)
+    if g.status != GoalStatus.active:
+        g.priority_month = None
+        await db.execute(sa_delete(GoalAutoPlan).where(
+            GoalAutoPlan.user_id == user.id, GoalAutoPlan.goal_id == g.id))
     await db.commit()
     return {"ok": True}
 
@@ -226,7 +262,10 @@ async def update_goal(
 async def delete_goal(
     goal_id: int, user: User = Depends(get_current_user), db: AsyncSession = Depends(get_db)
 ):
+    await plan_writes.lock_account(db, user.id)
     g = await _owned(db, Goal, goal_id, user)
+    await db.execute(sa_delete(GoalAutoPlan).where(
+        GoalAutoPlan.user_id == user.id, GoalAutoPlan.goal_id == g.id))
     await db.execute(sa_delete(GoalSnapshot).where(GoalSnapshot.goal_id == g.id))
     task_ids = select(Task.id).where(Task.user_id == user.id, Task.goal_id == g.id)
     await db.execute(update(Action).where(Action.user_id == user.id, Action.task_id.in_(task_ids))
@@ -595,26 +634,39 @@ async def delete_action(
 
 
 class BatchDeleteIn(BaseModel):
-    ids: list[int] = Field(min_length=1, max_length=50)
+    ids: list[Annotated[int, Field(strict=True, gt=0, le=2**63 - 1)]] = Field(min_length=1)
+    # Older clients submit only ids. Today also supplies the versions it displayed.
+    debt_versions: dict[int, Annotated[str, Field(min_length=1, max_length=48)]] | None = None
 
 
 @router.post("/actions/batch-delete")
 async def batch_delete_actions(
     body: BatchDeleteIn, user: User = Depends(get_current_user), db: AsyncSession = Depends(get_db)
 ):
-    """批量删除待办/欠账：先校验全部归属（任一不存在则整批拒绝），再统一删除。"""
-    actions = (await db.execute(
-        select(Action).where(Action.user_id == user.id, Action.id.in_(body.ids))
-    )).scalars().all()
-    found_ids = {a.id for a in actions}
-    missing = [action_id for action_id in body.ids if action_id not in found_ids]
-    if missing:
-        raise HTTPException(status.HTTP_404_NOT_FOUND, f"待办不存在：{missing[:5]}")
-    await _guard_timer(db, user.id, body.ids)
-    for a in actions:
-        await db.delete(a)
+    """Check the entire selection under one write lock before deleting any rows."""
+    ids = set(body.ids)
+    versions = body.debt_versions
+    if versions is not None and versions.keys() != ids:
+        raise HTTPException(422, "所选待办与版本不一致，请刷新后重新选择。")
+
+    # _guard_timer acquires the SQLite writer. Bound the number of SQL parameters
+    # per statement, not the number of items a user can select in a single operation.
+    await _guard_timer(db, user.id, ids)
+    for chunk in batched(ids, 500):
+        rows = (await db.execute(select(Action.id, Action.status, Action.updated_at).where(
+            Action.user_id == user.id, Action.id.in_(chunk)
+        ))).all()
+        if len(rows) != len(chunk):
+            raise HTTPException(404, "部分待办已不存在，本次未删除任何待办。")
+        if versions is not None and any(
+            row.status != ActionStatus.debt or versions[row.id] != plan_receipts.version(row) for row in rows
+        ):
+            raise HTTPException(409, "所选待办已变化，本次未删除任何待办。请刷新后重新确认。")
+
+    for chunk in batched(ids, 500):
+        await db.execute(sa_delete(Action).where(Action.user_id == user.id, Action.id.in_(chunk)))
     await db.commit()
-    return {"deleted": len(actions)}
+    return {"deleted": len(ids)}
 
 
 async def _guard_timer(db, uid, action_ids):
@@ -773,26 +825,9 @@ async def debt_operation(
 async def today(
     user: User = Depends(get_current_user), db: AsyncSession = Depends(get_db)
 ) -> dict:
-    """Today view: today's open actions + debts + summary counters.
-    Lazy catch-up: if the 02:00 auto-plan hasn't run today and it's past 02:00,
-    run it on first open (design: daily 02:00 auto split)."""
+    """Only roll over existing commitments. Opening today's view never creates work."""
     today_d = dt.date.today()
-    auto_plan = None
-    planned = None
-    if dt.datetime.now().time() >= AUTO_PLAN_TIME:
-        try:
-            planned = await run_auto_plan(db, user, day=today_d)
-            if planned["created"]:
-                auto_plan = {
-                    "created": [item["id"] for item in planned["created"]],
-                    "degraded": planned["degraded"],
-                }
-        except Exception:
-            logging.getLogger(__name__).exception("Failed to catch up today's plan")
-            await db.rollback()
-            await db.refresh(user)
-    if planned is None or planned.get("already_ran"):
-        await rollover(db, user, today_d)
+    await rollover(db, user, today_d)
     actions = (
         await db.execute(
             select(Action).where(
@@ -846,7 +881,7 @@ async def today(
         },
         "budget": budget_summary(user.daily_budget, active_actions),
         "recommendation": await recommended_load(db, user.id, today_d),
-        "auto_plan": auto_plan,
+        "auto_plan": None,  # Compatibility with older clients checking for a catch-up result.
         "undoable_plan_ids": [a.id for a in active_actions if a.auto_planned_on == today_d
                               and a.status == ActionStatus.open and a.growth_earned_on is None],
     }

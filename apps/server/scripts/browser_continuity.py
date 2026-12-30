@@ -118,6 +118,50 @@ def check_notes(page, base, request, screens):
     article.wait_for()
     assert request(target)["content_md"].strip() == "正文单独修改" and len(request(recent)) == 3
     print("PASS body-only note edits survive version comparison and two reloads")
+    check_first_undo(page, request, target)
+
+
+def check_first_undo(page, request, target):
+    """The initial snapshot must exist before the editor's first debounced input."""
+    original = request(target)["content_md"].strip()
+    toolbar = page.locator(".vditor-toolbar")
+    undo = toolbar.locator('[data-type="undo"]')
+    redo = toolbar.locator('[data-type="redo"]:not(.vditor-menu--disabled)')
+    for split in (False, True):
+        button(page, "编辑笔记").click()
+        if split:
+            button(page, "分屏").click()
+            editor = page.locator(".vditor textarea.vditor-sv:visible")
+        else:
+            editor = page.locator(".vditor [contenteditable=true]:visible").first
+        # Replace the first line immediately, before any previous edit or idle pause.
+        editor.press("Control+Home")
+        editor.press("Shift+End")
+        page.keyboard.insert_text("第一次替换")
+        # Don't wait for the toolbar to enable: the first undo must work even
+        # while the text is still part of a pending group of keystrokes.
+        if split:
+            undo.click()
+        else:
+            editor.press("Control+z")
+        expect(redo).to_be_visible()
+        if split:
+            assert editor.input_value().strip() == original
+        else:
+            expect(editor).to_contain_text(original)
+            expect(editor).not_to_contain_text("第一次替换")
+        redo.click()
+        expect(redo).to_have_count(0)
+        if split:
+            assert editor.input_value().strip() == "第一次替换"
+        else:
+            expect(editor).to_contain_text("第一次替换")
+            undo.click()
+            expect(editor).to_contain_text(original)
+        button(page, "保存笔记").click()
+        page.locator(".kb-article").wait_for()
+        assert request(target)["content_md"].strip() == ("第一次替换" if split else original)
+    print("PASS immediate first edit, keyboard undo, toolbar redo and undo, saved text in both editor modes")
 
 
 def check_onboarding(page, screens):

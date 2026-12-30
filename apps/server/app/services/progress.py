@@ -192,6 +192,7 @@ class Progress:
             "version": g.updated_at.replace(tzinfo=None).isoformat(timespec="microseconds"),
             "dimension": g.dimension, "start_date": start.isoformat(), "status": g.status.value,
             "deadline": deadline.isoformat() if deadline else None, "tracking": g.tracking,
+            "priority_month": g.priority_month.isoformat() if g.priority_month == day.replace(day=1) else None,
             "current_value": value, "target": g.target, "unit": g.unit,
             "task_count": size, "direct_done": done, "direct_total": total,
             "progress": round(rate, 3), "expected": expected,

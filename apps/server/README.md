@@ -113,6 +113,28 @@ if ($LASTEXITCODE -ne 0) { throw '前端构建失败' }
 
 ## v2.12 接口与验收
 
+### 月周重点与自动安排
+
+| 接口 | 调用约定 |
+|---|---|
+| `GET /api/goals/workspace?priorities=true` | 复用工作台进度，额外返回本机日期 `date`、`priorities.month`（最多 3 项）、`priorities.week`（最多 2 项，含 `focus`）和已授权目标 `auto_plan_goal_ids`（含次日生效的授权）。只读，不调用模型或排程。 |
+| `PUT /api/goals/priorities/month` | 传当月 1 日 `month`、`goal_id`、`previous_goal_id` 和所选目标的 `version`。首次选择时原目标为 `null`，取消时新目标为 `null` 并传原目标版本。换月失效，月份、原选择或版本变化返回 409。 |
+| `PUT /api/today/focus` | 只保存周成果时传当天 `date`、`outcome`、`outcome_only=true`，可选 `goal_id`，修改已有成果时带上 `version`。不要同时传 `action_id`、`title` 或 `minutes`。不会新增今日待办。 |
+| `PUT /api/goals/{goal_id}/auto-plan` | 传布尔值 `enabled` 和最新目标 `version`。返回 `enabled`、新版本和 `starts_on`。授权从次日生效，关闭立即生效。开关本身不写入或删除待办。 |
+| `POST /api/projections/apply-suggestion` | `with_tasks` 默认 `false`，采纳只创建目标。委托一次拆解须明确传 `true`，不会授予长期自动安排权限。 |
+
+**推荐口径**　按本机自然月和周一开始的自然周统计。完成数按实际完成日，用时按投入日，上期未完按最初安排日归属。优先复用 `pending_action_id` 指向的现有待办。下周草案 `GET /api/goals/next-week` 的 `preselected` 最多标记 2 个目标，跳过有未处理待办的目标。今日手动挑选和周任务拆成待办时，页面只预选第一条新待办，确认前可以改选。
+
+**定时任务**　每天 02:00 按账户检查授权，服务启动时可补跑。只选已有的未完成周叶任务，每个账户每天最多新增 1 条。今日已有 3 条待做、预算不足时不新增。同目标今天已有安排、仍有待做、等待或待决定事项，或当周关联成果已交付时跳过该目标。暂停或完成目标即撤销授权，备份恢复后需重新授权。撤销授权保留已有待办。旧接口 `POST /api/today/auto-plan` 仍是一次手动请求。
+
+**专项测试**　按[后端回归](#后端回归)准备隔离副本，在副本的 `apps/server` 下执行以下命令。浏览器用例从仓库根目录运行，见下方构建步骤。
+
+```powershell
+& $python -B -m pytest app/tests/test_priorities.py app/tests/test_priority_choices.py app/tests/test_goal_auto_plan.py app/tests/test_goal_priority_upgrade.py
+```
+
+### 目标复盘
+
 前端和服务端一起升级，重启后刷新旧页面。下表中的请求均为 `POST`，路径前缀为 `/api/goals/{goal_id}/review`。本机日期以服务所在机器为准。
 
 | 操作 | 请求与返回 |
@@ -131,6 +153,7 @@ if ($LASTEXITCODE -ne 0) { throw '前端构建失败' }
 $python = (Resolve-Path .\apps\server\.venv\Scripts\python.exe).Path
 npm.cmd --prefix apps/web test
 npm.cmd --prefix apps/web run build
+& $python -B apps/server/scripts/browser_priorities.py
 & $python -B apps/server/scripts/browser_goal_review.py
 & $python -B apps/server/scripts/review_performance.py --goals 1 --steps 20 --repeats 12
 & $python -B apps/server/scripts/review_performance.py --goals 100 --steps 100 --repeats 12

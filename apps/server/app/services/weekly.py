@@ -34,6 +34,7 @@ async def preview(db, uid, today, adaptive=True):
         info["capacity"] = evidence.weekday(day.weekday(), load["count"] or 1) if adaptive else {
             "count": load["count"] or 1, "minutes": None, "days": 0, "recorded": 0}
     reserved, occupied, delayed = set(), set(), defaultdict(list)
+    unresolved = set()
     existing = []
     # Two disjoint ranges can use the owner/status and owner/date indexes.
     # A finished item only consumes capacity if its date is in the preview.
@@ -49,6 +50,8 @@ async def preview(db, uid, today, adaptive=True):
     for a in sorted(active, key=lambda row: (row.date, row.id)):
         task = plan.tasks.get(a.task_id)
         gid = task.goal_id if task else a.goal_id
+        if a.status in (ActionStatus.open, ActionStatus.debt, ActionStatus.waiting):
+            unresolved.add(gid)
         if a.reserve_date in days and a.status == ActionStatus.open:
             days[a.reserve_date]["count"] += 1
             days[a.reserve_date]["used"] += a.reserve_minutes
@@ -96,12 +99,17 @@ async def preview(db, uid, today, adaptive=True):
         else:
             title = reviews.local_step({**goal, "next_task": None})
         gap = goal["gap"] or 0
-        reason = ("连续 7 天停滞" if stagnant else "多次顺延" if delayed[gid] else
+        # Don't carry a month-specific preference across a calendar boundary.
+        priority_month = goal.get("priority_month") == end.replace(day=1).isoformat()
+        reason = ("已有未处理的待办，请先核对" if gid in unresolved else
+                  "延续本月重点" if priority_month else
+                  "连续 7 天停滞" if stagnant else "多次顺延" if delayed[gid] else
                   f"落后 {-gap:g} 个百分点" if gap < 0 else "维持每周习惯" if goal["tracking"] == "habit"
                   else "推进下一步")
         options.append({"goal_id": gid, "goal": goal["title"], "task_id": task.id if task else None,
                         "title": title[:256], "minutes": minutes, "reason": reason, "calibration": calibration,
-                        "priority": (not stagnant, not delayed[gid], gap, goal["deadline"] or "9999", gid)})
+                        "priority": (gid in unresolved, not priority_month, not stagnant, not delayed[gid],
+                                     gap, goal["deadline"] or "9999", gid)})
 
     # Reserve space in this preview only. A light day is preferred to bunching everything on Monday.
     suggestions = []
@@ -123,7 +131,9 @@ async def preview(db, uid, today, adaptive=True):
         allocations[date]["count"] += 1
         allocations[date]["used"] += item["minutes"]
         item.pop("priority")
-        suggestions.append({**item, "date": date})
+        # Preselect in priority order before sorting the visible proposal into calendar order.
+        preselected = len(suggestions) < 2 and item["goal_id"] not in unresolved
+        suggestions.append({**item, "date": date, "preselected": preselected})
     return {"adaptive": adaptive, "start": start, "end": end, "limit": limit, "load": load,
             "days": [{"date": date, **info} for date, info in days.items()],
             "existing": existing, "risks": risks, "skipped": len(options) - len(suggestions),

@@ -5,6 +5,8 @@ import { useCompact } from '../lib/useCompact.js'
 import { newId } from '../lib/drafts.js'
 import WeeklyPlan from '../components/WeeklyPlan.jsx'
 import { GoalMaterials } from '../components/GoalLinks.jsx'
+import GoalPriorities from '../components/GoalPriorities.jsx'
+import './Goals.css'
 import GoalReview from '../components/GoalReview.jsx'
 import { Page } from '../components/Page.jsx'
 import { ConfirmModal, MenuItem, MoreMenu, PromptModal } from '../components/Modal.jsx'
@@ -37,6 +39,13 @@ export default function Goals() {
   const [materialsId, setMaterialsId] = useState(() => Number(params.get('materials')) || null)
   const [reviewId, setReviewId] = useState(() => Number(params.get('review')) || null)
   const [week, setWeek] = useState(null)
+  const [guidance, setGuidance] = useState(null)
+  const autoIds = guidance?.autoIds || new Set()
+  const managing = params.get('manage') === 'auto'
+  const selectReview = id => {
+    setReviewId(id)
+    if (reviewId === id) document.getElementById('goal-review-' + id)?.scrollIntoView({ block: 'start' })
+  }
   useEffect(() => {
     if (!loading && materialsId) scrollToGoal(materialsId)
   }, [loading, materialsId])
@@ -60,7 +69,9 @@ export default function Goals() {
   const isOpen = (k) => !!open[k]
 
   const load = async () => {
-    const { goals: goalList, tasks: taskList, week: overview } = await api.get('/api/goals/workspace')
+    const { goals: goalList, tasks: taskList, week: overview, date, priorities, auto_plan_goal_ids: ids } =
+      await api.get('/api/goals/workspace?priorities=true')
+    setGuidance({ date, priorities, autoIds: new Set(ids) })
     setWeek(overview)
     setGoals(goalList)
     setTasks(taskList)
@@ -91,8 +102,7 @@ export default function Goals() {
       })
       setGoalForm(EMPTY_GOAL)
       setCreating(false)
-      if (goalForm.tracking === 'numeric') setReviewId(goal.id)
-      else setNextAction({ id: goal.id, title: '', minutes: 0, requestId: newId() })
+      setNotice({ text: '已保存目标「' + goal.title + '」。' })
     })
   }
 
@@ -126,10 +136,33 @@ export default function Goals() {
   }
   const pauseGoal = goal => setConfirm({
     title: `暂停目标「${goal.title}」？`,
-    body: '暂停期间不会自动安排新任务。已排好的待办、进度与历史会保留，可随时恢复。',
+    body: autoIds.has(goal.id)
+      ? '暂停会同时取消自动安排授权，恢复目标后需重新授权。已排好的待办、进度与历史会保留。'
+      : '已排好的待办、进度与历史会保留，可随时恢复目标。',
     label: '暂停目标',
     action: () => changeStatus(goal, 'paused'),
   })
+  const setAutomatic = (goal, enabled) => {
+    const apply = () => api.put('/api/goals/' + goal.id + '/auto-plan', { enabled, version: goal.version })
+    if (!enabled) {
+      return run(apply, '已关闭「' + goal.title + '」的自动安排，已有待办已保留。')
+    }
+    setConfirm({
+      title: '长期授权自动安排「' + goal.title + '」？',
+      body: <>从明天起，每天凌晨 2 点后在本机检查。只从这个目标已有的周任务中挑选，不创建子任务，也不调用 AI。
+        <br /><br />所有授权目标合计每天最多新增 1 条。当日已有 3 条待做、时间不足、目标有未处理待办或对应周成果已交付时会跳过。
+        <br /><br />可随时关闭。暂停或完成目标时授权失效，已有待办会保留。</>,
+      label: '确认授权',
+      action: apply,
+      feedback: '已授权「' + goal.title + '」，明天起生效。可在目标旁随时关闭。',
+    })
+  }
+  const showPlan = goal => {
+    if (!goal.task_count) return plan.open(goal, 'year')
+    setOpen(state => ({ ...state, ['g-' + goal.id]: true }))
+    requestAnimationFrame(() => scrollToGoal(goal.id))
+  }
+
   const saveGoal = async () => {
     const { id, title, dimension, deadline, version } = editingGoal
     if (!title.trim()) throw new Error('请填写目标名称。')
@@ -211,7 +244,7 @@ export default function Goals() {
 
   return (
     <div className="goals-page">
-      <Page title="目标" desc={compact && goals.length ? null : '先安排今天能做的一步，再按需要拆解计划。'} actions={
+      <Page title="目标" desc={compact && goals.length ? null : '先定本月方向，再选本周成果。需要时再拆解计划。'} actions={
         <>
           {compact && goals.length > 0 && <button type="button" aria-expanded={creating}
             onClick={() => setCreating(value => !value)}>{creating ? '收起新建' : '新建目标'}</button>}
@@ -249,13 +282,24 @@ export default function Goals() {
 
       {loading && <Loading label="正在加载目标…" />}
       {!loading && !goals.length && <div className="card">
-        <EmptyState title="还没有目标">创建第一个目标，就可以为它安排今日待办。</EmptyState>
+        <EmptyState title="还没有目标">先写下想实现的目标，之后可查看本月和本周的优先建议。</EmptyState>
       </div>}
 
-      {goals.length > 0 && <WeeklyReview initialOpen={params.get('week') === 'next'} reload={load} goals={goals} week={week} onSelect={id => {
-        setReviewId(id)
-        if (reviewId === id) document.getElementById('goal-review-' + id)?.scrollIntoView({ block: 'start' })
-      }} />}
+      {managing && <section className="card auto-settings" aria-label="自动安排授权">
+        <h2>自动安排授权 · {autoIds.size} 个目标</h2>
+        <p className="muted">仅从已授权目标的周任务中挑选，所有目标合计每天最多 1 条。关闭后已有待办会保留。</p>
+        {goals.filter(g => autoIds.has(g.id)).map(g => <div className="section-heading" key={g.id}>
+          <strong>{g.title}</strong>
+          <button type="button" className="ghost" onClick={() => setAutomatic(g, false)}>关闭自动安排</button>
+        </div>)}
+        <Link className="inline-link" to="/goals">返回全部目标 →</Link>
+      </section>}
+      {goals.length > 0 && <div className="card goal-guidance">
+        <GoalPriorities data={guidance?.priorities} day={guidance?.date} goals={goals} compact={compact}
+          initialPeriod={params.get('priority')} onReview={selectReview} onPlan={showPlan}
+          onSaved={() => load().catch(() => setNotice({ text: '已保存，请刷新查看最新建议。' }))} />
+        <WeeklyReview initialOpen={params.get('week') === 'next'} reload={load} goals={goals} week={week} onSelect={selectReview} />
+      </div>}
       {goals.length > 0 && <div className="card goal-board">
       {goals.map((g) => {
         const gKey = `g-${g.id}`
@@ -269,14 +313,13 @@ export default function Goals() {
           onClick={() => setMaterialsId(materialsId === g.id ? null : g.id)}>
           {materialsId === g.id ? '收起资料' : '关联资料'}
         </Secondary>
-        const breakdown = g.status === 'active' && <Secondary type="button" className="text-button" onClick={() => plan.open(g, 'year')}>
-          <Icon name="sparkle" />AI 拆解计划
-        </Secondary>
+        const automatic = autoIds.has(g.id)
         return (
           <div className={'goal-row' + (selectedId === g.id ? ' goal-selected' : '')} key={g.id} id={`goal-${g.id}`}>
             <div className="goal-head">
               <Disclosure className="goal-toggle" open={isOpen(gKey)} onToggle={() => toggle(gKey)}>
                 <span className="goal-title">{g.title}</span>
+                {g.priority_month && <span className="badge primary">本月重点</span>}
                 {g.dimension && <span className="badge">{DIMENSION_CN[g.dimension] || g.dimension}</span>}
                 {/* 有树的目标用第二行的进度条表达进度，徽标只在没有树时给步数 */}
                 {g.status === 'done'
@@ -299,10 +342,11 @@ export default function Goals() {
                     if (nextAction?.id === g.id) e.currentTarget.closest('.goal-row').querySelector('.action-form input')?.focus()
                     else setNextAction({ id: g.id, title: '', minutes: 0, requestId: newId() })
                   }}>加到今日</button>}
-                {!compact && breakdown}
-                <MoreMenu label={`「${g.title}」的更多操作`}>
+                  <MoreMenu label={`「${g.title}」的更多操作`}>
                   {compact && materials}
-                  {compact && breakdown}
+                  {g.status === 'active' && <MenuItem icon="sparkle" onClick={() => plan.open(g, 'year')}>AI 拆解计划</MenuItem>}
+                {g.status === 'active' && !automatic &&
+                  <MenuItem onClick={() => setAutomatic(g, true)}>授权自动安排</MenuItem>}
                   <MenuItem onClick={() => setEditingGoal({ ...g, deadline: formatDate(g.deadline) })}>编辑目标</MenuItem>
                   {g.status === 'active' ? <>
                     <MenuItem onClick={() => pauseGoal(g)}>暂停目标</MenuItem>
@@ -314,7 +358,12 @@ export default function Goals() {
                 </MoreMenu>
               </div>
             </div>
-            {reviewId !== g.id && <div className="goal-sub">
+            {automatic && !managing && <div className="automatic-goal row">
+            <span className="badge primary">自动安排中</span>
+            <span className="muted">仅已有周任务 · 全部目标合计每天最多 1 条</span>
+            <button type="button" className="text-button" onClick={() => setAutomatic(g, false)}>关闭自动安排</button>
+          </div>}
+          {reviewId !== g.id && <div className="goal-sub">
               {g.status === 'active' && g.gap != null && <span className={g.gap < 0 ? 'badge warn' : 'muted'}>
                 {gapText(g.gap)}
               </span>}
@@ -349,9 +398,9 @@ export default function Goals() {
             </div>}
             {isOpen(gKey) && (
               <div className="task-tree">
-                {g.status === 'paused' && <p className="muted">已暂停自动排期。已安排的待办和历史记录仍会保留。</p>}
+                {g.status === 'paused' && <p className="muted">目标已暂停。已安排的待办和历史记录仍会保留。</p>}
                 {roots.length === 0 && g.status === 'active' && (
-                  <p className="muted">暂无子目标。可直接安排今日待办，也可以用 AI 拆解计划。</p>
+                  <p className="muted">还没有子目标。需要时可在更多操作中预览拆解计划。</p>
                 )}
                 {roots.length > 0 && g.status === 'active' && <Link to={'/board?goal=' + g.id}>在看板查看相关任务 →</Link>}
                 {roots.map(t => renderTask(t, g.status === 'active'))}
@@ -379,7 +428,7 @@ export default function Goals() {
       <ConfirmModal open={Boolean(confirm)} title={confirm?.title} body={confirm?.body}
         confirm={confirm?.label || '删除'} danger={!confirm?.label}
         onConfirm={async () => {
-          await run(confirm.action)
+          await run(confirm.action, confirm.feedback)
           setConfirm(null)
         }}
         onCancel={() => setConfirm(null)} />
@@ -397,7 +446,7 @@ function WeeklyReview({ goals, week, onSelect, reload, initialOpen }) {
   const active = goals.filter(g => g.status === 'active')
   const gaps = active.filter(g => g.gap < 0)
   const sorted = [...active].sort((a, b) => (a.gap ?? 0) - (b.gap ?? 0))
-  return <details className="card review-week" open={initialOpen || undefined} onToggle={event => {
+  return <details className="review-week" open={initialOpen || undefined} onToggle={event => {
     if (event.target === event.currentTarget && event.currentTarget.open) setOpened(true)
   }}>
     <summary>近 7 天回顾 · {gaps.length ? gaps.length + ' 个目标落后' : '暂无落后目标'}

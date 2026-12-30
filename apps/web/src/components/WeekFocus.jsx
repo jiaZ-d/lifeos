@@ -3,10 +3,11 @@ import { Link } from 'react-router-dom'
 import { api } from '../api.js'
 import { Overlay } from './Modal.jsx'
 
-function EditFocus({ day, intention, active, actions, mode, onSaved, onClose }) {
+export function EditFocus({ day, intention, active, actions = [], mode, suggestedGoal, onSaved, onClose }) {
   const id = useId()
-  const [outcome, setOutcome] = useState(intention?.outcome || '')
-  const [goal, setGoal] = useState(intention?.goal_id || '')
+  const [outcome, setOutcome] = useState(intention?.outcome || suggestedGoal?.title || '')
+  const [goal, setGoal] = useState(intention?.goal_id || suggestedGoal?.id || '')
+  const [includeStep, setIncludeStep] = useState(Boolean(intention))
   const [pick, setPick] = useState(actions.find(a => a.id === intention?.action_id && a.status === 'open')?.id || '')
   const [title, setTitle] = useState('')
   const [minutes, setMinutes] = useState('15')
@@ -27,7 +28,8 @@ function EditFocus({ day, intention, active, actions, mode, onSaved, onClose }) 
       const body = { date: day, version: intention?.version || null }
       const focus = mode === 'step' ? await api.put('/api/today/focus', {
         ...body, goal_id: goal || null, outcome: outcome.trim(), keep_step_ids: retained,
-        ...(pick ? { action_id: pick } : { title: title.trim(), minutes: Number(minutes) }),
+        ...(!includeStep ? { outcome_only: true }
+          : pick ? { action_id: pick } : { title: title.trim(), minutes: Number(minutes) }),
       }) : await api.put('/api/today/focus/result', { ...body, result: mode === 'reopen' ? null : result.trim() })
       await onSaved(focus)
     } catch (e) {
@@ -37,7 +39,8 @@ function EditFocus({ day, intention, active, actions, mode, onSaved, onClose }) 
   }
   return <Overlay onClose={() => !busy && onClose()} labelledBy={id} width={480}>
     <h2 className="modal-title" id={id}>
-      {mode === 'step' ? '本周成果和今日重点' : mode === 'reopen' ? '重新打开本周成果' : '确认本周成果'}
+      {mode === 'step' ? includeStep ? '本周成果和今日重点' : '选定本周成果'
+        : mode === 'reopen' ? '重新打开本周成果' : '确认本周成果'}
     </h2>
     <form className="form-stack focus-edit" onSubmit={submit}>
       {mode === 'step' ? <>
@@ -51,13 +54,17 @@ function EditFocus({ day, intention, active, actions, mode, onSaved, onClose }) 
             {active.map(g => <option key={g.id} value={g.id}>{g.title}</option>)}
           </select>
         </label>}
-        {choices.length > 0 && <label className="field">选择今日待办
+        {!suggestedGoal && <label className="check">
+          <input type="checkbox" checked={includeStep} onChange={e => setIncludeStep(e.target.checked)} />
+          同时设为今日重点
+        </label>}
+        {includeStep && choices.length > 0 && <label className="field">选择今日待办
           <select value={pick} onChange={e => setPick(Number(e.target.value) || '')}>
             <option value="">新建一步</option>
             {choices.map(a => <option key={a.id} value={a.id}>{a.title}</option>)}
           </select>
         </label>}
-        {!pick && <div className="focus-inputs">
+        {includeStep && !pick && <div className="focus-inputs">
           <label className="field">今天先做哪一步？
             <input required maxLength={256} value={title} placeholder="核对借阅表中的重复项" onChange={e => setTitle(e.target.value)} />
           </label>
@@ -65,16 +72,17 @@ function EditFocus({ day, intention, active, actions, mode, onSaved, onClose }) 
             <input type="number" min="1" max="240" required value={minutes} onChange={e => setMinutes(e.target.value)} />
           </label>
         </div>}
-        {previous.some(step => step.id !== pick) && <details className="outcome-choices" open={!same || undefined}>
-          <summary>此前步骤 · 保留 {retained.filter(id => id !== pick).length} 步</summary>
+        {previous.some(step => !includeStep || step.id !== pick) && <details className="outcome-choices" open={!same || undefined}>
+          <summary>此前步骤 · 保留 {retained.filter(id => !includeStep || id !== pick).length} 步</summary>
           <small>勾选要计入本周成果的步骤。取消关联后，原待办和用时仍在。</small>
-          {previous.filter(step => step.id !== pick).map(step => <label className="check" key={step.id}>
+          {previous.filter(step => !includeStep || step.id !== pick).map(step => <label className="check" key={step.id}>
             <input type="checkbox" checked={retained.includes(step.id)} onChange={e =>
               setKept(e.target.checked ? [...retained, step.id] : retained.filter(id => id !== step.id))} />
             {step.title}
           </label>)}
         </details>}
-        <small className="muted">只保存在本机。已有同名待办会沿用其原时长。更换重点会保留原待办。</small>
+        <small className="muted">{includeStep ? '已有同名待办会沿用其原时长。更换重点会保留原待办。'
+          : '只保存本周成果，不新增待办。之后可以在「今日」选择下一步。'}</small>
       </> : mode === 'result' ? <>
         <strong>{intention.outcome}</strong>
         <label className="field">交付了什么？在哪里可以核对？
@@ -86,8 +94,8 @@ function EditFocus({ day, intention, active, actions, mode, onSaved, onClose }) 
       {error && <p className="notice error" role="alert">{error}</p>}
       <div className="modal-actions">
         <button type="button" className="ghost" disabled={busy} onClick={onClose}>取消</button>
-        <button disabled={busy || (mode === 'step' ? !outcome.trim() || (!pick && !title.trim()) : mode === 'result' && !result.trim())}>
-          {mode === 'step' ? '设为今日重点' : mode === 'result' ? '确认交付' : '重新打开'}
+        <button disabled={busy || (mode === 'step' ? !outcome.trim() || (includeStep && !pick && !title.trim()) : mode === 'result' && !result.trim())}>
+          {mode === 'step' ? includeStep ? '设为今日重点' : '保存本周成果' : mode === 'result' ? '确认交付' : '重新打开'}
         </button>
       </div>
     </form>
@@ -100,7 +108,7 @@ export default function WeekFocus({ focus, actions, day, onSaved, timer, busy, r
   const current = focus.intention
   const task = actions.find(a => a.id === current?.action_id)
   const done = task?.status === 'done'
-  return <section className="card weekly-focus" aria-label="本周成果">
+  return <section id="week-focus" tabIndex={-1} className="card weekly-focus" aria-label="本周成果">
     <div className="section-heading">
       <div className="focus-caption">
         {current ? <>

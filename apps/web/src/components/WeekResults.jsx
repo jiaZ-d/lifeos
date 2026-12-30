@@ -97,6 +97,7 @@ export default function WeekResults({ revision, onTimeChange, current, week }) {
           <span>{offset === 0 ? '本周 · ' : offset === 1 ? '上周 · ' : ''}{data.start} 至 {data.end}{offset === 0 && ' · 进行中'}</span>
           <strong>全周投入 · {data.effort_minutes != null ? '已记 ' + data.effort_minutes + ' 分钟' : '用时未记'}</strong>
           <Link id="week-timeline" className="inline-link" to={'/timeline?week=' + data.start}>查看这周记录与周报 →</Link>
+          <Link className="inline-link" to="/goals?priority=week">本周优先建议 →</Link>
         </div>
         {data.intention && <Delivery intention={data.intention} nextWeek={data.next_week} schedule={setPending} />}
         {saved && <p role="status">已安排到 {saved.date}。 <Link className="inline-link" to={'/agenda?action=' + saved.id}>查看下周待办 →</Link></p>}

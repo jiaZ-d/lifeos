@@ -87,7 +87,7 @@ async def init_db() -> None:
             },
             "goal_snapshots": {"decision_context": "JSON", "scheduled": "BOOLEAN NOT NULL DEFAULT 0"},
             "goals": {"tracking": "VARCHAR(16) NOT NULL DEFAULT 'plan'", "target": "FLOAT",
-                      "current_value": "FLOAT NOT NULL DEFAULT 0", "unit": "VARCHAR(16)"},
+                      "current_value": "FLOAT NOT NULL DEFAULT 0", "unit": "VARCHAR(16)", "priority_month": "DATE"},
             "reports": {"source": "VARCHAR(16)", "previous_content": "TEXT", "previous_source": "VARCHAR(16)"},
             "daily_summaries": {"source": "VARCHAR(16)"},
             "entries": {"request_id": "VARCHAR(64)", "goal_id": "INTEGER REFERENCES goals(id) ON DELETE SET NULL"},

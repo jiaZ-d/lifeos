@@ -1,4 +1,4 @@
-"""Shared planning for scheduled runs, lazy catch-up and manual generation."""
+"""One-off planning and opt-in scheduling of existing weekly tasks."""
 from __future__ import annotations
 
 import asyncio
@@ -7,16 +7,18 @@ import math
 from statistics import median
 from weakref import WeakValueDictionary
 
-from sqlalchemy import func, select, update
+from sqlalchemy import case, func, select, update
 from sqlalchemy.dialects.sqlite import insert as sqlite_insert
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from ..models import Action, ActionStatus, AutoPlanLog, FocusTimer, Granularity, Task, TaskStatus, User
+from ..models import (Action, ActionStatus, AutoPlanLog, FocusTimer, Goal, GoalAutoPlan,
+                      GoalStatus, Granularity, Task, TaskStatus, User, WeekFocus)
 from .adaptive import History
 from .plan_receipts import version
 from .progress import Progress
 
 AUTO_PLAN_TIME = dt.time(2)
+AUTO_OPEN_LIMIT = 3
 POSTPONE_LIMIT = 3
 _plan_locks: WeakValueDictionary[int, asyncio.Lock] = WeakValueDictionary()
 
@@ -43,15 +45,52 @@ async def day_loads(db, uid, start, end, *, exclude=None):
     return limit, used
 
 
+def _active_grants():
+    return select(GoalAutoPlan.goal_id).join(Goal, Goal.id == GoalAutoPlan.goal_id).where(
+        Goal.user_id == GoalAutoPlan.user_id, Goal.status == GoalStatus.active)
+
+
+async def authorized_goal_ids(db: AsyncSession, uid: int, *, effective_on: dt.date | None = None) -> set[int]:
+    """By default include permissions that have been confirmed but start tomorrow."""
+    query = _active_grants().where(GoalAutoPlan.user_id == uid)
+    if effective_on is not None:
+        query = query.where(GoalAutoPlan.starts_on <= effective_on)
+    return set(await db.scalars(query))
+
+
+def _eligible_goals(day: dt.date):
+    """Shared prefilter and personal priorities, rechecked under the writer lock."""
+    uid, gid = GoalAutoPlan.user_id, GoalAutoPlan.goal_id
+    pending = select(Task.id).where(Task.user_id == uid, Task.goal_id == gid,
+                                    Task.granularity == Granularity.week, Task.status != TaskStatus.done)
+    # Direct goal actions and actions from any level of its task tree count equally.
+    # Never override an existing commitment, a wait, or a pending user decision.
+    linked = select(Action.id).outerjoin(Task, (Task.id == Action.task_id) & (Task.user_id == Action.user_id)).where(
+        Action.user_id == uid, (Action.goal_id == gid) | (Task.goal_id == gid))
+    # Keep the two lookups on the date and status indexes, away from completed history.
+    booked = linked.where(Action.date == day)
+    unfinished = linked.where(Action.status.in_([ActionStatus.open, ActionStatus.waiting, ActionStatus.debt]))
+    busy = select(Action.id).where(
+        Action.user_id == uid, Action.date == day, Action.status == ActionStatus.open
+    ).offset(AUTO_OPEN_LIMIT - 1).limit(1)
+    monday = day - dt.timedelta(days=day.weekday())
+    weekly = (WeekFocus.user_id == uid) & (WeekFocus.goal_id == gid) & (WeekFocus.week_start == monday)
+    priority = case((WeekFocus.id.is_not(None), 0), (Goal.priority_month == day.replace(day=1), 1), else_=2)
+    # An unmatched focus also has a NULL finished_at. Only the delivered goal rests this week.
+    return _active_grants().outerjoin(WeekFocus, weekly).add_columns(priority).where(
+        GoalAutoPlan.starts_on <= day, WeekFocus.finished_at.is_(None), ~busy.exists(),
+        pending.exists(), ~booked.exists(), ~unfinished.exists())
+
+
 def plan_candidates(day: dt.date):
     logged = select(AutoPlanLog.id).where(
         AutoPlanLog.user_id == User.id, AutoPlanLog.plan_date == day
     ).exists()
-    unfinished = select(Task.id).where(Task.user_id == User.id, Task.status != TaskStatus.done).exists()
+    eligible = _eligible_goals(day).with_only_columns(GoalAutoPlan.user_id)
     overdue = select(Action.id).where(
         Action.user_id == User.id, Action.status == ActionStatus.open, Action.date < day
     ).exists()
-    return select(User.id).where(~logged, unfinished | overdue)
+    return select(User.id).where(overdue | (~logged & User.id.in_(eligible)))
 
 
 async def rollover(db: AsyncSession, user: User, day: dt.date | None = None) -> int:
@@ -139,7 +178,7 @@ def ranked_tasks(plan, goals):
     ))
 
 
-async def preview(db: AsyncSession, user_id: int, day: dt.date) -> dict:
+async def preview(db: AsyncSession, user_id: int, day: dt.date, *, auto_priorities: dict[int, int] | None = None) -> dict:
     actions = (await db.execute(select(Action.task_id, Action.minutes, Action.status).where(
         Action.user_id == user_id, Action.date == day))).all()
     existing = {a.task_id for a in actions if a.task_id is not None}
@@ -151,8 +190,12 @@ async def preview(db: AsyncSession, user_id: int, day: dt.date) -> dict:
     budget = budget_summary(limit, actions)
     remaining = budget["remaining"]
     plan = await Progress.load(db, user_id)
-    goals = {g["id"]: g for g in await plan.goals(db, user_id, day)}
+    goals = {g["id"]: g for g in await plan.goals(db, user_id, day, versions=auto_priorities is None)}
     candidates = ranked_tasks(plan, goals)
+    if auto_priorities is not None:
+        candidates = [t for t in candidates if t.granularity == Granularity.week and t.goal_id in auto_priorities]
+        # Stable ordering preserves task rank within each priority. Budget checks still apply below.
+        candidates.sort(key=lambda t: auto_priorities[t.goal_id])
     history = await History.load(db, user_id, day) if candidates else None
     estimates = {}
     selected, skipped = [], 0
@@ -181,7 +224,7 @@ async def preview(db: AsyncSession, user_id: int, day: dt.date) -> dict:
         selected.append({"calibration": calibration, "task_id": t.id, "title": t.title, "minutes": minutes,
                          "goal_title": goal.get("title"), "goal_version": goal.get("version"),
                          "task_version": version(t), "reason": " · ".join(reasons)})
-        if len(selected) == 5:
+        if auto_priorities is not None or len(selected) == 5:
             break
     return {"budget": budget, "candidates": selected, "has_tasks": bool(candidates),
             "skipped_existing": len(existing), "skipped_budget": skipped}
@@ -217,14 +260,15 @@ def proposed_action(slot, budget, suggestions):
 async def _plan_actions(db: AsyncSession, user: User, manual: bool, today: dt.date) -> dict:
 
     empty = {"created": [], "skipped_existing": 0, "degraded": False}
+    await rollover(db, user, today)
     if not manual and await db.scalar(select(AutoPlanLog.id).where(
             AutoPlanLog.user_id == user.id, AutoPlanLog.plan_date == today)):
         return {**empty, "already_ran": True}
 
-    await rollover(db, user, today)
-    if not await db.scalar(select(Task.id).where(
-        Task.user_id == user.id, Task.status != TaskStatus.done
-    ).limit(1)):
+    eligible = _eligible_goals(today).where(GoalAutoPlan.user_id == user.id)
+    candidates = (select(Task.id).where(Task.user_id == user.id, Task.status != TaskStatus.done)
+                  if manual else eligible)
+    if not await db.scalar(candidates.limit(1)):
         return empty
 
     suggestions = {}
@@ -237,8 +281,14 @@ async def _plan_actions(db: AsyncSession, user: User, manual: bool, today: dt.da
 
     # Recheck available minutes and duplicates under the same write transaction.
     await db.execute(update(User).where(User.id == user.id).values(daily_budget=User.daily_budget))
-    selection = await preview(db, user.id, today)
-    if not selection["has_tasks"]:
+    auto_priorities = None
+    if not manual:
+        auto_priorities = dict((await db.execute(eligible)).all())
+        if not auto_priorities:
+            await db.commit()
+            return empty
+    selection = await preview(db, user.id, today, auto_priorities=auto_priorities)
+    if not selection["has_tasks"] or (not manual and not selection["candidates"]):
         await db.commit()
         return empty
     created = []
@@ -251,6 +301,7 @@ async def _plan_actions(db: AsyncSession, user: User, manual: bool, today: dt.da
             date=today, status=ActionStatus.open, auto_planned_on=None if manual else today, session_only=True,
         ))
     if not manual and not await claim_day(db, user.id, today, len(created)):
+        await db.commit()
         return {"created": [], "skipped_existing": 0, "degraded": False, "already_ran": True}
     db.add_all(created)
     await db.commit()

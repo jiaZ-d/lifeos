@@ -71,6 +71,42 @@ def run(browser, url, screens):
         page.locator(".cmd-item", has_text="核对后添加").wait_for()
 
     page = dialog = headers = None
+    account("timer-retry")
+    aid = post("actions", {"title": "核对计时重试", "minutes": 15})["id"]
+    page.reload()
+    button("开始计时 · 核对计时重试").click()
+    clock = page.get_by_role("region", name="专注计时")
+    pause_url = url + "/api/today/timer/pause"
+    today_url = url + "/api/today"
+    # A failed refresh must keep the timer and retry action on screen.
+    for fail_refresh in (False, True):
+        page.route(pause_url, lambda r: r.fulfill(status=503, json={"detail": "暂停计时暂时失败"}), times=1)
+        button("结束计时").click()
+        expect(clock.get_by_role("alert")).to_contain_text("暂停计时暂时失败")
+        if fail_refresh:
+            page.route(today_url, lambda r: r.fulfill(status=503, json={"detail": "刷新计时暂时失败"}), times=1)
+            button("刷新计时").click()
+            expect(clock.get_by_role("alert")).to_contain_text("刷新计时暂时失败")
+            expect(clock.get_by_role("alert")).not_to_contain_text("暂停计时暂时失败")
+            expect(clock).to_contain_text("计时中")
+        with page.expect_response(today_url) as refresh:
+            button("刷新计时").click()
+        assert refresh.value.request.method == "GET" and refresh.value.ok
+        expect(clock).to_contain_text("计时中")
+        expect(clock.get_by_role("alert")).to_have_count(0)
+        expect(button("刷新计时")).to_have_count(0)
+        assert not api("GET", f"actions/{aid}/sessions")["items"]
+    button("结束计时").click()
+    label("实际用时（分钟）").fill("7")
+    button("记录用时并完成").click()
+    expect(dialog).to_have_count(0)
+    expect(clock).to_have_count(0)
+    history = api("GET", f"actions/{aid}/sessions")
+    assert [s["minutes"] for s in history["items"]] == [7] and history["total"] == 7
+    assert api("GET", "today/timer") is None
+    assert [(item["id"], item["status"]) for item in actions()] == [(aid, "done")]
+    print("PASS timer retry clears stale alert, survives failed refresh and records exactly one session")
+
     account("retry-demo")
     page.route("**/api/llm/daily-summary", lambda r: r.fulfill(status=503, json={"detail": "模拟读取失败"}))
     page.reload()
@@ -173,15 +209,16 @@ def run(browser, url, screens):
     goal = post("goals", {"title": "提交本月读书报告"})
     for name in ("写出初稿", "核对引文"):
         post("tasks", {"granularity": "week", "title": name, "goal_id": goal["id"]})
-    # Let today's catch-up run after the API seed, without consuming the tasks to preview.
-    api("PUT", "today/budget", {"minutes": 0})
-    page.reload(wait_until="networkidle")
-    api("PUT", "today/budget", {"minutes": None})
     page.reload()
     button("从计划挑选").click()
     label("第 1 项标题").fill("写出开头两段")
     label("第 1 项分钟").fill("15")
-    dialog.get_by_role("checkbox").nth(1).uncheck()
+    choices = dialog.get_by_role("checkbox")
+    expect(choices.first).to_be_checked()
+    expect(choices.nth(1)).not_to_be_checked()
+    choices.nth(1).check()
+    expect(label("第 2 项标题")).to_be_enabled()
+    choices.nth(1).uncheck()
     assert not actions()
     check_widths()
     shot("schedule")
@@ -220,6 +257,7 @@ def run(browser, url, screens):
     account("focus-demo")
     button("选定本周成果").click()
     label("这周要交付什么？").fill("提交阅读报告")
+    label("同时设为今日重点").check()
     label("今天先做哪一步？").fill("核对表格")
     label("预计分钟").fill("60")
     button("设为今日重点").click()
@@ -297,6 +335,7 @@ def run(browser, url, screens):
     account("continue-demo")
     button("选定本周成果").click()
     label("这周要交付什么？").fill("提交阅读报告")
+    label("同时设为今日重点").check()
     label("今天先做哪一步？").fill("核对附录")
     label("预计分钟").fill("60")
     button("设为今日重点").click()

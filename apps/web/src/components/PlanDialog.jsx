@@ -149,7 +149,8 @@ function PlanPreview({ request, close, saved }) {
       const data = await api.post('/api/plans/preview', { source_id: source.id, kind, local })
       if (!data.ticket || !data.items?.length) throw new Error('服务版本不匹配，未保存。请重启服务并刷新页面。')
       setDraft(data)
-      setRows(data.items.map(row => ({ ...row, checked: !row.duplicate })))
+      const first = data.items.findIndex(row => !row.duplicate)
+      setRows(data.items.map((row, index) => ({ ...row, checked: action ? index === first : !row.duplicate })))
     } catch (e) {
       setError(e.message === '404' ? '预览不可用，请重启服务并刷新页面。' : e.message)
     } finally {
@@ -174,6 +175,7 @@ function PlanPreview({ request, close, saved }) {
       </div>
     </> : <form className="plan-edit" onSubmit={confirm}>
       <div className="plan-scroll">
+        {action && rows.length > 1 && <p className="muted">只预选一条新待办。勾选你今天愿意做的步骤。</p>}
         {rows.map(row => {
           const i = row.position + 1
           const monthlyTaken = row.duplicate && kind === 'month'

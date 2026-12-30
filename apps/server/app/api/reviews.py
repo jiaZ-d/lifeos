@@ -10,9 +10,11 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from ..route_group import RouteGroup
 from ..auth import get_current_user
 from ..db import get_db
-from ..models import Action, GoalSnapshot, User
-from ..services import llm, prompts, review_actions, review_evidence as evidence, reviews, weekly
+from ..models import Action, Goal, GoalSnapshot, GoalStatus, User
+from ..services import (llm, plan_receipts, planning, priorities as goal_priorities,
+                        prompts, review_actions, review_evidence as evidence, reviews, weekly)
 from ..services.progress import Progress, comparison_problem, goal_list
+from .plan_writes import lock_account
 from .tasks import task_rows
 
 router = RouteGroup(prefix="/api/goals", tags=["goal-review"])
@@ -27,12 +29,55 @@ async def current_goal(db, user_id, goal_id, day):
 
 
 @router.get("/workspace")
-async def goal_workspace(user: User = Depends(get_current_user), db: AsyncSession = Depends(get_db)) -> dict:
+async def goal_workspace(user: User = Depends(get_current_user), db: AsyncSession = Depends(get_db),
+                         priorities: bool = False) -> dict:
     """Resolve the task tree and progress once per page, including the seven-day comparison."""
     day = dt.date.today()
     plan = await Progress.load(db, user.id)
     goals = await plan.goals(db, user.id, day)
-    return {"goals": goals, "tasks": task_rows(plan), "week": await _week(db, user.id, day, goals)}
+    workspace = {"goals": goals, "tasks": task_rows(plan), "week": await _week(db, user.id, day, goals)}
+    if priorities:
+        # One local date and one loaded progress tree for the list, history and both calendars.
+        workspace.update(date=day.isoformat(),
+                         priorities=await goal_priorities.recommend(db, user.id, day, goals),
+                         auto_plan_goal_ids=sorted(await planning.authorized_goal_ids(db, user.id)))
+    return workspace
+
+
+class MonthFocus(BaseModel, extra="forbid"):
+    month: dt.date
+    goal_id: int | None = Field(gt=0, strict=True)
+    previous_goal_id: int | None = Field(gt=0, strict=True)
+    version: str = Field(min_length=1, max_length=48)
+
+
+@router.put("/priorities/month")
+async def select_month_focus(body: MonthFocus, user: User = Depends(get_current_user),
+                             db: AsyncSession = Depends(get_db)) -> dict:
+    """One explicit, local preference for this month. No tasks, actions or grants."""
+    await lock_account(db, user.id)
+    day = dt.date.today()
+    if body.month != day.replace(day=1):
+        raise HTTPException(409, "月份已变化，请刷新后重新选择。")
+    if not (body.goal_id or body.previous_goal_id):
+        raise HTTPException(422, "请选择目标。")
+    goals = list(await db.scalars(select(Goal).where(
+        Goal.user_id == user.id, Goal.status == GoalStatus.active,
+        (Goal.priority_month == body.month) | (Goal.id == body.goal_id))))
+    previous = next((g for g in goals if g.priority_month == body.month), None)
+    if (previous.id if previous else None) != body.previous_goal_id:
+        raise HTTPException(409, "本月重点已变化，请刷新后重新选择。")
+    chosen = next((g for g in goals if g.id == (body.goal_id or body.previous_goal_id)), None)
+    if not chosen:
+        raise HTTPException(404, "找不到可用目标。")
+    if plan_receipts.version(chosen) != body.version:
+        raise HTTPException(409, "目标已变化，请刷新后重新选择。")
+    if body.goal_id and (await current_goal(db, user.id, body.goal_id, day))["progress"] >= 1:
+        raise HTTPException(409, "该目标已经达标，请重新选择。")
+    for goal in goals:
+        goal.priority_month = body.month if goal.id == body.goal_id else None
+    await db.commit()
+    return {"goal_id": body.goal_id, "month": body.month}
 
 
 @router.get("/review-week")

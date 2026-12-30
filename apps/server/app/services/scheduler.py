@@ -51,9 +51,10 @@ async def run_daily_jobs(now: dt.datetime, *, catch_up: bool = False) -> dict:
     # user's first activity of the day and make a summary eligible on this tick.
     for job in jobs:
         day = now.date() - dt.timedelta(days=job == "prev_summary")
-        query = select(User.id)
-        if catch_up:
-            query = plan_candidates(day) if job == "auto_plan" else summary_candidates(day)
+        if job == "auto_plan":
+            query = plan_candidates(day)
+        else:
+            query = summary_candidates(day) if catch_up else select(User.id)
         async with appdb.SessionLocal() as db:
             user_ids = (await db.scalars(query)).all()
         for user_id in user_ids:

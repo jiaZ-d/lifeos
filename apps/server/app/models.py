@@ -178,6 +178,8 @@ class Goal(Base):
     target: Mapped[float | None] = mapped_column(Float)
     current_value: Mapped[float] = mapped_column(Float, default=0, server_default="0")
     unit: Mapped[str | None] = mapped_column(String(16))
+    # A dated preference only influences recommendations. It never authorizes planning.
+    priority_month: Mapped[dt.date | None] = mapped_column(Date)
     deadline: Mapped[dt.date | None] = mapped_column(DateTime(timezone=True), nullable=True)
     status: Mapped[GoalStatus] = mapped_column(Enum(GoalStatus), default=GoalStatus.active)
     created_at: Mapped[dt.datetime] = mapped_column(DateTime(timezone=True), default=utcnow)
@@ -186,6 +188,15 @@ class Goal(Base):
     )
 
     tasks: Mapped[list["Task"]] = relationship(back_populates="goal")
+
+
+class GoalAutoPlan(Base):
+    """Local grants only. Portable account backups must never convey permission."""
+    __tablename__ = "goal_auto_plans"
+
+    user_id: Mapped[int] = mapped_column(ForeignKey("users.id", ondelete="CASCADE"), primary_key=True)
+    goal_id: Mapped[int] = mapped_column(ForeignKey("goals.id", ondelete="CASCADE"), primary_key=True)
+    starts_on: Mapped[dt.date] = mapped_column(Date)
 
 
 class Granularity(str, enum.Enum):
@@ -548,7 +559,7 @@ class KnowledgeNote(Base):
 
 
 class AutoPlanLog(Base):
-    """Marks that today's auto-plan ran for a user (02:00 scheduler + lazy catch-up)."""
+    """One scheduled pass per account and day, including an explicit manual override."""
     __tablename__ = "auto_plan_logs"
     __table_args__ = (
         Index("ix_autoplan_user_date", "user_id", "plan_date", unique=True),

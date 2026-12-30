@@ -183,7 +183,8 @@ class ApplySuggestionIn(BaseModel):
     title: str = Field(min_length=1, max_length=256)
     description: str | None = None
     dimension: str | None = None
-    with_tasks: bool = True  # 确认后自动生成年度→月度→周的任务计划
+    # Legacy clients can explicitly request a one-off plan. Adopting a goal alone is local.
+    with_tasks: bool = Field(default=False, strict=True)
     use_personal_data: bool = False
 
 

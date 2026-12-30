@@ -1,4 +1,5 @@
 import React, { useEffect, useRef, useState } from 'react'
+import { Link } from 'react-router-dom'
 import { api } from '../api.js'
 import { Page } from '../components/Page.jsx'
 import { Icon } from '../components/Icon.jsx'
@@ -41,9 +42,8 @@ export default function Projections() {
   const [busy, setBusy] = useState(false)
   const [suggestions, setSuggestions] = useState(null)
   const [suggBusy, setSuggBusy] = useState(false)
-  const [applied, setApplied] = useState([])
   const [applying, setApplying] = useState(null) // title currently being applied
-  const [existingGoalTitles, setExistingGoalTitles] = useState(new Set())
+  const [goalIds, setGoalIds] = useState(new Map())
   const [notice, setNotice] = useState(null) // { text, error? }
 
   const load = async () => {
@@ -56,7 +56,7 @@ export default function Projections() {
     }
     try {
       const goals = await api.get('/api/goals')
-      setExistingGoalTitles(new Set(goals.map((g) => g.title)))
+      setGoalIds(new Map(goals.map(g => [g.title, g.id])))
     } catch { /* goals not critical here */ }
     return h[0] || null
   }
@@ -66,7 +66,6 @@ export default function Projections() {
     setBusy(true)
     setNotice(null)
     setSuggestions(null)
-    setApplied([])
     try {
       const body = {
         horizon_years: +form.horizon_years,
@@ -110,16 +109,10 @@ export default function Projections() {
     setApplying(s.title)
     try {
       const r = await api.post('/api/projections/apply-suggestion', {
-        title: s.title, description: s.description, dimension: s.dimension, with_tasks: true,
-        use_personal_data: latest?.input?.use_personal_data === true,
+        title: s.title, description: s.description, dimension: s.dimension, with_tasks: false,
       })
-      setApplied([...applied, s.title])
-      setExistingGoalTitles(new Set([...existingGoalTitles, s.title]))
-      setNotice({
-        text: r.degraded
-          ? `目标「${s.title}」已创建（AI 不可用，仅生成年度任务模板，可在目标页手动拆解）`
-          : `目标「${s.title}」已创建，并生成 ${r.tasks_created} 个任务。`,
-      })
+      setGoalIds(ids => new Map(ids).set(s.title, r.goal.id))
+      setNotice({ text: '已创建目标「' + s.title + '」。可在目标页查看优先建议。' })
     } catch (ex) {
       setNotice({ text: ex.message, error: true })
     }
@@ -232,7 +225,7 @@ export default function Projections() {
               {suggBusy ? '生成建议中…' : suggestions ? '重新生成建议' : '基于本次推演生成建议'}
             </button>
           </div>
-          {!suggestions && <p className="muted">点右上角，AI 会基于推演结果建议你应当设定哪些目标；确认后自动创建目标并逐级生成任务计划。</p>}
+          {!suggestions && <p className="muted">可根据本次推演生成目标建议。采纳只保存目标，何时拆解由你决定。</p>}
           {suggestions?.degraded && <p className="muted">AI 不可用，以下为基于关键变量的模板建议。</p>}
           {suggestions && suggestions.suggestions?.length === 0 && <p className="muted">未生成建议，请重试。</p>}
           {suggestions?.suggestions?.map((s, i) => (
@@ -244,10 +237,10 @@ export default function Projections() {
                 </div>
                 <div className="muted">{s.description}</div>
               </div>
-              {applied.includes(s.title) || existingGoalTitles.has(s.title)
-                ? <span className="badge green">已创建</span>
+              {goalIds.has(s.title)
+                ? <Link className="inline-link" to={'/goals?goal=' + goalIds.get(s.title)}>已创建 · 查看目标 →</Link>
                 : <button type="button" disabled={applying !== null} onClick={() => applySuggestion(s)}>
-                    <Icon name="sparkle" />{applying === s.title ? '生成中…（约十几秒）' : '采纳并生成计划'}
+                    {applying === s.title ? '保存中…' : '采纳为目标'}
                   </button>}
             </div>
           ))}

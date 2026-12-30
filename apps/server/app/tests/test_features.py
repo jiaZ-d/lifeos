@@ -225,6 +225,16 @@ async def _mcp_call(client: AsyncClient, headers, method, params=None, message_i
     return await client.post("/mcp", json=payload, headers=headers)
 
 
+async def test_mcp_initialize_uses_app_version(client, monkeypatch):
+    monkeypatch.setattr(app, "version", "9.8.7")
+    health = (await client.get("/api/health")).json()
+    response = await _mcp_call(client, {}, "initialize")
+    assert response.status_code == 200
+    result = response.json()["result"]
+    assert result["serverInfo"]["version"] == health["version"] == "9.8.7"
+    assert result["protocolVersion"] == "2025-06-18"
+
+
 async def test_mcp_protocol_and_tools(client):
     account = await _register(client)
     headers = _auth(account["token"])
@@ -232,6 +242,7 @@ async def test_mcp_protocol_and_tools(client):
     r = await _mcp_call(client, headers, "initialize", {"protocolVersion": "2025-06-18"})
     body = r.json()
     assert r.status_code == 200 and body["result"]["serverInfo"]["name"] == "LifeOS"
+    assert body["result"]["protocolVersion"] == "2025-06-18"
 
     r = await _mcp_call(client, headers, "tools/list")
     tools = {t["name"] for t in r.json()["result"]["tools"]}

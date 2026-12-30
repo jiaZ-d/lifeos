@@ -2,7 +2,6 @@
 import datetime as dt
 import asyncio
 import sqlite3
-import types
 
 import pytest
 from asgi_lifespan import LifespanManager
@@ -11,10 +10,9 @@ from sqlalchemy.ext.asyncio import async_sessionmaker, create_async_engine
 
 from app import db as database
 from app.api import knowledge, stats
-from app.api import tasks as tasks_module
 from app.config import settings
 from app.main import app, run_daily_jobs
-from app.models import Action, Entry, Goal, GoalSnapshot
+from app.models import Action, Entry, Goal, GoalAutoPlan, GoalSnapshot
 from app.services import llm
 
 from .acceptance import acceptance_client, get, post, register
@@ -137,6 +135,16 @@ async def test_backup_restores_linked_records_images_and_pin(acceptance_client):
     assert repeated.status_code == 400
 
 
+async def _authorized_goal(client, owner):
+    """Seed permission already in effect so today's job can run without sleeping overnight."""
+    goal = await post(client, owner, "/api/goals", json={"title": "Standing permission"})
+    async with database.SessionLocal() as db:
+        row = await db.get(Goal, goal["id"])
+        db.add(GoalAutoPlan(user_id=row.user_id, goal_id=row.id, starts_on=dt.date.today()))
+        await db.commit()
+    return goal["id"]
+
+
 async def test_daily_catch_up_and_direct_action(acceptance_client, monkeypatch):
     client = acceptance_client
     owner = await register(client, "acceptance-daily")
@@ -144,7 +152,8 @@ async def test_daily_catch_up_and_direct_action(acceptance_client, monkeypatch):
     goal = await post(client, owner, "/api/goals", json={"title": "Start exercising"})
     action = await post(client, owner, "/api/actions", json={"goal_id": goal["id"], "title": "Take a short walk"})
     assert action["date"] == today.isoformat()
-    await post(client, owner, "/api/tasks", json={"granularity": "week", "title": "Weekly source task"})
+    gid = await _authorized_goal(client, owner)
+    await post(client, owner, "/api/tasks", json={"goal_id": gid, "granularity": "week", "title": "Weekly source task"})
 
     async def forbid_model(*args, **kwargs):
         pytest.fail("automatic planning and summaries must stay local")
@@ -313,27 +322,26 @@ async def test_pin_only_travels_in_request_bodies(acceptance_client):
 async def test_today_explains_and_undoes_automatic_planning(acceptance_client, monkeypatch):
     client = acceptance_client
     owner = await register(client, "plan-undo")
-    await post(client, owner, "/api/tasks", json={"granularity": "week", "title": "Weekly source"})
-    await post(client, owner, "/api/tasks", json={"granularity": "month", "title": "Monthly source"})
+    gid = await _authorized_goal(client, owner)
+    await post(client, owner, "/api/tasks", json={"goal_id": gid, "granularity": "week", "title": "Weekly source"})
+    await post(client, owner, "/api/tasks", json={"goal_id": gid, "granularity": "month", "title": "Monthly source"})
     own = await post(client, owner, "/api/actions", json={"title": "Chosen by the user"})
 
     async def forbid_model(*args, **kwargs):
         pytest.fail("automatic planning must stay local")
     monkeypatch.setattr(llm, "_call_glm", forbid_model)
-    # the lazy catch-up only runs from 02:00 on: pin the clock to noon so the test holds at any hour
-    noon = type("Noon", (dt.datetime,), {"now": classmethod(
-        lambda cls, tz=None: dt.datetime.combine(dt.date.today(), dt.time(12)))})
-    monkeypatch.setattr(tasks_module, "dt", types.SimpleNamespace(datetime=noon, date=dt.date, timedelta=dt.timedelta))
-
+    assert (await get(client, owner, "/api/today"))["summary"]["total"] == 1
+    tick = dt.datetime.combine(dt.date.today(), dt.time(2))
+    await run_daily_jobs(tick)
     first = await get(client, owner, "/api/today")
     added = [item["id"] for item in first["actions"] if item["id"] != own["id"]]
-    assert first["auto_plan"]["created"] == added and len(added) == 2
-    # the plan runs once: a reload neither re-adds nor re-reports it
+    assert first["undoable_plan_ids"] == added and len(added) == 1
     second = await get(client, owner, "/api/today")
-    assert second["auto_plan"] is None and len(second["actions"]) == 3
+    assert second["auto_plan"] is None and len(second["actions"]) == 2
 
     undone = await post(client, owner, "/api/today/auto-plan/undo", json={"action_ids": added})
-    assert undone["removed"] == 2
+    assert undone["removed"] == 1
+    assert not await run_daily_jobs(tick)
     after = await get(client, owner, "/api/today")
     assert [item["id"] for item in after["actions"]] == [own["id"]]  # the user's own action stays
     assert after["auto_plan"] is None  # undoing does not make the planner run again
@@ -686,9 +694,12 @@ async def test_planner_undo_preserves_user_work(acceptance_client):
     client = acceptance_client
     owner = await register(client, "plan-origins")
     chosen = await post(client, owner, "/api/actions", json={"title": "My choice"})
+    # Both actions from a legacy multi-item batch remain undoable on upgrade.
     for title in ("First", "Second"):
-        await post(client, owner, "/api/tasks", json={"title": title, "granularity": "week"})
-    await run_daily_jobs(dt.datetime.combine(dt.date.today(), dt.time(2)))
+        action = await post(client, owner, "/api/actions", json={"title": title})
+        async with database.engine.begin() as conn:
+            await conn.execute(update(Action).where(Action.id == action["id"])
+                               .values(auto_planned_on=dt.date.today(), session_only=True))
     planned = [a for a in (await get(client, owner, "/api/today"))["actions"] if a["id"] != chosen["id"]]
     assert len(planned) == 2
     assert set((await get(client, owner, "/api/today"))["undoable_plan_ids"]) == {a["id"] for a in planned}
@@ -751,7 +762,8 @@ async def test_idle_catch_up_queries_do_not_scale_per_account(acceptance_client)
 
     client = acceptance_client
     owner = await register(client, "has-activity")
-    await post(client, owner, "/api/tasks", json={"title": "A task", "granularity": "week"})
+    gid = await _authorized_goal(client, owner)
+    await post(client, owner, "/api/tasks", json={"goal_id": gid, "title": "A task", "granularity": "week"})
     for n in range(4):
         await register(client, f"idle-{n}")
     now = dt.datetime.combine(dt.date.today(), dt.time(23, 5))
@@ -829,9 +841,10 @@ async def test_budget_preview_fits_short_tasks_and_survives_restore(acceptance_c
     await post(client, owner, f"/api/actions/{step['id']}/complete")
     await post(client, owner, "/api/actions", json={"title": "Open", "minutes": 10})
     await post(client, owner, "/api/actions", json={"title": "Untimed", "minutes": 0})
-    await post(client, owner, "/api/tasks", json={"title": "Large", "granularity": "week"})
+    gid = await _authorized_goal(client, owner)
+    await post(client, owner, "/api/tasks", json={"goal_id": gid, "title": "Large", "granularity": "week"})
     small = await post(client, owner, "/api/tasks", json={
-        "title": "Small", "estimate_hours": 0.25, "granularity": "week"})
+        "goal_id": gid, "title": "Small", "estimate_hours": 0.25, "granularity": "week"})
     preview = await get(client, owner, "/api/today/plan-preview")
     assert preview["budget"] == {"limit": 45, "used": 30, "remaining": 15, "untimed": 1}
     assert preview["skipped_budget"] == 1
@@ -847,6 +860,10 @@ async def test_budget_preview_fits_short_tasks_and_survives_restore(acceptance_c
     await post(client, other, "/api/stats/import?conflict=restore", files={"file": (name, archive)})
     copy = await get(client, other, "/api/today")
     assert copy["budget"] == today["budget"] and not copy["undoable_plan_ids"]
+    restored = (await get(client, other, "/api/goals"))[0]
+    async with database.SessionLocal() as db:
+        row = await db.get(Goal, restored["id"])
+        assert await db.get(GoalAutoPlan, (row.user_id, row.id)) is None
 
 
 async def test_budget_rechecked_after_waiting_for_model(acceptance_client, monkeypatch):

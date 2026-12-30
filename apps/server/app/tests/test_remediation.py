@@ -55,12 +55,18 @@ def test_due_jobs_schedule():
 
 async def test_run_daily_jobs_auto_plan(client):
     h = await _auth(client)
-    await client.post("/api/tasks", json={"granularity": "week", "title": "T"}, headers=h)
+    await client.post("/api/goals", json={"title": "Weekly practice"}, headers=h)
+    goal = (await client.get("/api/goals", headers=h)).json()[0]
+    await client.post("/api/tasks", json={"goal_id": goal["id"], "granularity": "week", "title": "T"}, headers=h)
+    grant = await client.put(f"/api/goals/{goal['id']}/auto-plan", headers=h,
+                             json={"enabled": True, "version": goal["version"]})
+    grant.raise_for_status()
     from app.main import run_daily_jobs
 
-    ran = await run_daily_jobs(dt.datetime(2026, 10, 23, 2, 0))
+    tick = dt.datetime.combine(dt.date.today() + dt.timedelta(days=1), dt.time(2))
+    ran = await run_daily_jobs(tick)
     assert ran["auto_plan"]  # user got a planned action
-    ran2 = await run_daily_jobs(dt.datetime(2026, 10, 23, 2, 0))
+    ran2 = await run_daily_jobs(tick)
     assert ran2.get("auto_plan", []) == []  # auto-plan log prevents duplicates
 
 

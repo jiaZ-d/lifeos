@@ -102,7 +102,8 @@ async def confirm(body: Confirm, user: User = Depends(get_current_user), db: Asy
     items = sorted(body.items, key=lambda item: item.position)
     rows = [Action(user_id=user.id, task_id=slots[item.position]["task_id"], title=item.title, minutes=item.minutes,
                    date=day, status=ActionStatus.open, session_only=True) for item in items]
-    # Do not let today's lazy catch-up silently re-add deselected tasks on reload or undo.
-    await planning.claim_day(db, user.id, day, 0)
+    # A manual selection supersedes today's scheduled pass, even after undo.
+    if await planning.authorized_goal_ids(db, user.id, effective_on=day):
+        await planning.claim_day(db, user.id, day, 0)
     return await receipts.commit_batch(db, user.id, claims, f"{day} 添加未排任务",
                                        [item.model_dump() for item in items], rows, [False] * len(items))

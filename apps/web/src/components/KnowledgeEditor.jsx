@@ -4,6 +4,33 @@ import 'vditor/dist/index.css'
 import { api } from '../api.js'
 import { editorRuntime } from '../lib/editorRuntime.js'
 
+function initializeUndo(editor) {
+  // Vditor defers even the initial snapshot. A quick edit would replace it.
+  editor.clearStack()
+  const { vditor } = editor
+  const view = vditor[vditor.currentMode]
+  const undo = vditor.toolbar.elements.undo.firstElementChild
+  const disabled = 'vditor-menu--disabled'
+  let pendingUntil = 0
+  function edited() {
+    if (view.composingLock) return
+    pendingUntil = performance.now() + vditor.options.undoDelay
+    if (undo.classList.contains(disabled)) undo.classList.remove(disabled)
+  }
+  // Ctrl+Z also goes through the toolbar. Flush only on an explicit undo,
+  // keeping Vditor's normal grouping and avoiding a snapshot per keystroke.
+  function flush() {
+    if (view.composingLock || performance.now() >= pendingUntil) return
+    pendingUntil = 0
+    vditor.undo.addToUndoStack(vditor)
+  }
+  // Bind to this editor's nodes only. Vditor replaces them on destroy.
+  view.element.addEventListener('input', edited)
+  view.element.addEventListener('compositionend', edited)
+  undo.addEventListener('click', flush, true)
+  undo.addEventListener('touchstart', flush, true)
+}
+
 export default function KnowledgeEditor({ fallback: Fallback, content, mode, readValue, onReady, onChange, onUpload, onError }) {
   const host = useRef(null)
   const current = useRef({ content, onChange, onUpload, onError, onReady })
@@ -36,6 +63,7 @@ export default function KnowledgeEditor({ fallback: Fallback, content, mode, rea
           editor.destroy()
           return
         }
+        initializeUndo(editor)
         ready = true
         setStatus('ready')
         current.current.onReady?.(editor.getValue())

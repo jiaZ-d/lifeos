@@ -17,7 +17,7 @@ export default function DailyProposal({ close, applied }) {
 
   function show(result) {
     setDraft(result)
-    setRows(result.items.map(row => ({ ...row, checked: true })))
+    setRows(result.items.map((row, index) => ({ ...row, checked: index === 0 })))
     setStale(false)
     setError('')
   }
@@ -36,7 +36,7 @@ export default function DailyProposal({ close, applied }) {
   const over = remaining != null && total > remaining
   const saving = busy === 'save'
   const locked = !!busy || stale || uncertain
-  const fresh = draft?.origin === 'rules' && rows.every((row, i) => row.checked &&
+  const fresh = draft?.origin === 'rules' && rows.every((row, i) => row.checked === (i === 0) &&
     row.title === draft.items[i].title && Number(row.minutes) === draft.items[i].minutes)
   const sent = draft?.candidates.filter(slot => !slot.calibration) || []
   function change(index, patch) {
@@ -83,7 +83,7 @@ export default function DailyProposal({ close, applied }) {
         {draft && <>
           {!rows.length && <p>{draft.skipped_budget ? '剩余预算不足。可调整每日时间预算，或手动添加待办。' :
             '暂无未排任务。已完成、暂停或已有安排的任务会自动跳过。'}</p>}
-          {rows.length > 0 && <p className="muted">每项安排一次推进。完成后，原任务仍可继续。{remaining != null && '今日还可排 ' + remaining + ' 分钟。'}</p>}
+          {rows.length > 0 && <p className="muted">{rows.length > 1 && '默认只选第一项，可按需多选。'}完成后，原任务仍可继续。{remaining != null && '今日还可排 ' + remaining + ' 分钟。'}</p>}
           {draft.skipped_budget > 0 && <p className="muted">有 {draft.skipped_budget} 项超出剩余预算，已跳过。</p>}
           {rows.map((row, i) => {
             const slot = draft.candidates[i]

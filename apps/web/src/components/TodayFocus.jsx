@@ -15,7 +15,7 @@ export default function TodayFocus({ data, retry }) {
   return <section className="card today-focus" aria-label="目标提醒">
     <div className="section-heading">
       <h2>目标提醒</h2>
-      <Link className="inline-link" to="/goals">全部目标 →</Link>
+      <Link className="inline-link" to="/goals?priority=week">月周优先建议 →</Link>
     </div>
     {data === null ? <p role="alert">暂时无法读取目标。<button className="text-button" onClick={retry}>重试</button></p>
       : !data ? <p className="muted">正在核对进度…</p>
@@ -30,7 +30,7 @@ export default function TodayFocus({ data, retry }) {
           <progress value={g.progress} max="100" aria-label={g.title + '的进度'} />
           <p>{signals(g)}</p>
           <div className="section-heading">
-            <small className="muted">{g.scheduled ? '今天已有待办' : g.delayed ? '建议缩小下一步' : '今天暂无待办'}</small>
+            <small className="muted">{g.scheduled ? '今天已有待办' : g.delayed ? '先看看顺延原因' : '可在复盘中调整'}</small>
             <Link className="inline-link" to={'/goals?review=' + g.id}>复盘与安排 →</Link>
           </div>
         </div>)}

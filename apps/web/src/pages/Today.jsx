@@ -41,6 +41,13 @@ export default function Today() {
   const [growth, setGrowth] = useState(null)
   const [focus, setFocus] = useState(undefined)
   const [retry, setRetry] = useState(0)
+  const focusReady = Boolean(focus)
+  useLayoutEffect(() => {
+    if (hash !== '#week-focus' || !focusReady) return
+    const section = document.getElementById('week-focus')
+    section?.focus({ preventScroll: true })
+    section?.scrollIntoView({ block: 'start' })
+  }, [hash, focusReady])
   useEffect(() => {
     if (!data) return
     let active = true
@@ -65,7 +72,8 @@ export default function Today() {
   const edit = item => setAdjusting({ item })
   const [summaryError, setSummaryError] = useState('')
   const [summaryRetry, setSummaryRetry] = useState(0)
-  const [selectedDebts, setSelectedDebts] = useState([])
+  const [selectedDebts, setSelectedDebts] = useState(() => new Map())
+  const [debtNotice, setDebtNotice] = useState(null)
   const [notificationsEnabled, setNotificationsEnabled] = useState(
     () => 'Notification' in window && Notification.permission === 'granted',
   )
@@ -73,6 +81,12 @@ export default function Today() {
   const load = async () => {
     const today = await api.get('/api/today')
     setData(today)
+    setDebtNotice(null)
+    // Keep only unchanged items that are still awaiting a decision.
+    setSelectedDebts(previous => {
+      if (!previous.size) return previous
+      return new Map(today.debts.filter(d => previous.get(d.id) === d.version).map(d => [d.id, d.version]))
+    })
     setLoadError('')
   }
 
@@ -135,6 +149,36 @@ export default function Today() {
       else if (feedback) setNotice({ text: feedback })
     } catch (error) {
       setNotice({ text: error.message, error: true })
+    } finally {
+      setBusy(false)
+    }
+  }
+
+  const refreshDebts = async (deleted) => {
+    setBusy(true)
+    try {
+      await load()
+      if (deleted) setDebtNotice({ text: `已删除 ${deleted} 条待办。` })
+    } catch {
+      setDebtNotice({ error: true, text: deleted
+        ? `已删除 ${deleted} 条待办，列表尚未更新。` : '暂时无法刷新，请检查与本机服务的连接。' })
+    } finally {
+      setBusy(false)
+    }
+  }
+
+  const deleteDebts = async selection => {
+    setBusy(true)
+    setDebtNotice(null)
+    try {
+      const result = await api.post('/api/actions/batch-delete', {
+        ids: [...selection.keys()], debt_versions: Object.fromEntries(selection),
+      })
+      setSelectedDebts(new Map())
+      await refreshDebts(result.deleted)
+    } catch (error) {
+      setDebtNotice({ error: true, text: error.status && error.status < 500
+        ? error.message : '暂时无法确认删除结果，请刷新列表核对。' })
     } finally {
       setBusy(false)
     }
@@ -267,13 +311,13 @@ export default function Today() {
             <Icon name="close" />
           </button>
         </>}>
-          今日有 {planIds.length} 条自动排程待办可撤销。系统优先安排未完成的周任务，撤销会保留你改过或完成过的待办。
+          今日有 {planIds.length} 条自动排程待办可撤销。已修改或完成的待办会保留。<Link className="inline-link" to="/goals?manage=auto">管理授权 →</Link>
         </Callout>
       )}
 
       <div className="today-grid">
         <section className="card task-list" aria-label="今日待办">
-          {data.timer && <FocusTimer timer={data.timer} busy={busy} reload={initialLoad} run={run} />}
+          {data.timer && <FocusTimer timer={data.timer} busy={busy} reload={load} run={run} />}
           <QuickCapture reload={initialLoad} today={data.date} goals={focus?.active} busy={busy} run={run} tools={planTools} />
           {due.length > 0 && <div className="panel-soft waiting-due">
             <strong>等待事项到期提醒 · {due.length} 条</strong>
@@ -344,24 +388,33 @@ export default function Today() {
               : <p className="muted">{summarySchedule(data.summary_schedule)}</p>}
             </>}
           </section>
+          {!debts.length && <Notice notice={debtNotice} />}
           {debts.length > 0 && <section className="card">
             <div className="section-heading">
               <h2>待决定</h2>
               <div className="row">
-                <Check label="全选" checked={selectedDebts.length === debts.length && debts.length > 0}
-                  onChange={(e) => setSelectedDebts(e.target.checked ? debts.map((d) => d.id) : [])} />
-                <button type="button" className="text-button destructive" disabled={!selectedDebts.length || busy}
-                  onClick={() => setConfirm({ kind: 'batch-debt' })}>
-                  删除所选{selectedDebts.length ? `（${selectedDebts.length}）` : ''}
+                <Check label="全选" disabled={busy} checked={selectedDebts.size === debts.length}
+                  onChange={e => setSelectedDebts(new Map(e.target.checked ? debts.map(d => [d.id, d.version]) : []))} />
+                <button type="button" className="text-button destructive" disabled={!selectedDebts.size || busy}
+                  onClick={() => setConfirm({ kind: 'batch-debt', selection: selectedDebts })}>
+                  删除所选{selectedDebts.size ? `（${selectedDebts.size}）` : ''}
                 </button>
               </div>
             </div>
+            {debtNotice && <Notice notice={debtNotice}>
+              {debtNotice.error && <button type="button" className="text-button" disabled={busy}
+                onClick={() => refreshDebts()}>刷新列表</button>}
+            </Notice>}
             {debts.map((debt) => <div className="debt-item" key={debt.id}>
               <div className="row">
                 <input type="checkbox" aria-label={`选择欠账：${debt.title}`}
-                  checked={selectedDebts.includes(debt.id)}
-                  onChange={(e) => setSelectedDebts((ids) => e.target.checked
-                    ? [...ids, debt.id] : ids.filter((id) => id !== debt.id))} />
+                  disabled={busy} checked={selectedDebts.has(debt.id)}
+                  onChange={e => {
+                    const next = new Map(selectedDebts)
+                    if (e.target.checked) next.set(debt.id, debt.version)
+                    else next.delete(debt.id)
+                    setSelectedDebts(next)
+                  }} />
                 <strong>{debt.title}</strong>
                 <span className="muted">已顺延 {debt.postpone_count} 次</span>
               </div>
@@ -396,23 +449,17 @@ export default function Today() {
           run(() => api.post('/api/actions/' + reopening.id + '/reopen'))
         }} />
       <ConfirmModal open={Boolean(confirm)} title={
-        confirm?.kind === 'batch-debt' ? '删除所选欠账？'
+        confirm?.kind === 'batch-debt' ? '删除所选待办？'
           : giveup ? '放弃这条欠账？' : '删除这条待办？'
       }
         body={confirm?.kind === 'batch-debt'
-          ? `将彻底删除 ${selectedDebts.length} 条欠账（不计入已放弃统计），不可恢复。`
+          ? `将永久删除所选的 ${confirm.selection.size} 条待办及其分段用时和续做提示，不计入已放弃统计。此操作不可恢复。`
           : confirm?.item.title + (confirm?.kind === 'delete' && confirm.item.recorded_minutes ? '。分段用时和续做提示也会删除。' : '')}
         confirm={confirm?.kind === 'batch-debt' ? '删除' : giveup ? '放弃' : '删除'} danger busy={busy}
         onConfirm={async () => {
           const current = confirm
-          if (current.kind === 'batch-debt') {
-            const ids = [...selectedDebts]
-            setSelectedDebts([])
-            await run(async () => {
-              const r = await api.post('/api/actions/batch-delete', { ids })
-              return `已删除 ${r.deleted} 条欠账。`
-            })
-          } else await run(() => giveup
+          if (current.kind === 'batch-debt') await deleteDebts(current.selection)
+          else await run(() => giveup
             ? api.post(`/api/actions/${current.item.id}/debt/giveup`)
             : api.del(`/api/actions/${current.item.id}`))
           setConfirm(null)

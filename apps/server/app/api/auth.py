@@ -270,13 +270,14 @@ async def _delete_user_data(db: AsyncSession, user_id: int) -> None:
 
     from ..models import (
         Action, AutoPlanLog, BackupCheckpoint, DailySummary, Entry, Goal, GrowthPreference, LLMCache, PrivacySetting,
-        CaptureReceipt, FocusTimer, PlanBatch, PlanMember, WeekFocus, WeekStep, WorkSession,
+        CaptureReceipt, FocusTimer, GoalAutoPlan, PlanBatch, PlanMember, WeekFocus, WeekStep, WorkSession,
         Projection, Report, Task, UserKeys, GoalSnapshot, RewardRedemption, Reward, CustomAchievement,
         KnowledgeNote, KnowledgeFolder, KnowledgeDomain, ApiToken, McpAuditLog,
     )
 
     task_ids = (await db.execute(select(Task.id).where(Task.user_id == user_id))).scalars().all()
-    for model in (CaptureReceipt, FocusTimer, WorkSession, WeekStep, PlanMember, PlanBatch, WeekFocus, BackupCheckpoint, GoalSnapshot,
+    for model in (GoalAutoPlan, CaptureReceipt, FocusTimer, WorkSession, WeekStep, PlanMember, PlanBatch,
+                  WeekFocus, BackupCheckpoint, GoalSnapshot,
                   RewardRedemption, Reward, CustomAchievement, KnowledgeNote, KnowledgeFolder, KnowledgeDomain, ApiToken, McpAuditLog):
         await db.execute(sa_delete(model).where(model.user_id == user_id))
     await db.execute(sa_delete(Action).where(Action.user_id == user_id))

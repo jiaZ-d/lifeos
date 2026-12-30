@@ -32,6 +32,7 @@ export default function FocusTimer({ timer, busy, reload, run }) {
   const [error, setError] = useState('')
   useEffect(() => {
     const received = Date.now()
+    setError('')
     setElapsed(timer.elapsed_ms)
     if (!timer.running) return
     const handle = setInterval(() => setElapsed(timer.elapsed_ms + Date.now() - received), 1000)
@@ -58,9 +59,19 @@ export default function FocusTimer({ timer, busy, reload, run }) {
       setWaiting(false)
     }
   }
+  async function refresh() {
+    setWaiting(true)
+    try {
+      await reload()
+    } catch (e) {
+      setError(e.message)
+    } finally {
+      setWaiting(false)
+    }
+  }
   function close() {
     setMode(null)
-    reload()
+    refresh()
   }
   const blocked = busy || waiting
   const nextEstimate = remaining ?? Math.max(0, (mode?.timer?.planned || 0) - Number(minutes))
@@ -76,7 +87,7 @@ export default function FocusTimer({ timer, busy, reload, run }) {
       <button type="button" className="text-button" disabled={blocked} onClick={() => setMode({ name: 'discard' })}>放弃计时</button>
     </div>
     <small className="muted">关闭页面后计时仍会继续。结束时核对实际用时，再决定是否完成。</small>
-    {error && <p role="alert">{error} <button className="text-button" onClick={reload}>刷新计时</button></p>}
+    {error && <p role="alert">{error} <button type="button" className="text-button" disabled={blocked} onClick={refresh}>刷新计时</button></p>}
     {mode?.name === 'finish' && <PromptModal open title="核对专注用时" description={timer.title}
       confirm={partial ? '保存这段用时' : '记录用时并完成'} onClose={close} onSubmit={async () => {
         const url = '/api/actions/' + timer.action_id

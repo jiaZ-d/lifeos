@@ -24,7 +24,6 @@ from ..models import Action, ActionStatus, ApiToken, McpAuditLog, User
 router = RouteGroup()
 
 PROTOCOL_VERSION = "2025-06-18"
-SERVER_INFO = {"name": "LifeOS", "version": "2.4.0"}
 
 UNAUTH_MESSAGE = "未授权：请在 MCP 客户端配置 LifeOS 的登录令牌（Bearer token）"
 
@@ -259,6 +258,10 @@ async def mcp_endpoint(request: Request):
     except Exception:
         return JSONResponse({"jsonrpc": "2.0", "id": None,
                              "error": {"code": -32700, "message": "invalid JSON"}}, status_code=400)
+    if not isinstance(body, dict):
+        # Process one envelope at a time. A batch must never run partially.
+        return JSONResponse({"jsonrpc": "2.0", "id": None,
+                             "error": {"code": -32600, "message": "expected one request object"}}, status_code=400)
     method = body.get("method", "")
     message_id = body.get("id")
 
@@ -271,7 +274,7 @@ async def mcp_endpoint(request: Request):
         return _rpc(message_id, {
             "protocolVersion": requested or PROTOCOL_VERSION,
             "capabilities": {"tools": {}},
-            "serverInfo": SERVER_INFO,
+            "serverInfo": {"name": request.app.title, "version": request.app.version},
         })
     if method == "ping":
         return _rpc(message_id, {})

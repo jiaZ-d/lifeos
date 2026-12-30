@@ -1,5 +1,6 @@
 """Run against a built frontend, disposable local FastAPI server and fresh Chrome profile."""
 import asyncio
+import datetime as dt
 import gc
 import json
 import sqlite3
@@ -59,6 +60,7 @@ def isolated_server(root: Path):
         server = uvicorn.Server(uvicorn.Config(app, log_level="warning"))
 
         async def serve():
+            app.state.browser_test_loop = asyncio.get_running_loop()
             try:
                 await server.serve(sockets=[sock])
             finally:
@@ -83,6 +85,26 @@ def isolated_server(root: Path):
             thread.join(timeout=15)
             if thread.is_alive():
                 raise RuntimeError('Test server did not stop before cleanup')
+
+
+def run_planning_job(root, day, *, backdate_grant=None):
+    """Run the real 02:00 job on the disposable server's event loop."""
+    from app.config import DATA_DIR
+    from app.main import app, run_daily_jobs
+
+    loop = app.state.browser_test_loop
+    if DATA_DIR.resolve() != root / "data" or not loop.is_running():
+        raise RuntimeError("Expected the isolated browser server")
+    if backdate_grant is not None:
+        # The daily run starts the day after opt-in. Only move the synthetic
+        # grant, never the machine clock or the timestamps of the user's work.
+        with closing(sqlite3.connect(root / "data/lifeos.db")) as db:
+            changed = db.execute("UPDATE goal_auto_plans SET starts_on=? WHERE goal_id=?",
+                                 (day.isoformat(), backdate_grant))
+            assert changed.rowcount == 1
+            db.commit()
+    job = run_daily_jobs(dt.datetime.combine(day, dt.time(2)))
+    return asyncio.run_coroutine_threadsafe(job, loop).result(timeout=20)
 
 
 def run_flow(page: Page, base: str, root: Path):
@@ -154,6 +176,7 @@ def run_flow(page: Page, base: str, root: Path):
     page.get_by_label('目标单位').fill('公里')
     btn('添加目标').click()
     card = page.locator('.goal-row', has_text='跑步里程')
+    card.get_by_role('button', name='进度复盘', exact=True).click()
     card.get_by_label('当前累计值').fill('35')
     card.get_by_role('button', name='更新进度').click()
     card.get_by_text('实际 35%', exact=True).wait_for()
@@ -416,24 +439,29 @@ def run_flow(page: Page, base: str, root: Path):
     page.locator('.action-item.done').wait_for()
     print('PASS PWA navigation, retry, expired session and login')
 
-    # Isolated server shares this process. Exercise the lazy path at any local hour.
-    import datetime as dt
-    from app.api import tasks
-
-    tasks.AUTO_PLAN_TIME = dt.time.min
     btn('退出登录').click()
     register("e2e-planning")
     headers = {"Authorization": "Bearer " + page.evaluate("localStorage.getItem('lifeos_token')")}
     goal = page.request.post(base + "/api/goals", headers=headers, data={"title": "写作计划"}).json()
-    for title in ("初稿", "校对"):
-        result = page.request.post(base + "/api/tasks", headers=headers, data={
-            "goal_id": goal["id"], "granularity": "week", "title": title,
-        })
-        assert result.ok, result.text()
+    task = {"goal_id": goal["id"], "granularity": "week"}
+    assert page.request.post(base + "/api/tasks", headers=headers, data={**task, "title": "校对"}).ok
+    current = page.request.get(base + "/api/goals", headers=headers).json()[0]
+    grant = page.request.put(base + f"/api/goals/{goal['id']}/auto-plan", headers=headers,
+                             data={"enabled": True, "version": current["version"]})
+    assert grant.ok, grant.status
+    day = dt.date.today()
+    assert run_planning_job(root, day, backdate_grant=goal["id"]).get("auto_plan")
+    assert page.request.post(base + "/api/tasks", headers=headers, data={**task, "title": "初稿"}).ok
+    assert not run_planning_job(root, day).get("auto_plan")
     page.reload()
+    expect(page.locator('.action-item')).to_have_count(1)
+    expect(page.locator('.action-item')).to_contain_text('校对')
+    btn('从计划挑选').click()
+    expect(page.get_by_label('第 1 项标题')).to_have_value('推进：初稿')
+    btn('确认加入今日').click()
     expect(page.locator('.action-item')).to_have_count(2)
     page.reload()
-    expect(page.locator('.action-copy .muted', has_text='写作计划 · 自动排程')).to_have_count(2)
+    expect(page.locator('.action-copy .muted', has_text='写作计划 · 自动排程')).to_have_count(1)
     draft = page.locator('.action-item', has_text='初稿').locator('input')
     draft.click()
     expect(draft).to_be_checked()
@@ -443,7 +471,7 @@ def run_flow(page: Page, base: str, root: Path):
     page.reload()
     expect(page.locator('.action-item.done')).to_contain_text('初稿')
     expect(page.locator('.action-item')).to_have_count(1)
-    print('PASS automatic planning, goal label, reload, selective undo and no duplicate')
+    print('PASS authorized daily job, manual addition, reload, selective undo and no duplicate')
     page.set_viewport_size({"width": 390, "height": 820})
     page.locator('.plan-budget summary').click()
     page.get_by_label('每日时间预算（分钟）').fill('45')
@@ -459,7 +487,7 @@ def run_flow(page: Page, base: str, root: Path):
     print('PASS mobile budget, plan preview and time limit')
     expect(page.locator('.plan-budget')).to_contain_text('满 3 天')
     page.set_viewport_size({"width": 1280, "height": 850})
-    # Finishing today's automatically scheduled work alone must not close the task.
+    # Finishing a scheduled work session alone must not close the task.
     nav('看板')
     writing = page.locator('.kcard', has_text='初稿')
     expect(writing).to_contain_text('已推进 1 次')

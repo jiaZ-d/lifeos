@@ -53,7 +53,10 @@ function Advice({ today }) {
 function Detail({ period }) {
   const [expanded, setExpanded] = useState(false)
   return <section className="card decision-card period-detail" aria-label="本期投入与进展">
-    <h2>{period.start} 至 {period.end}</h2>
+    <div className="section-heading">
+      <h2>{period.start} 至 {period.end}</h2>
+      <Link className="inline-link" to="/goals?priority=month">本月优先建议 →</Link>
+    </div>
     <div className="stat-grid">
       <Stat label="期末达标目标" value={period.observed ? period.achieved : '—'} total={period.observed || null} />
       <Stat label="完成待办" value={period.done} unit="项" />

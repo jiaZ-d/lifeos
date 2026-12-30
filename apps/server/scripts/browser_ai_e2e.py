@@ -1,11 +1,11 @@
 """Chrome → local API → model → SQLite. Offline by default, --live consumes model quota."""
 import argparse
 import json
-import tempfile
+import os
 from pathlib import Path
 from unittest.mock import patch
 
-from browser_e2e import REPO, isolated_server
+from browser_e2e import REPO, browser_scratch, isolated_server
 from playwright.sync_api import Page, expect, sync_playwright
 
 BLOCKED = "禁止发往模型的测试样本"
@@ -60,8 +60,15 @@ def exercise(page: Page, base: str, live: bool):
                             headers={"Authorization": "Bearer " + token}, data={"goal_id": goal["id"]})
     assert link.ok
 
+    def open_preview(label):
+        if label == "AI 拆解计划":
+            button(f"「{goal['title']}」的更多操作").click()
+            page.get_by_role("menuitem", name=label, exact=True).click()
+        else:
+            button(label).first.click()
+
     def preview(label, kind, *, repeat=False):
-        button(label).first.click()
+        open_preview(label)
         data = submit("生成预览", "/api/plans/preview")
         expected = ("cached" if repeat else "ai") if live else "fallback"
         assert data["kind"] == kind and data["origin"] == expected, (kind, data["origin"])
@@ -84,7 +91,7 @@ def exercise(page: Page, base: str, live: bool):
         # A mismatched service returning a legacy draft must never cause an apply.
         page.route("**/api/plans/preview", lambda route: route.fulfill(
             json={"tasks": [{"title": "旧版草稿"}], "degraded": True, "cached": False}), times=1)
-        button("AI 拆解计划").click()
+        open_preview("AI 拆解计划")
         button("生成预览").click()
         page.get_by_text("服务版本不匹配，未保存", exact=False).wait_for()
         page.get_by_role("dialog").get_by_role("button", name="取消", exact=True).click()
@@ -120,6 +127,12 @@ def exercise(page: Page, base: str, live: bool):
     nav("看板")
     expect(page.locator(".kcard")).to_have_count(weekly["created"])
     actions = preview("AI 拆解待办", "action")
+    choices = page.get_by_role("dialog").get_by_role("checkbox")
+    expect(choices).to_have_count(len(actions["items"]))
+    expect(choices.first).to_be_checked()
+    for i in range(1, len(actions["items"])):
+        expect(choices.nth(i)).not_to_be_checked()
+        choices.nth(i).check()
     first = confirm(actions)
     expect(page.locator(".notice")).to_contain_text(f'新增 {first["created"]} 条今日待办')
     preview("AI 拆解待办", "action", repeat=True)
@@ -169,11 +182,13 @@ def exercise(page: Page, base: str, live: bool):
 
 def run(live):
     cfg = {}
+    config_path = os.environ.pop("LIFEOS_TEST_LLM_CONFIG", None)
     if live:
-        cfg = json.loads((REPO / "config/llm_config.json").read_text(encoding="utf-8"))
+        config_path = Path(config_path or REPO / "config/llm_config.json")
+        cfg = json.loads(config_path.read_text(encoding="utf-8"))
         if not cfg.get("api_key"):
             raise RuntimeError("Configure a model key before running --live.")
-    with tempfile.TemporaryDirectory(prefix="lifeos-browser-") as temp:
+    with browser_scratch(prefix="lifeos-browser-") as temp:
         with isolated_server(Path(temp).resolve()) as base, sync_playwright() as pw:
             from app.services import llm
 

@@ -37,6 +37,8 @@ def exercise(page, base, screens):
     btn("注册并登录").click()
     btn("选定本周成果").click()
     page.get_by_label("这周要交付什么？").fill("提交图书借阅统计报告")
+    expect(page.get_by_label("今天先做哪一步？")).to_have_count(0)
+    page.get_by_label("同时设为今日重点", exact=True).check()
     page.get_by_label("今天先做哪一步？").fill("核对表格中的重复书目")
     page.get_by_label("预计分钟", exact=True).fill("30")
     shot("focus-new")

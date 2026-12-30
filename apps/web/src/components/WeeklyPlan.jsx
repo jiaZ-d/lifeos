@@ -76,7 +76,9 @@ export default function WeeklyPlan({ week, reload, onSelect }) {
         <h3>下周计划 · {plan.start.slice(5)} 至 {plan.end.slice(5)}</h3>
         {!items && plan.suggestions.length > 0 && <button type="button" disabled={busy} onClick={() => {
           setMessage('')
-          setItems(plan.suggestions.map(item => ({ ...item, suggested: item.minutes, suggested_date: item.date, selected: true })))
+          setItems(plan.suggestions.map(item => ({
+            ...item, suggested: item.minutes, suggested_date: item.date, selected: item.preselected === true,
+          })))
         }}>生成下周计划</button>}
       </div>
       <Check label="根据近 8 周记录调整草案" checked={adaptive} disabled={busy || !!items}
@@ -85,7 +87,7 @@ export default function WeeklyPlan({ week, reload, onSelect }) {
         {adaptive && '同一星期几有至少 3 个完成日时，按当天完成量建议项数。记录完整的日期满 3 天后，优先安排在用时充足的日子。'}
         {adaptive ? '样本不足时' : '按基础规则'}每天建议 {plan.load.count || 1} 项。
         {plan.limit == null ? '未设时间上限。' : '每日预算 ' + plan.limit + ' 分钟。'}
-        每个目标最多新增一步，确认前不会写入待办。
+        最多预选两个目标，已有未处理待办的目标由你勾选。确认前不会新增待办。
       </small>
       <div className="week-days">
         {days.map(day => <div key={day.date} className={day.over ? 'is-over' : ''}>
